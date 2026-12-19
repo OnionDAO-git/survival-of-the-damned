@@ -2,7 +2,7 @@
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use sotd_shared::protocol::{Loadout, LootItem, LootKind, Player, PlayerState};
+use sotd_shared::protocol::{Loadout, LootItem, LootKind, Player, PlayerState, Squad};
 use sotd_shared::weapons::WeaponKind;
 
 use super::kit::{RenderKit, weapon_index};
@@ -15,8 +15,15 @@ mod armory;
 pub struct PlayerVisuals {
     body: Entity,
     parachute: Entity,
+    downed_marker: Entity,
     held: Option<(WeaponKind, Entity)>,
 }
+
+#[derive(Component)]
+struct DownedMaterial(Handle<StandardMaterial>);
+
+#[derive(Component)]
+struct DownedMarkerPart;
 
 #[derive(Component, Default)]
 pub struct Stride {
@@ -77,7 +84,15 @@ pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Qu
             }
         })
         .id();
-    commands.entity(e).insert(PlayerVisuals { body, parachute, held: None });
+    let downed_marker = commands
+        .spawn((Name::new("Squad downed marker"), Transform::from_xyz(0.0, 2.35, 0.0), Visibility::Hidden, ChildOf(e)))
+        .with_children(|marker| {
+            for scale in [Vec3::new(0.12, 0.72, 0.12), Vec3::new(0.68, 0.12, 0.12), Vec3::new(0.12, 0.12, 0.68)] {
+                marker.spawn((DownedMarkerPart, mesh(&kit.cube), MeshMaterial3d(kit.medkit_cross.clone()), Transform::from_scale(scale), NotShadowCaster));
+            }
+        })
+        .id();
+    commands.entity(e).insert(PlayerVisuals { body, parachute, downed_marker, held: None });
 }
 
 /// Follow the smoothed horizontal displacement; never modify the net-driven parent.
@@ -89,12 +104,23 @@ pub fn animate_survivors(
     let dt = time.delta_secs().max(0.0001);
     for (parent, mut stride, mut body) in &mut bodies {
         let Ok((player, state)) = players.get(parent.parent()) else { continue };
+        if *state == PlayerState::Downed {
+            stride.last = Some(player.translation.xz());
+            stride.amount = 0.0;
+            body.translation = Vec3::new(0.0, 0.12, 0.0);
+            body.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            body.scale = Vec3::new(1.0, 0.55, 1.0);
+            continue;
+        }
+        body.scale = Vec3::ONE;
         let pos = player.translation.xz();
         let distance = stride.last.replace(pos).map_or(0.0, |last| pos.distance(last));
         let speed = distance / dt;
         let running = matches!(state, PlayerState::Alive | PlayerState::Lobby) && speed < 15.0;
         let target = if running { (speed / 5.0).min(1.0) } else { 0.0 };
         if target == 0.0 && stride.amount == 0.0 {
+            body.translation.y = 0.0;
+            body.rotation = Quat::IDENTITY;
             continue;
         }
         stride.amount = target + (stride.amount - target) * (-14.0 * dt).exp();
@@ -107,6 +133,73 @@ pub fn animate_survivors(
         let sway = stride.phase.sin();
         body.translation.y = 0.045 * sway.abs() * stride.amount;
         body.rotation = Quat::from_rotation_z(0.025 * sway * stride.amount);
+    }
+}
+
+pub fn update_squad_downed_markers(
+    local: Query<&Squad, With<crate::common::LocalPlayer>>,
+    players: Query<(&PlayerState, Option<&Squad>, &PlayerVisuals), With<Player>>,
+    mut visibility: Query<&mut Visibility>,
+) {
+    let local_squad = local.single().ok().copied();
+    for (state, squad, visuals) in &players {
+        if let Ok(mut marker) = visibility.get_mut(visuals.downed_marker) {
+            let shown = *state == PlayerState::Downed && squad.copied() == local_squad && local_squad.is_some();
+            marker.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
+        }
+    }
+}
+
+pub fn update_downed_materials(
+    mut commands: Commands,
+    players: Query<(Entity, Ref<PlayerState>), With<Player>>,
+    parents: Query<&ChildOf>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>, Option<&DownedMaterial>), Without<DownedMarkerPart>>,
+    new_meshes: Query<(Entity, &MeshMaterial3d<StandardMaterial>, Option<&DownedMaterial>), (Added<MeshMaterial3d<StandardMaterial>>, Without<DownedMarkerPart>)>,
+) {
+    let states: std::collections::HashMap<Entity, bool> = players.iter().map(|(e, state)| (e, *state == PlayerState::Downed)).collect();
+    let changed: Vec<Entity> = players.iter().filter_map(|(e, state)| state.is_changed().then_some(e)).collect();
+    let mut updated = std::collections::HashSet::new();
+    for player in changed {
+        let downed = states.get(&player).copied().unwrap_or(false);
+        for (entity, material, original) in &meshes {
+            if parents.iter_ancestors::<ChildOf>(entity).any(|ancestor| ancestor == player) {
+                set_downed_material(&mut commands, &mut materials, entity, &material.0, original, downed);
+                updated.insert(entity);
+            }
+        }
+    }
+    for (entity, material, original) in &new_meshes {
+        if updated.contains(&entity) {
+            continue;
+        }
+        let owner = parents.iter_ancestors::<ChildOf>(entity).find(|ancestor| states.contains_key(ancestor));
+        if let Some(owner) = owner {
+            set_downed_material(&mut commands, &mut materials, entity, &material.0, original, states[&owner]);
+        }
+    }
+}
+
+fn set_downed_material(
+    commands: &mut Commands,
+    materials: &mut Assets<StandardMaterial>,
+    entity: Entity,
+    current: &Handle<StandardMaterial>,
+    original: Option<&DownedMaterial>,
+    downed: bool,
+) {
+    if downed && original.is_none() {
+        let Some(source) = materials.get(current) else { return };
+        let mut desaturated = source.clone();
+        desaturated.base_color = Color::srgba(0.42, 0.44, 0.48, source.base_color.alpha());
+        desaturated.emissive = LinearRgba::BLACK;
+        desaturated.metallic = 0.0;
+        let original = current.clone();
+        let tinted = materials.add(desaturated);
+        commands.entity(entity).insert((MeshMaterial3d(tinted), DownedMaterial(original)));
+    } else if !downed && let Some(original) = original {
+        commands.entity(entity).insert(MeshMaterial3d(original.0.clone())).remove::<DownedMaterial>();
     }
 }
 

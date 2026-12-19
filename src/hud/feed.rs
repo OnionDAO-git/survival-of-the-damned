@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use sotd_shared::protocol::{KillCause, KillFeed, KillFeedKind};
 
-use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, WHITE, ZONE, font, layer};
+use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, RED, WHITE, ZONE, font, layer};
 use crate::common::ClientConfig;
 
 const MAX_ENTRIES: usize = 5;
@@ -61,25 +61,43 @@ fn on_kill_feed(
     let is_me = |n: &str| n == ctx.name || n == config.name;
     let involved = is_me(&ev.victim) || ev.killer.as_deref().is_some_and(is_me);
     let name_color = |n: &str| if is_me(n) { ACCENT } else { WHITE };
-    let action = if ev.kind == KillFeedKind::Downed { "downed" } else { "eliminated" };
-
     let mut parts: Vec<(String, Color)> = Vec::new();
-    match ev.cause {
-        KillCause::Weapon(w) => {
+    match (ev.kind, ev.cause) {
+        (KillFeedKind::Downed, KillCause::Weapon(w)) => {
             if let Some(killer) = &ev.killer {
                 parts.push((killer.clone(), name_color(killer)));
+                parts.push((format!("[{}]", w.name()), DIM));
+                parts.push(("downed".into(), RED));
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+            } else {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push((format!("was downed by [{}]", w.name()), RED));
             }
-            parts.push((format!("[{}]", w.name()), DIM));
-            if ev.killer.is_some() {
-                parts.push((action.into(), DIM));
+        }
+        (KillFeedKind::Downed, KillCause::Zone) => {
+            parts.push((ev.victim.clone(), name_color(&ev.victim)));
+            parts.push(("was downed by the Shattering".into(), ZONE));
+        }
+        (KillFeedKind::Downed, _) => {
+            parts.push((ev.victim.clone(), name_color(&ev.victim)));
+            parts.push(("was downed".into(), RED));
+        }
+        (KillFeedKind::Elimination, KillCause::Weapon(w)) => {
+            if let Some(killer) = &ev.killer {
+                parts.push((killer.clone(), name_color(killer)));
+                parts.push((format!("[{}]", w.name()), DIM));
+                parts.push(("eliminated".into(), DIM));
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+            } else {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push((format!("was eliminated by [{}]", w.name()), DIM));
             }
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
         }
-        KillCause::Zone => {
+        (KillFeedKind::Elimination, KillCause::Zone) => {
             parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push((if ev.kind == KillFeedKind::Downed { "was downed by the Shattering" } else { "was eliminated by the Shattering" }.into(), ZONE));
+            parts.push(("was eliminated by the Shattering".into(), ZONE));
         }
-        KillCause::BleedOut => {
+        (KillFeedKind::Elimination, KillCause::BleedOut) => {
             if let Some(killer) = &ev.killer {
                 parts.push((killer.clone(), name_color(killer)));
                 parts.push(("eliminated".into(), DIM));
@@ -87,10 +105,10 @@ fn on_kill_feed(
                 parts.push(("(bled out)".into(), DIM));
             } else {
                 parts.push((ev.victim.clone(), name_color(&ev.victim)));
-                parts.push(("bled out".into(), DIM));
+                parts.push(("bled out".into(), RED));
             }
         }
-        KillCause::Left => {
+        (KillFeedKind::Elimination, KillCause::Left) => {
             parts.push((ev.victim.clone(), name_color(&ev.victim)));
             parts.push(("left".into(), DIM));
         }

@@ -317,9 +317,9 @@ fn update(
             Chip::Standing(index) => standing(index),
             Chip::Focus => focus,
         };
-        let color = player.map_or(Color::NONE, |p| {
-            let alpha = if broadcast_alive(p.state) { 1.0 } else { 0.35 };
-            player_color(p.client_id).with_alpha(alpha)
+        let color = player.map_or(Color::NONE, |p| match p.state {
+            PlayerState::Downed => RED.with_alpha(0.9),
+            state => player_color(p.client_id).with_alpha(if broadcast_alive(state) { 1.0 } else { 0.35 }),
         });
         if bg.0 != color {
             bg.0 = color;
@@ -350,6 +350,8 @@ fn update(
                     set_text(&mut text, if name.is_empty() { "Unnamed" } else { name });
                     let c = if Some(p.entity) == focus_entity {
                         ACCENT
+                    } else if p.state == PlayerState::Downed {
+                        RED
                     } else if broadcast_alive(p.state) {
                         WHITE
                     } else {
@@ -364,12 +366,19 @@ fn update(
                 if let Some(p) = standing(index) {
                     let meta = match p.state {
                         PlayerState::Alive | PlayerState::Dropping => format!("{}K", p.kills),
+                        PlayerState::Downed => "DOWN".to_string(),
                         PlayerState::Dead => "OUT".to_string(),
                         PlayerState::Spectating => "SPEC".to_string(),
                         PlayerState::Lobby => "—".to_string(),
                     };
                     set_text(&mut text, meta);
-                    let c = if Some(p.entity) == focus_entity { ACCENT } else { DIM };
+                    let c = if Some(p.entity) == focus_entity {
+                        ACCENT
+                    } else if p.state == PlayerState::Downed {
+                        RED
+                    } else {
+                        DIM
+                    };
                     set_color(&mut color, c);
                 } else {
                     set_text(&mut text, "");
@@ -390,12 +399,13 @@ fn update(
                 let frac = (hp / MAX_HP).clamp(0.0, 1.0);
                 let s = match focus.map(|p| p.state) {
                     Some(PlayerState::Alive | PlayerState::Dropping) => format!("{:.0} HP", hp.max(0.0).ceil()),
+                    Some(PlayerState::Downed) => "DOWNED".to_string(),
                     Some(PlayerState::Dead) => "OUT".to_string(),
                     Some(_) => "—".to_string(),
                     None => String::new(),
                 };
                 set_text(&mut text, s);
-                set_color(&mut color, if frac < 0.25 { RED } else { WHITE });
+                set_color(&mut color, if frac < 0.25 || focus.is_some_and(|p| p.state == PlayerState::Downed) { RED } else { WHITE });
             }
             TextPart::FocusStats => {
                 let s = focus.map_or(String::new(), |p| {

@@ -203,15 +203,15 @@ fn tick(
         demo.next_feed = t + 0.9;
         let me = config.name.clone();
         let samples = [
-            (Some("Ravager"), "Bonecrow", KillCause::Weapon(WeaponKind::Sniper)),
-            (None, "Mira", KillCause::Zone),
-            (Some(me.as_str()), "Hollow-07", KillCause::Weapon(WeaponKind::Rifle)),
-            (None, "Survivor-1123", KillCause::Left),
-            (Some("Vex"), "Ash", KillCause::Weapon(WeaponKind::Shotgun)),
-            (Some("Bonecrow"), "Tally", KillCause::Weapon(WeaponKind::Smg)),
+            (KillFeedKind::Downed, Some("Ravager"), "Bonecrow", KillCause::Weapon(WeaponKind::Sniper)),
+            (KillFeedKind::Elimination, None, "Mira", KillCause::Zone),
+            (KillFeedKind::Elimination, Some(me.as_str()), "Hollow-07", KillCause::Weapon(WeaponKind::Rifle)),
+            (KillFeedKind::Elimination, None, "Survivor-1123", KillCause::Left),
+            (KillFeedKind::Elimination, Some("Vex"), "Ash", KillCause::Weapon(WeaponKind::Shotgun)),
+            (KillFeedKind::Elimination, Some("Bonecrow"), "Tally", KillCause::Weapon(WeaponKind::Smg)),
         ];
-        let (killer, victim, cause) = samples[demo.feed_i % samples.len()];
+        let (kind, killer, victim, cause) = samples[demo.feed_i % samples.len()];
         demo.feed_i += 1;
-        commands.trigger(KillFeed { killer: killer.map(String::from), victim: victim.into(), cause, kind: KillFeedKind::Elimination });
+        commands.trigger(KillFeed { kind, killer: killer.map(String::from), victim: victim.into(), cause });
     }
 }
