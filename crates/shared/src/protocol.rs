@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::movement::PlayerInput;
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0005;
+pub const PROTOCOL_ID: u64 = 0x507D_0006;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -327,6 +327,9 @@ pub struct EsportsMatchResult {
     pub objective_points: f32,
 }
 
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EndgameStarted;
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
@@ -372,6 +375,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<crate::pressure::ScentStatus>(Channel::Ordered)
             .add_server_event::<crate::pressure::ExposurePing>(Channel::Ordered)
             .add_server_event::<crate::pressure::NoiseBatch>(Channel::Unreliable)
+            .add_server_event::<EndgameStarted>(Channel::Ordered)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
     }
 }

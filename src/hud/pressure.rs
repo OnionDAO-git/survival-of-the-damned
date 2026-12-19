@@ -4,7 +4,7 @@ use super::{
     minimap::{SIZE, world_to_map},
     *,
 };
-use sotd_shared::{consts::MAP_HALF, pressure::*};
+use sotd_shared::{consts::MAP_HALF, pressure::*, protocol::EndgameStarted};
 use std::collections::{BTreeMap, VecDeque};
 
 pub(super) fn build(app: &mut App) {
@@ -12,6 +12,7 @@ pub(super) fn build(app: &mut App) {
         .add_observer(on_status)
         .add_observer(on_ping)
         .add_observer(on_noise)
+        .add_observer(on_endgame)
         .add_systems(Startup, setup)
         .add_systems(Update, (allocate, display).chain().in_set(HudSet::Update));
 }
@@ -32,6 +33,7 @@ struct Feed {
     pings: BTreeMap<Team, ExposurePing>,
     noise: VecDeque<Noise>,
     notice: Option<(String, f32)>,
+    endgame_until: f32,
     previous: Eclipse,
 }
 fn team_name(t: Team) -> String {
@@ -54,6 +56,9 @@ fn on_status(event: On<ScentStatus>, mut feed: ResMut<Feed>, time: Res<Time>) {
 }
 fn on_ping(event: On<ExposurePing>, mut feed: ResMut<Feed>) {
     feed.pings.insert(event.team, *event.event());
+}
+fn on_endgame(_: On<EndgameStarted>, mut feed: ResMut<Feed>, time: Res<Time>) {
+    feed.endgame_until = time.elapsed_secs() + 8.;
 }
 const NOISE_MARKS: usize = 32;
 fn on_noise(event: On<NoiseBatch>, mut feed: ResMut<Feed>) {
@@ -154,7 +159,10 @@ fn display(
             Eclipse::Day => {}
         }
         if cfg.broadcast {
-            for (stage, label) in [(Stage::Hunted, "HUNTED"), (Stage::Exposed, "EXPOSED")] {
+            for (stage, label) in [
+                (Stage::Hunted, "EXPOSED"),
+                (Stage::Exposed, "GLOBAL EXPOSURE"),
+            ] {
                 let names: Vec<_> = feed
                     .statuses
                     .iter()
@@ -170,8 +178,7 @@ fn display(
                 let line = match stage {
                     Stage::Clear => continue,
                     Stage::Scent => "SCENT BUILDING — the arena is closing in",
-                    Stage::Hunted if eclipse == Eclipse::Night => "HUNTED — eclipse predator converging",
-                    Stage::Hunted => "HUNTED — scent trail established",
+                    Stage::Hunted => "EXPOSED — enemies can sense you",
                     Stage::Exposed => "EXPOSED — enemies can sense you",
                 };
                 lines.push(line.into());
@@ -193,6 +200,9 @@ fn display(
     {
         lines.push(s.clone());
     }
+    if time.elapsed_secs() < feed.endgame_until && ctx.esports && ctx.in_progress() {
+        lines.push("FINAL ZONE — THE CROWN IS IN PLAY".into());
+    }
     for (mut text, mut vis) in &mut banners {
         set_visible(&mut vis, !lines.is_empty());
         set_text(&mut text, lines.join("\n"));
@@ -207,7 +217,10 @@ fn display(
         let icon = match *mark {
             Mark::Ping(i) => pings
                 .get(i)
-                .map(|p| (world_to_map(p.center), FUZZ_RADIUS * SIZE / (2. * MAP_HALF))),
+                .map(|p| (
+                    world_to_map(p.center),
+                    p.uncertainty_radius * SIZE / (2. * MAP_HALF),
+                )),
             Mark::Noise(i) => feed.noise.get(i).and_then(|n| {
                 if cfg.broadcast {
                     return Some((world_to_map(n.pos), 2.5));
@@ -222,6 +235,8 @@ fn display(
         if let Some((center, r)) = icon {
             node.left = px(center.x - r);
             node.top = px(center.y - r);
+            node.width = px(r * 2.);
+            node.height = px(r * 2.);
         }
     }
 }
