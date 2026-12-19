@@ -2,7 +2,7 @@
 //! match end, mid-match spectating, and the "CLICK TO PLAY" hint.
 
 use bevy::prelude::*;
-use sotd_shared::protocol::{MatchPhase, MatchResult, PlayerState};
+use sotd_shared::protocol::{EsportsMatchResult, MatchPhase, MatchResult, PlayerState};
 
 use super::lobby::{self, Lobby};
 use super::{ACCENT, DIM, HudCtx, HudSet, RED, WHITE, ZONE, label, layer, panel, set_color, set_text, set_visible};
@@ -13,13 +13,16 @@ pub(super) fn build(app: &mut App) {
         .init_resource::<Lobby>()
         .add_systems(Startup, spawn)
         .add_systems(Update, (track_outcome, lobby::update, update_overlay, update_click_hint).chain().in_set(HudSet::Update))
-        .add_observer(on_match_result);
+        .add_observer(on_match_result)
+        .add_observer(on_esports_result);
 }
 
-/// Our result for the current match; cleared when the match phase returns to Lobby.
+/// This connection's result for the current game, not the cumulative series.
 #[derive(Resource, Default, Debug)]
 struct Outcome {
     result: Option<MatchResult>,
+    // Addressed to this connection, not to the entity we happen to be spectating.
+    squad_result: Option<EsportsMatchResult>,
     died: bool,
 }
 
@@ -157,9 +160,13 @@ fn on_match_result(ev: On<MatchResult>, mut outcome: ResMut<Outcome>) {
     }
 }
 
+fn on_esports_result(ev: On<EsportsMatchResult>, mut outcome: ResMut<Outcome>) {
+    outcome.squad_result = Some(*ev);
+}
+
 fn track_outcome(ctx: Res<HudCtx>, mut outcome: ResMut<Outcome>) {
-    if matches!(ctx.phase, Some(MatchPhase::Lobby { .. })) {
-        if outcome.result.is_some() || outcome.died {
+    if matches!(ctx.phase, Some(MatchPhase::Lobby { .. } | MatchPhase::Drafting)) {
+        if outcome.result.is_some() || outcome.squad_result.is_some() || outcome.died {
             *outcome = Outcome::default();
         }
     } else if ctx.has_local && ctx.state == PlayerState::Dead && !outcome.died {
@@ -210,6 +217,50 @@ fn kills_str(k: u16) -> String {
     format!("{k} KILL{}", if k == 1 { "" } else { "S" })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dead_players_keep_the_addressed_squad_result_until_the_next_draft() {
+        let config = ClientConfig {
+            server_url: String::new(), menu: false, private_match: true, room_claim: None, name: String::new(), client_id: 1,
+            offline: false, spectate: false, broadcast: false,
+        };
+        let mut app = App::new();
+        app.init_resource::<Outcome>()
+            .insert_resource(HudCtx { phase: Some(MatchPhase::InProgress), esports: true, has_local: true, state: PlayerState::Dead, ..default() })
+            .add_observer(on_match_result)
+            .add_observer(on_esports_result)
+            .add_systems(Update, track_outcome);
+        app.update();
+        let current = |app: &App| compute_view(app.world().resource(), app.world().resource(),
+            &ConnStatus::Connected, &config, &Lobby::default(), 0.);
+        let solo = MatchResult { placement: 47, kills: 2, total: 48 };
+        app.world_mut().trigger(solo);
+        app.update();
+        assert_eq!(current(&app).unwrap().sub, "Awaiting squad placement");
+        app.world_mut().resource_mut::<HudCtx>().esports = false;
+        assert_eq!(current(&app).unwrap().sub, "#47 of 48  -  2 KILLS");
+        app.world_mut().resource_mut::<HudCtx>().esports = true;
+        app.world_mut().trigger(EsportsMatchResult { squad: 3, placement: 1, match_score: 16.5, elimination_credit: 0.5, objective_points: 1. });
+        app.world_mut().trigger(solo);
+        for phase in [MatchPhase::InProgress, MatchPhase::Intermission { winner: None, restart_in: 16. },
+            MatchPhase::Ended { winner: None, restart_in: 5. }] {
+            app.world_mut().insert_resource(HudCtx { phase: Some(phase), ..default() }); // no longer viewing our entity
+            app.update();
+            let v = current(&app).unwrap();
+            assert_eq!(v.title, "SQUAD 04 PLACED #1");
+            assert_eq!(v.sub, "Squad match score: 16.5");
+            assert!(v.detail.contains("Your elimination credit: 0.50   ·   Your objective points: 1.0"));
+        }
+        app.world_mut().resource_mut::<HudCtx>().phase = Some(MatchPhase::Drafting);
+        app.update();
+        assert!(current(&app).is_none());
+        assert!(app.world().resource::<Outcome>().squad_result.is_none());
+    }
+}
+
 fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &ClientConfig, lobby: &Lobby, t: f32) -> Option<View> {
     if config.menu {
         return None;
@@ -224,10 +275,35 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
         }
         ConnStatus::Connected | ConnStatus::Offline => {}
     }
+    // Keep the server's settlement through death, target changes, intermission and
+    // private worker teardown. Lobby/draft resets it before the next spawn.
+    if let Some(r) = outcome.squad_result
+        && !config.broadcast && !config.spectate
+    {
+        let mut detail = format!("Your elimination credit: {:.2}   ·   Your objective points: {:.1}", r.elimination_credit, r.objective_points);
+        match &ctx.phase {
+            Some(MatchPhase::Intermission { restart_in, .. }) =>
+                detail.push_str(&format!("\nNext Tribute Gate draft in {}s", restart_in.max(0.).ceil() as u32)),
+            Some(MatchPhase::Ended { .. }) if config.private_match => detail.push_str("\nReturning to lobby menu"),
+            Some(MatchPhase::Ended { restart_in, .. }) =>
+                detail.push_str(&format!("\nNext match in {}s", restart_in.max(0.).ceil() as u32)),
+            _ => {}
+        }
+        let color = if r.placement == 1 { ACCENT } else { ZONE };
+        return Some(View::new(format!("SQUAD {:02} PLACED #{}", r.squad + 1, r.placement), color)
+            .sub(format!("Squad match score: {:.1}", r.match_score)).detail(detail));
+    }
     let phase = ctx.phase.as_ref()?;
-    let won = outcome.result.is_some_and(|r| r.placement == 1);
+    // A solo MatchResult can arrive on individual death even in Crownfall. Never
+    // present that placement as the squad's, regardless of event arrival order.
+    let solo = outcome.result.as_ref().filter(|_| !ctx.esports);
+    let won = solo.is_some_and(|r| r.placement == 1);
     let result_line = |r: &MatchResult| format!("#{} of {}  -  {}", r.placement, r.total, kills_str(r.kills));
     match phase {
+        MatchPhase::Drafting => None,
+        MatchPhase::Intermission { winner, restart_in } => Some(View::new("MATCH COMPLETE", super::AMBER)
+            .sub(format!("{} WINS", winner.as_deref().unwrap_or("NO ONE")))
+            .detail(format!("Next Tribute Gate draft in {}s", restart_in.ceil() as u32))),
         MatchPhase::Ended { winner, restart_in } => {
             let next = if config.private_match {
                 "returning to lobby menu".to_string()
@@ -240,7 +316,7 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
             }
             let who = winner.clone().unwrap_or_else(|| "NO ONE".into());
             let mut v = View::new(format!("{who} SURVIVED THE SHATTERING"), ZONE).size(34.0).detail(next);
-            if let Some(r) = &outcome.result {
+            if let Some(r) = solo {
                 v = v.sub(format!("you placed {}", result_line(r)));
             }
             Some(v)
@@ -274,7 +350,8 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
                 return Some(View::new("LAST OF THE DAMNED", ACCENT).size(60.0).sub(kills_str(k)));
             }
             if ctx.has_local && ctx.state == PlayerState::Spectating && !outcome.died {
-                let mut v = View::new("MATCH IN PROGRESS", WHITE).size(30.0).sub("spectating until the next round");
+                let hint = if ctx.esports { "waiting for the next round · opponent views restricted" } else { "spectating until the next round" };
+                let mut v = View::new("MATCH IN PROGRESS", WHITE).size(30.0).sub(hint);
                 if let Some(n) = &ctx.spectating_name {
                     v = v.detail(format!("watching {n} - LMB to cycle"));
                 }
@@ -282,8 +359,9 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
             }
             if outcome.died {
                 let mut v = View::new("YOU DIED", RED).size(56.0);
-                v.sub = match &outcome.result {
+                v.sub = match solo {
                     Some(r) => result_line(r),
+                    None if ctx.esports => "Awaiting squad placement".into(),
                     None => kills_str(ctx.kills),
                 };
                 if let Some(n) = &ctx.spectating_name {

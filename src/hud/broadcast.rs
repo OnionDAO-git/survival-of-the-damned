@@ -225,6 +225,9 @@ fn hp_color(frac: f32) -> Color {
 fn match_line(ctx: &HudCtx, private_match: bool) -> String {
     match &ctx.phase {
         None => "WAITING FOR MATCH DATA".to_string(),
+        Some(MatchPhase::Drafting) => "TRIBUTE GATE DRAFT".to_string(),
+        Some(MatchPhase::Intermission { winner, restart_in }) => format!("{} WINS  ·  NEXT DRAFT IN {}s",
+            winner.as_deref().unwrap_or("NO ONE"), restart_in.ceil() as u32),
         Some(MatchPhase::Lobby { countdown, .. }) => match countdown {
             Some(c) => format!("LOBBY  ·  STARTS IN {}", c.max(0.0).ceil() as u32),
             None => "LOBBY  ·  WAITING FOR SURVIVORS".to_string(),

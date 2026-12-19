@@ -1,162 +1,373 @@
-use serde::{Deserialize, Serialize};
-
+//! Crownfall pressure rules. Positions in this module are horizontal world coordinates.
 use crate::weapons::WeaponKind;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
-pub const SCENT_START_AT: f32 = 180.0;
-pub const SCENT_WINDOW: f32 = 45.0;
-pub const SCENT_DAMAGE_THRESHOLD: f32 = 50.0;
-pub const SCENT_MOVEMENT_THRESHOLD: f32 = 15.0;
-pub const SCENT_MOVEMENT_RESET_WINDOW: f32 = 10.0;
-pub const SCENT_WARNING_AT: f32 = 45.0;
-pub const SCENT_EXPOSED_AT: f32 = 75.0;
-pub const SCENT_GLOBAL_AT: f32 = 105.0;
-pub const SCENT_PING_INTERVAL: f32 = 15.0;
-pub const SCENT_LOCAL_RADIUS: f32 = 120.0;
-pub const SCENT_FUZZ_RADIUS: f32 = 15.0;
-pub const SCENT_TIGHT_FUZZ_RADIUS: f32 = 5.0;
-pub const NOISE_DURATION: f32 = 10.0;
-pub const NOISE_REPLICATION_RANGE: f32 = 160.0;
-pub const ECLIPSE_WARNING_AT: f32 = 8.0 * 60.0;
-pub const ECLIPSE_NIGHT_AT: f32 = 9.0 * 60.0;
-pub const ECLIPSE_TRANSITION_DURATION: f32 = 10.0;
+pub const START: f32 = 180.;
+pub const SAMPLE: f32 = 0.5;
+pub const WINDOW: f32 = 45.;
+pub const RESET: f32 = 10.;
+pub const DISPLACEMENT: f32 = 15.;
+pub const DAMAGE: f32 = 50.;
+pub const PING_INTERVAL: f32 = 15.;
+pub const PING_RANGE: f32 = 120.;
+pub const FUZZ_RADIUS: f32 = 15.;
+pub const TIGHT_FUZZ_RADIUS: f32 = 5.;
+pub const NOISE_LIFE: f32 = 10.;
+pub const HUNT_AT: f32 = 75.;
+pub const PING_AT: f32 = 105.;
+pub const HUNT_REACH: f32 = 150.; // inside the four kept-clear avenue/bridge approaches
+pub const HUNT_INNER: f32 = 3.; // stop before the solid Crown Spire at the central intersection
+pub const HUNT_SPEED: f32 = 7.;
+pub const BITE_RANGE: f32 = 3.;
+pub const BITE_DAMAGE: f32 = 12.;
+pub const BITE_COOLDOWN: f32 = 2.;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExposureLevel {
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Eclipse {
     #[default]
-    Hidden,
-    Localized,
-    Global,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EclipsePhase {
-    #[default]
-    Clear,
+    Day,
     Warning,
     Night,
 }
-
-pub fn inactive_conditions(
-    damage_dealt: f32,
-    objective_recent: bool,
-    centroid_displacement: f32,
-    engagement_recent: bool,
-    window_complete: bool,
-) -> bool {
-    window_complete
-        && damage_dealt.is_finite()
-        && damage_dealt < SCENT_DAMAGE_THRESHOLD
-        && !objective_recent
-        && centroid_displacement.is_finite()
-        && centroid_displacement < SCENT_MOVEMENT_THRESHOLD
-        && !engagement_recent
-}
-
-pub fn meaningful_movement(displacement: f32, elapsed: f32) -> bool {
-    displacement.is_finite()
-        && elapsed.is_finite()
-        && displacement > SCENT_MOVEMENT_THRESHOLD
-        && elapsed >= SCENT_MOVEMENT_RESET_WINDOW
-}
-
-pub fn exposure_level(inactive_for: f32, eclipse_night: bool) -> ExposureLevel {
-    let scale = if eclipse_night { 0.5 } else { 1.0 };
-    if inactive_for >= SCENT_GLOBAL_AT * scale {
-        ExposureLevel::Global
-    } else if inactive_for >= SCENT_EXPOSED_AT * scale {
-        ExposureLevel::Localized
+pub fn eclipse(esports: bool, paced: f32) -> Eclipse {
+    if esports && paced >= 540. {
+        Eclipse::Night
+    } else if esports && paced >= 480. {
+        Eclipse::Warning
     } else {
-        ExposureLevel::Hidden
+        Eclipse::Day
     }
 }
-
-pub fn scent_warning_ready(inactive_for: f32, eclipse_night: bool) -> bool {
-    inactive_for >= SCENT_WARNING_AT * if eclipse_night { 0.5 } else { 1.0 }
-}
-
-pub const fn noise_radius(weapon: WeaponKind) -> f32 {
-    match weapon {
-        WeaponKind::Sniper | WeaponKind::Shotgun => 60.0,
-        WeaponKind::Pistol | WeaponKind::Rifle => 40.0,
-        WeaponKind::Smg => 30.0,
-    }
-}
-
-pub fn noise_is_alive(age: f32) -> bool {
-    age.is_finite() && (0.0..NOISE_DURATION).contains(&age)
-}
-
-pub fn eclipse_phase(match_clock: f32) -> EclipsePhase {
-    if match_clock >= ECLIPSE_NIGHT_AT {
-        EclipsePhase::Night
-    } else if match_clock >= ECLIPSE_WARNING_AT {
-        EclipsePhase::Warning
-    } else {
-        EclipsePhase::Clear
-    }
+pub fn evaluating(esports: bool, paced: f32) -> bool {
+    esports && paced >= START
 }
 
 pub const fn endgame_started(zone_phase: u8, beacon_phase: u8) -> bool {
     zone_phase >= beacon_phase
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Stage {
+    #[default]
+    Clear,
+    Scent,
+    Hunted,
+    Exposed,
+}
+
+fn ladder(elapsed: f32, phase: Eclipse) -> Stage {
+    let t = elapsed * if phase == Eclipse::Night { 2. } else { 1. };
+    if t >= PING_AT {
+        Stage::Exposed
+    } else if t >= HUNT_AT {
+        Stage::Hunted
+    } else if t >= WINDOW {
+        Stage::Scent
+    } else {
+        Stage::Clear
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Team {
+    Squad(u8),
+    Solo(u64),
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ScentStatus {
+    pub team: Team,
+    pub stage: Stage,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ExposurePing {
+    pub center: Vec2,
+    pub team: Team,
+    pub at: f32,
+    pub uncertainty_radius: f32,
+}
+
+/// Many-to-one cell (not a reversible random offset from the exact centroid).
+pub fn fuzz(p: Vec2) -> Vec2 {
+    let cell = (p / 16.).floor() * 16.;
+    let center = cell + Vec2::splat(8.);
+    if center.distance_squared(p) < 1. {
+        center + Vec2::X * 2.
+    } else {
+        center
+    }
+}
+pub fn fuzz_with_radius(p: Vec2, radius: f32) -> Vec2 {
+    let cell_size = radius * 1.2;
+    let center = (p / cell_size).floor() * cell_size + Vec2::splat(cell_size * 0.5);
+    if center.distance_squared(p) < 1. {
+        center + Vec2::X * 0.5
+    } else {
+        center
+    }
+}
+pub fn in_range(source: Vec2, listener: Vec2, radius: f32) -> bool {
+    source.distance_squared(listener) <= radius * radius
+}
+pub fn noise_radius(w: WeaponKind) -> f32 {
+    match w {
+        WeaponKind::Sniper | WeaponKind::Shotgun => 60.,
+        WeaponKind::Pistol | WeaponKind::Rifle => 40.,
+        WeaponKind::Smg => 30.,
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Noise {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub at: f32,
+}
+impl Noise {
+    pub fn live(self, now: f32) -> bool {
+        (-SAMPLE..NOISE_LIFE).contains(&(now - self.at))
+    }
+}
+#[derive(Event, Clone, Debug, Serialize, Deserialize)]
+pub struct NoiseBatch(pub Vec<Noise>);
+
+/// Unscaled match seconds sampled at 2 Hz. Contact lifetimes are real seconds even in
+/// accelerated tournaments (the public scoreboard uses the zone-paced clock).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactClock(pub f32);
+
+/// Only the predator's visible position travels on the wire, never its target.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(bevy_replicon::prelude::Replicated)]
+pub struct Predator(pub Vec2);
+
+#[derive(Clone, Copy)]
+struct Sample {
+    t: f32,
+    pos: Vec2,
+    dealt: f32,
+    objective: bool,
+}
+
+/// Call on fixed sample boundaries with effective PvP damage since the previous sample.
+/// No firing/noise input exists: an empty magazine cannot buy a scent reset.
+#[derive(Default)]
+pub struct Trail {
+    window: VecDeque<Sample>,
+    idle_from: f32,
+    recovery: Option<f32>,
+    objective_since: Option<f32>,
+    combat_since: Option<f32>,
+    last_combat: Option<f32>,
+    pub stage: Stage,
+    last_ping: Option<f32>,
+    last_ping_stage: Option<Stage>,
+}
+impl Trail {
+    pub fn sample(&mut self, t: f32, pos: Vec2, dealt: f32, hit: bool, objective: bool, eclipse: Eclipse) {
+        let span = if eclipse == Eclipse::Night { WINDOW / 2. } else { WINDOW };
+        if self.window.is_empty() {
+            self.idle_from = t;
+        }
+        let previous = self.window.back().map_or(pos, |s| s.pos);
+        self.window.push_back(Sample {
+            t,
+            pos,
+            dealt,
+            objective,
+        });
+        while self.window.len() > 1 && self.window[1].t <= t - WINDOW {
+            self.window.pop_front();
+        }
+        let baseline = |age: f32| {
+            self.window
+                .iter()
+                .rev()
+                .find(|s| s.t <= t - age)
+                .unwrap_or(&self.window[0])
+                .pos
+        };
+        let moved = previous.distance_squared(pos) > 0.0001;
+        let displaced = baseline(span).distance(pos) >= DISPLACEMENT;
+        let recent = || self.window.iter().filter(|s| s.t > t - span);
+        let active_window =
+            recent().any(|s| s.objective) || recent().map(|s| s.dealt).sum::<f32>() >= DAMAGE || displaced;
+        // Net displacement over ten *moving* seconds, not ten repeated observations
+        // of one old displacement (a roster change or a brief strafe).
+        if moved {
+            self.recovery.get_or_insert(t - SAMPLE);
+        } else {
+            self.recovery = None;
+        }
+        if objective {
+            self.objective_since.get_or_insert(t - SAMPLE);
+        } else {
+            self.objective_since = None;
+        }
+        // Allow time between confirmed hits (e.g. a sniper reload). A lone hit never
+        // resets the trail after a timeout; only a new hit can finish this streak.
+        const COMBAT_GAP: f32 = 2.;
+        let contact = hit || dealt > 0.;
+        if self.last_combat.is_none_or(|last| t - last > COMBAT_GAP) {
+            self.combat_since = None;
+        }
+        if contact {
+            self.combat_since.get_or_insert(t);
+            self.last_combat = Some(t);
+        }
+        let recovery =
+            self.recovery.is_some_and(|since| t - since >= RESET) && baseline(RESET).distance(pos) > DISPLACEMENT;
+        if recovery
+            || self.objective_since.is_some_and(|since| t - since >= RESET)
+            || contact && self.combat_since.is_some_and(|since| t - since >= RESET)
+        {
+            self.stage = Stage::Clear;
+            self.last_ping = None;
+            self.last_ping_stage = None;
+            self.idle_from = t;
+        }
+        if objective || displaced && moved || dealt > 0. && active_window {
+            self.idle_from = t;
+        }
+        if !active_window {
+            self.stage = self.stage.max(ladder(t - self.idle_from, eclipse));
+        }
+    }
+    pub fn ping_due(&mut self, t: f32) -> bool {
+        if self.stage < Stage::Hunted {
+            self.last_ping = None;
+            self.last_ping_stage = None;
+            return false;
+        }
+        if self.last_ping_stage != Some(self.stage)
+            || self.last_ping.is_none_or(|last| t - last >= PING_INTERVAL)
+        {
+            self.last_ping = Some(t);
+            self.last_ping_stage = Some(self.stage);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn inactivity_requires_a_complete_quiet_window_and_all_three_signals() {
-        assert!(!inactive_conditions(0.0, false, 0.0, false, false));
-        assert!(inactive_conditions(49.99, false, 14.99, false, true));
-        assert!(!inactive_conditions(50.0, false, 0.0, false, true));
-        assert!(!inactive_conditions(0.0, true, 0.0, false, true));
-        assert!(!inactive_conditions(0.0, false, 15.0, false, true));
-        assert!(!inactive_conditions(0.0, false, 0.0, true, true));
-    }
-
-    #[test]
-    fn movement_resets_only_after_ten_seconds_and_more_than_fifteen_units() {
-        assert!(!meaningful_movement(15.0, 10.0));
-        assert!(!meaningful_movement(15.01, 9.99));
-        assert!(meaningful_movement(15.01, 10.0));
-        assert!(meaningful_movement(15.01, 10.01));
-    }
-
-    #[test]
-    fn escalation_boundaries_and_eclipse_halving_are_exact() {
-        assert!(!scent_warning_ready(44.99, false));
-        assert!(scent_warning_ready(45.0, false));
-        assert_eq!(exposure_level(74.99, false), ExposureLevel::Hidden);
-        assert_eq!(exposure_level(75.0, false), ExposureLevel::Localized);
-        assert_eq!(exposure_level(104.99, false), ExposureLevel::Localized);
-        assert_eq!(exposure_level(105.0, false), ExposureLevel::Global);
-        assert!(!scent_warning_ready(22.49, true));
-        assert!(scent_warning_ready(22.5, true));
-        assert_eq!(exposure_level(37.49, true), ExposureLevel::Hidden);
-        assert_eq!(exposure_level(37.5, true), ExposureLevel::Localized);
-        assert_eq!(exposure_level(52.49, true), ExposureLevel::Localized);
-        assert_eq!(exposure_level(52.5, true), ExposureLevel::Global);
-    }
-
-    #[test]
-    fn noise_radius_and_decay_match_weapon_classes() {
-        assert_eq!(noise_radius(WeaponKind::Sniper), 60.0);
-        assert_eq!(noise_radius(WeaponKind::Shotgun), 60.0);
-        assert_eq!(noise_radius(WeaponKind::Rifle), 40.0);
-        assert_eq!(noise_radius(WeaponKind::Pistol), 40.0);
-        assert_eq!(noise_radius(WeaponKind::Smg), 30.0);
-        assert!(noise_is_alive(0.0));
-        assert!(noise_is_alive(9.99));
-        assert!(!noise_is_alive(10.0));
-        assert!(!noise_is_alive(-0.1));
-    }
-
-    #[test]
-    fn eclipse_messages_follow_scaled_clock_separately_from_endgame() {
-        assert_eq!(eclipse_phase(479.99), EclipsePhase::Clear);
-        assert_eq!(eclipse_phase(480.0), EclipsePhase::Warning);
-        assert_eq!(eclipse_phase(540.0), EclipsePhase::Night);
-        assert!(endgame_started(4, 4));
+    fn thresholds_and_clock() {
+        for (scale, phase) in [(1., Eclipse::Day), (0.5, Eclipse::Night)] {
+            for (time, before, after) in [
+                (45., Stage::Clear, Stage::Scent),
+                (75., Stage::Scent, Stage::Hunted),
+                (105., Stage::Hunted, Stage::Exposed),
+            ] {
+                assert_eq!(ladder(time * scale - 0.01, phase), before);
+                assert_eq!(ladder(time * scale, phase), after);
+            }
+        }
+        assert!(!evaluating(false, 1000.) && !evaluating(true, 179.9) && evaluating(true, 180.));
+        assert_eq!(
+            [
+                eclipse(false, 600.),
+                eclipse(true, 479.9),
+                eclipse(true, 480.),
+                eclipse(true, 539.9),
+                eclipse(true, 540.)
+            ],
+            [
+                Eclipse::Day,
+                Eclipse::Day,
+                Eclipse::Warning,
+                Eclipse::Warning,
+                Eclipse::Night
+            ]
+        );
         assert!(!endgame_started(3, 4));
+        assert!(endgame_started(4, 4));
+    }
+    #[test]
+    fn contact_hysteresis_and_ping_cadence() {
+        let mut trail = Trail::default();
+        for i in 0..=240 {
+            let t = i as f32 * SAMPLE;
+            trail.sample(t, Vec2::ZERO, 0., false, false, Eclipse::Day);
+            assert_eq!(trail.ping_due(t), [75., 90., 105., 120.].contains(&t));
+        }
+        for i in 0..=20 {
+            trail.sample(121. + i as f32 * SAMPLE, Vec2::ZERO, 0., true, false, Eclipse::Day);
+            assert_eq!(trail.stage, if i < 20 { Stage::Exposed } else { Stage::Clear });
+        }
+    }
+    #[test]
+    fn objective_damage_and_movement_windows() {
+        for (dmg, obj, first) in [(49., false, 45.), (50., false, 55.), (0., true, 55.)] {
+            let mut trail = Trail::default();
+            for i in 0..=110 {
+                let t = i as f32 * SAMPLE;
+                trail.sample(
+                    t,
+                    Vec2::ZERO,
+                    if t == 10. { dmg } else { 0. },
+                    false,
+                    t == 10. && obj,
+                    Eclipse::Day,
+                );
+                assert_eq!(trail.stage == Stage::Scent, t >= first);
+            }
+        }
+        let mut trail = Trail::default();
+        for i in 0..=120 {
+            trail.sample(
+                i as f32,
+                Vec2::X * (i as f32 - 80.).max(0.) * 2.,
+                0.,
+                false,
+                false,
+                Eclipse::Day,
+            );
+            if i == 90 {
+                assert_eq!(trail.stage, Stage::Hunted);
+            }
+        }
+        assert_eq!(trail.stage, Stage::Clear);
+    }
+    #[test]
+    fn local_noise_and_non_exact_ping() {
+        assert_eq!(WeaponKind::ALL.map(noise_radius), [40., 30., 40., 60., 60.]);
+        assert!(in_range(Vec2::ZERO, Vec2::X * 120., PING_RANGE));
+        assert!(!in_range(Vec2::ZERO, Vec2::X * 120.01, PING_RANGE));
+        let n = Noise {
+            pos: Vec2::ZERO,
+            at: 10.,
+            radius: 30.,
+        };
+        assert!(n.live(19.99) && !n.live(20.));
+        for i in -300..300 {
+            let p = Vec2::splat(i as f32);
+            assert!((1.0..=FUZZ_RADIUS).contains(&p.distance(fuzz(p))));
+        }
+        for i in -300..300 {
+            let p = Vec2::splat(i as f32);
+            assert!(p.distance(fuzz_with_radius(p, FUZZ_RADIUS)) <= FUZZ_RADIUS);
+            assert!(p.distance(fuzz_with_radius(p, TIGHT_FUZZ_RADIUS)) <= TIGHT_FUZZ_RADIUS);
+        }
+    }
+
+    #[test]
+    fn recovery_requires_ten_moving_seconds_and_net_distance() {
+        for speed in [0., 1.5, 2.] {
+            let mut trail = Trail::default();
+            for half in 0..=230 {
+                let t = half as f32 * SAMPLE;
+                trail.sample(t, Vec2::X * (t - 105.).max(0.) * speed, 0., false, false, Eclipse::Day);
+                if (105. ..115.).contains(&t) {
+                    assert_eq!(trail.stage, Stage::Exposed);
+                }
+            }
+            assert_eq!(trail.stage, if speed > 1.5 { Stage::Clear } else { Stage::Exposed });
+        }
     }
 }

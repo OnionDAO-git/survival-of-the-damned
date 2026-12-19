@@ -1,0 +1,31 @@
+Source: Three.js Assets, licensed Wasteland pack (slug: wasteland)
+https://threejsassets.com/packs/wasteland
+
+Metres, Y up, +Z forward per pack README. Original pivots preserved; min Y
+includes any below-ground geometry. Dimensions are full bounding-box extents.
+Each GLB has one triangle primitive with normals and vertex colors,
+Draco-compressed for repository storage.
+
+All 6/6 prebuilds, in README order. Each includes its merged base and every
+decor node (21 base parts and 37 decorations total). Draco decoded, transforms
+baked, meshes joined without simplification. Empty attachment slots omitted.
+
+Alias              Original bundle path                         X      Y      Z   min Y   Base+decor
+east-1.glb         glb/prebuilds/survivor_camp.glb            4.269  1.699  5.469  -0.160   5+8
+east-2.glb         glb/prebuilds/ruined_gas_station.glb       7.856  3.900  7.886  -0.210   2+6
+east-3.glb         glb/prebuilds/checkpoint_barricade.glb     5.948  1.749  4.442  -0.210   3+6
+east-4.glb         glb/prebuilds/watchtower_post.glb          5.877  7.296  4.776  -0.036   4+5
+east-5.glb         glb/prebuilds/bunker_entrance.glb          6.421  2.608  5.185  -0.028   3+6
+east-6.glb         glb/prebuilds/collapsed_street_corner.glb  8.857  8.691  9.044  -0.210   4+6
+
+Individual assets, unchanged. The straight is a square tile with traffic along Z;
+repeat every 4 m along Z. The four-way connects both X and Z. The barricade and
+scrap wall span X. The generator serves as utility and the scrap wall as fence.
+
+Alias              Original bundle path                         X      Y      Z   min Y
+east-road.glb      glb/individual/road_asphalt_straight.glb   4.000  0.407  4.000   0.000
+east-junction.glb  glb/individual/road_asphalt_4way.glb       4.000  0.260  4.000   0.000
+east-barrier.glb   glb/individual/barricade.glb               1.916  0.960  0.630   0.000
+east-tower.glb     glb/individual/watchtower_lookout.glb      3.555  7.296  3.555  -0.036
+east-utility.glb   glb/individual/generator.glb               1.163  1.103  0.847   0.000
+east-fence.glb     glb/individual/scrap_wall.glb              3.188  1.207  0.164  -0.003

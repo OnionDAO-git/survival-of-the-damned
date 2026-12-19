@@ -7,6 +7,7 @@
 //! - `offline`: local sandbox match (`SOTD_OFFLINE=1` / `?offline=1`).
 
 mod camera;
+mod caster;
 mod connection;
 mod input;
 #[cfg(not(target_arch = "wasm32"))]
@@ -51,4 +52,3 @@ impl Plugin for NetPlugin {
         }
     }
 }
-

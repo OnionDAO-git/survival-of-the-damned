@@ -14,9 +14,17 @@ source "$(dirname "$0")/lib.sh"
 PORT="${E2E_PORT:-5101}"
 BOTS="${E2E_BOTS:-6}"
 GAME_MODE="${SOTD_GAME_MODE:-}"
+SERIES=1
+if [[ "$GAME_MODE" == "esports" ]]; then
+    SERIES="${SOTD_SERIES_LENGTH:-1}"
+    if ! [[ "$SERIES" =~ ^[1-9][0-9]{0,8}$ ]]; then
+        echo "error: SOTD_SERIES_LENGTH must be a positive match count" >&2
+        exit 1
+    fi
+fi
 if [[ -z "${E2E_TIMEOUT:-}" && "$GAME_MODE" == "esports" ]]; then
     # Relay extraction is impossible before the 120s unlock, so esports matches need longer.
-    TIMEOUT=180
+    TIMEOUT=$((180 * SERIES))
 else
     TIMEOUT="${E2E_TIMEOUT:-90}"
 fi
@@ -78,16 +86,30 @@ if [[ "${E2E_SPECTATE:-0}" == "1" ]]; then
 fi
 
 result=timeout
+finished() {
+    if [[ "$GAME_MODE" == esports ]]; then
+        grep -Eq 'draft pick: .* \(captain\)' "$SERVER_LOG" || return 1
+        if (( SERIES > 1 )); then
+            grep -q 'series champion:' "$SERVER_LOG" || return 1
+            if [[ "${SOTD_SERIES_FINALS:-0}" != 1 ]]; then
+                grep -q "series standings after match $SERIES:" "$SERVER_LOG" || return 1
+            fi
+        fi
+    else
+        ! grep -q 'draft pick:' "$SERVER_LOG" || return 1
+    fi
+    grep -Eq "$WINNER_RE" "$SERVER_LOG"
+}
 for ((t = 0; t < TIMEOUT; t++)); do
-    if grep -Eq "$WINNER_RE" "$SERVER_LOG"; then result=winner; break; fi
+    if finished; then result=winner; break; fi
     if ! kill -0 "$SERVER_PID" 2>/dev/null; then result=server-died; break; fi
     sleep 1
 done
 
 echo "==> server log highlights:"
-grep -E "connected|$START_RE|match ended|kill:|countdown" "$SERVER_LOG" | tail -n 30 || true
+grep -E "connected|$START_RE|match ended|kill:|countdown|draft pick|series standings|series champion" "$SERVER_LOG" | tail -n 30 || true
 
-if grep -Eq "$START_RE" "$SERVER_LOG" && grep -Eq "$WINNER_RE" "$SERVER_LOG"; then
+if grep -Eq "$START_RE" "$SERVER_LOG" && finished; then
     echo "PASS: match started and a winner was declared (${t}s)"
     exit 0
 fi

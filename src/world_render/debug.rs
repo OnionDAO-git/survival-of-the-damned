@@ -132,8 +132,6 @@ fn spawn_objective_props(commands: &mut Commands, c: Vec2) {
         squad_scores: vec![0.0; 16],
         squad_alive: vec![3; 16],
         squad_placements: vec![0; 16],
-        squad_exposure: vec![sotd_shared::pressure::ExposureLevel::Hidden; 16],
-        eclipse_phase: sotd_shared::pressure::EclipsePhase::Clear,
     };
     commands.spawn((Name::new("DebugBeaconInactive"), beacon(-18.0, false, 0.0, None)));
     commands.spawn((Name::new("DebugBeaconActive"), beacon(0.0, true, 10.0, None)));

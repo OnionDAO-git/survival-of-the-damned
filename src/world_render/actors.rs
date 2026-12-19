@@ -21,16 +21,37 @@ pub struct PlayerVisuals {
 #[derive(Component, Default)]
 pub struct Stride {
     last: Option<Vec2>,
+    last_y: Option<f32>,
+    last_yaw: Option<f32>,
     phase: f32,
     amount: f32,
+    sprint: f32,
+    turn_bank: f32,
+    airborne: f32,
+    land_squash: f32,
+    peak_fall: f32,
+    idle_time: f32,
+}
+
+#[derive(Clone, Copy)]
+enum BoneKind {
+    Hips,
+    Spine,
+    Spine1,
+    Spine2,
+    Head,
+    Arm(f32),
+    ForeArm(f32),
+    UpLeg(f32),
+    Leg(f32),
+    Foot(f32),
 }
 
 #[derive(Component)]
 pub struct Leg {
     body: Entity,
     rest: Quat,
-    side: f32,
-    knee: bool,
+    kind: BoneKind,
 }
 
 /// Hovering, spinning part of a loot visual.
@@ -83,34 +104,128 @@ pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Qu
 /// Follow the smoothed horizontal displacement; never modify the net-driven parent.
 pub fn animate_survivors(
     time: Res<Time>,
-    players: Query<(&Transform, &PlayerState), With<Player>>,
-    mut bodies: Query<(&ChildOf, &mut Stride, &mut Transform), Without<Player>>,
+    view: Res<crate::common::LocalView>,
+    players: Query<(&Transform, &PlayerState, Has<crate::common::LocalPlayer>), With<Player>>,
+    mut bodies: Query<(&ChildOf, &mut Stride, &mut Transform, &mut Visibility), Without<Player>>,
 ) {
-    let dt = time.delta_secs().max(0.0001);
-    for (parent, mut stride, mut body) in &mut bodies {
-        let Ok((player, state)) = players.get(parent.parent()) else { continue };
+    let dt = time.delta_secs().clamp(0.0001, 0.1);
+    for (parent, mut stride, mut body, mut vis) in &mut bodies {
+        let Ok((player, state, is_local)) = players.get(parent.parent()) else { continue };
+        let hide_fp = is_local && view.first_person && *state == PlayerState::Alive;
+        vis.set_if_neq(if hide_fp { Visibility::Hidden } else { Visibility::Inherited });
+
         let pos = player.translation.xz();
         let distance = stride.last.replace(pos).map_or(0.0, |last| pos.distance(last));
         let speed = distance / dt;
-        let running = matches!(state, PlayerState::Alive | PlayerState::Lobby) && speed < 15.0;
-        let target = if running { (speed / 5.0).min(1.0) } else { 0.0 };
-        if target == 0.0 && stride.amount == 0.0 {
-            continue;
-        }
-        stride.amount = target + (stride.amount - target) * (-14.0 * dt).exp();
-        if stride.amount < 0.001 {
+
+        let y = player.translation.y;
+        let vy = stride.last_y.replace(y).map_or(0.0, |last_y| (y - last_y) / dt);
+
+        let fwd = player.forward();
+        let yaw = (-fwd.x).atan2(-fwd.z);
+        let dyaw = stride.last_yaw.replace(yaw).map_or(0.0, |last_yaw| {
+            let mut d = yaw - last_yaw;
+            if d > std::f32::consts::PI {
+                d -= std::f32::consts::TAU;
+            } else if d < -std::f32::consts::PI {
+                d += std::f32::consts::TAU;
+            }
+            d
+        });
+
+        let active = matches!(state, PlayerState::Alive | PlayerState::Lobby);
+        let dropping = *state == PlayerState::Dropping;
+        let teleported = speed >= 15.0 || vy.abs() >= 30.0;
+        let running = active && !teleported;
+
+        // Horizontal locomotion & sprint blend (walk = 5.0, sprint = 8.0).
+        let target_amount = if running { (speed / 5.0).clamp(0.0, 1.0) } else { 0.0 };
+        let target_sprint = if running { ((speed - 5.2) / 2.6).clamp(0.0, 1.0) } else { 0.0 };
+        stride.amount = target_amount + (stride.amount - target_amount) * (-12.0 * dt).exp();
+        if stride.amount < 0.0005 {
             stride.amount = 0.0;
         }
-        if running {
-            stride.phase = (stride.phase + distance * 2.2) % std::f32::consts::TAU;
+        stride.sprint = target_sprint + (stride.sprint - target_sprint) * (-8.0 * dt).exp();
+        if stride.sprint < 0.0005 {
+            stride.sprint = 0.0;
         }
-        let sway = stride.phase.sin();
-        body.translation.y = 0.045 * sway.abs() * stride.amount;
-        body.rotation = Quat::from_rotation_z(0.025 * sway * stride.amount);
+
+        // Smooth angular turn bank (-1..1, positive = turning left).
+        let target_bank = if running || dropping {
+            (dyaw / dt / 4.5).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        stride.turn_bank = target_bank + (stride.turn_bank - target_bank) * (-9.0 * dt).exp();
+        if stride.turn_bank.abs() < 0.0005 {
+            stride.turn_bank = 0.0;
+        }
+
+        // Airborne detection and landing squash impulse.
+        if dropping {
+            stride.peak_fall = stride.peak_fall.max(4.0);
+        } else if running && vy < -0.9 {
+            stride.peak_fall = stride.peak_fall.max(-vy);
+        } else if teleported {
+            stride.peak_fall = 0.0;
+        }
+
+        let is_airborne = dropping || (running && vy.abs() > 0.65);
+        let target_air = if is_airborne { 1.0 } else { 0.0 };
+        let air_rate = if is_airborne { 14.0 } else { 16.0 };
+        stride.airborne = target_air + (stride.airborne - target_air) * (-air_rate * dt).exp();
+        if stride.airborne < 0.0005 {
+            stride.airborne = 0.0;
+        }
+
+        if !is_airborne && active && !teleported && stride.peak_fall > 1.2 {
+            let impulse = (stride.peak_fall / 7.0).clamp(0.25, 1.0);
+            stride.land_squash = stride.land_squash.max(impulse);
+            stride.peak_fall = 0.0;
+        }
+        stride.land_squash *= (-10.0 * dt).exp();
+        if stride.land_squash < 0.0005 {
+            stride.land_squash = 0.0;
+        }
+
+        if running && stride.airborne < 0.6 {
+            let phase_scale = 2.15 - 0.25 * stride.sprint;
+            stride.phase = (stride.phase + distance * phase_scale) % std::f32::consts::TAU;
+        }
+        stride.idle_time = (stride.idle_time + dt) % (std::f32::consts::TAU * 100.0);
+
+        // Apply figure-8 hip sway, idle breathing, sprint lean, turn banking, and landing squash.
+        let grounded = 1.0 - stride.airborne;
+        let move_ground = stride.amount * grounded;
+        let idle = (1.0 - stride.amount).clamp(0.0, 1.0) * grounded;
+
+        let sin_p = stride.phase.sin();
+        let bob = (0.5 - 0.5 * (2.0 * stride.phase).cos()) * (0.044 + 0.028 * stride.sprint) * move_ground;
+        let hip_sway_x = 0.022 * sin_p * (1.0 + 0.25 * stride.sprint) * move_ground;
+
+        let breath = (stride.idle_time * 1.9).sin();
+        let idle_y = 0.008 * breath * idle;
+        let idle_x = 0.005 * (stride.idle_time * 0.85).sin() * idle;
+
+        body.translation.x = hip_sway_x + idle_x;
+        body.translation.y = bob + idle_y - 0.10 * stride.land_squash;
+        body.translation.z = 0.0;
+
+        // Character faces -Z in Bevy: negative X rotation pitches forward, positive Z rolls left.
+        let pitch = -(0.045 * stride.amount + 0.11 * stride.sprint) * grounded
+            - 0.05 * stride.airborne
+            - 0.06 * stride.land_squash;
+        let roll = 0.026 * sin_p * move_ground
+            + 0.14 * stride.turn_bank * (0.25 + 0.75 * stride.amount);
+        body.rotation = Quat::from_rotation_z(roll) * Quat::from_rotation_x(pitch);
+
+        let sy = 1.0 - 0.10 * stride.land_squash + 0.03 * stride.airborne;
+        let sxz = 1.0 + 0.055 * stride.land_squash - 0.015 * stride.airborne;
+        body.scale = Vec3::new(sxz, sy, sxz);
     }
 }
 
-/// Bind each bone once as its GLB appears. Deferred inserts join the animation next frame.
+/// Bind each Mixamo bone once as its GLB appears. Deferred inserts join the animation next frame.
 #[allow(clippy::type_complexity)]
 pub fn animate_legs(
     mut commands: Commands,
@@ -120,27 +235,112 @@ pub fn animate_legs(
     mut legs: Query<(&Leg, &mut Transform)>,
 ) {
     for (entity, name, transform) in &named {
-        let (side, knee) = match name.as_str() {
-            "mixamorig:LeftUpLeg" => (1.0, false),
-            "mixamorig:RightUpLeg" => (-1.0, false),
-            "mixamorig:LeftLeg" => (1.0, true),
-            "mixamorig:RightLeg" => (-1.0, true),
+        let kind = match name.as_str() {
+            "mixamorig:Hips" => BoneKind::Hips,
+            "mixamorig:Spine" => BoneKind::Spine,
+            "mixamorig:Spine1" => BoneKind::Spine1,
+            "mixamorig:Spine2" => BoneKind::Spine2,
+            "mixamorig:Head" => BoneKind::Head,
+            "mixamorig:LeftArm" => BoneKind::Arm(1.0),
+            "mixamorig:RightArm" => BoneKind::Arm(-1.0),
+            "mixamorig:LeftForeArm" => BoneKind::ForeArm(1.0),
+            "mixamorig:RightForeArm" => BoneKind::ForeArm(-1.0),
+            "mixamorig:LeftUpLeg" => BoneKind::UpLeg(1.0),
+            "mixamorig:RightUpLeg" => BoneKind::UpLeg(-1.0),
+            "mixamorig:LeftLeg" => BoneKind::Leg(1.0),
+            "mixamorig:RightLeg" => BoneKind::Leg(-1.0),
+            "mixamorig:LeftFoot" => BoneKind::Foot(1.0),
+            "mixamorig:RightFoot" => BoneKind::Foot(-1.0),
             _ => continue,
         };
         if let Some(body) = parents.iter_ancestors::<ChildOf>(entity).find(|&ancestor| strides.contains(ancestor)) {
-            commands.entity(entity).insert(Leg { body, rest: transform.rotation, side, knee });
+            commands.entity(entity).insert(Leg { body, rest: transform.rotation, kind });
         }
     }
 
     for (leg, mut transform) in &mut legs {
         let Ok(stride) = strides.get(leg.body) else { continue };
-        // Fold the trailing shin as the thigh swings forward, then extend for footfall.
-        let angle = if leg.knee {
-            -0.72 * (leg.side * stride.phase.cos()).max(0.0)
-        } else {
-            0.48 * leg.side * stride.phase.sin()
+
+        let grounded = 1.0 - stride.airborne;
+        let move_g = stride.amount * grounded;
+        let sprint_g = stride.sprint * grounded;
+        let idle = (1.0 - stride.amount).clamp(0.0, 1.0) * grounded;
+
+        let sin_p = stride.phase.sin();
+        let cos_p = stride.phase.cos();
+        let breath = (stride.idle_time * 1.9).sin();
+        let idle_sway = (stride.idle_time * 0.95).sin();
+
+        // In Mixamo rig space (under 180 deg Y Character root):
+        // +Z is forward, +Y is up, +X is character-left.
+        let rotation = match leg.kind {
+            BoneKind::Hips => {
+                let yaw = -0.09 * (1.0 + 0.35 * stride.sprint) * sin_p * move_g;
+                let pitch = 0.08 * stride.land_squash;
+                let roll = 0.045 * sin_p * move_g;
+                leg.rest * Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+            }
+            BoneKind::Spine | BoneKind::Spine1 | BoneKind::Spine2 => {
+                let (w_twist, w_pitch, w_breath, w_bank) = match leg.kind {
+                    BoneKind::Spine => (0.30, 0.30, 0.25, 0.30),
+                    BoneKind::Spine1 => (0.35, 0.35, 0.40, 0.35),
+                    _ => (0.35, 0.35, 0.35, 0.35),
+                };
+                let yaw = 0.13 * (1.0 + 0.45 * stride.sprint) * sin_p * move_g * w_twist;
+                let pitch = ((0.05 * move_g + 0.14 * sprint_g) + 0.08 * stride.land_squash) * w_pitch
+                    - 0.032 * breath * idle * w_breath;
+                let roll = -0.11 * stride.turn_bank * (0.3 + 0.7 * stride.amount) * w_bank
+                    + 0.015 * idle_sway * idle * w_breath;
+                leg.rest * Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+            }
+            BoneKind::Head => {
+                let yaw = -0.06 * sin_p * move_g;
+                let pitch = -(0.04 * move_g + 0.13 * sprint_g + 0.08 * stride.land_squash)
+                    + 0.022 * breath * idle;
+                let roll = 0.06 * stride.turn_bank * (0.3 + 0.7 * stride.amount)
+                    - 0.012 * idle_sway * idle;
+                leg.rest * Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
+            }
+            BoneKind::Arm(side) => {
+                // Pre-multiply X rotation in shoulder space so arms swing cleanly in the sagittal plane.
+                let swing = (0.14 + 0.18 * stride.sprint) * (side * sin_p) * move_g;
+                let idle_arm = 0.025 * breath * idle + 0.015 * side * idle_sway * idle;
+                let pitch = swing + idle_arm - 0.18 * stride.airborne + 0.08 * stride.land_squash;
+                Quat::from_rotation_x(pitch) * leg.rest
+            }
+            BoneKind::ForeArm(side) => {
+                let fwd_swing = (-side * sin_p).max(0.0);
+                let bend = (0.12 * fwd_swing + 0.22 * stride.sprint) * move_g
+                    + 0.02 * breath * idle
+                    + 0.16 * stride.airborne
+                    + 0.10 * stride.land_squash;
+                leg.rest * Quat::from_rotation_z(side * bend)
+            }
+            BoneKind::UpLeg(side) => {
+                let swing_amp = 0.48 + 0.22 * stride.sprint;
+                let stride_angle = -swing_amp * (side * sin_p) * move_g;
+                let air_tuck = (-0.42 - 0.12 * side) * stride.airborne;
+                let land_crouch = -0.22 * stride.land_squash;
+                leg.rest * Quat::from_rotation_x(stride_angle + air_tuck + land_crouch)
+            }
+            BoneKind::Leg(side) => {
+                // Fold the trailing shin backward (+X) as the thigh swings forward, plus landing/airborne bend.
+                let recovery = (side * cos_p).max(0.0);
+                let fold = (0.72 + 0.30 * stride.sprint) * recovery * move_g;
+                let air_bend = (0.68 + 0.14 * side) * stride.airborne;
+                let land_bend = 0.42 * stride.land_squash;
+                leg.rest * Quat::from_rotation_x(fold + air_bend + land_bend)
+            }
+            BoneKind::Foot(side) => {
+                // Plantarflex (+X) during push-off, dorsiflex (-X) during swing-through / toe-lift.
+                let push_off = (-side * sin_p).max(0.0) * (0.28 + 0.12 * stride.sprint) * move_g;
+                let toe_lift = (side * sin_p).max(0.0) * 0.20 * move_g;
+                let air_point = 0.22 * stride.airborne;
+                let land_flex = -0.18 * stride.land_squash;
+                leg.rest * Quat::from_rotation_x(push_off - toe_lift + air_point + land_flex)
+            }
         };
-        let rotation = leg.rest * Quat::from_rotation_x(angle * stride.amount);
+
         if transform.rotation != rotation {
             transform.rotation = rotation;
         }

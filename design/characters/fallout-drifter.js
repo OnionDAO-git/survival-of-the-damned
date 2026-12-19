@@ -112,37 +112,45 @@ export function createCharacter(THREE) {
   const legsGroup = new THREE.Group();
   group.add(legsGroup);
 
+  const hipY = 0.80;
+
   function buildLeg(side) {
     // side: +1 = Left (+X), -1 = Right (-X) since character faces +Z
     const leg = new THREE.Group();
+    leg.name = side === 1 ? 'leftLeg' : 'rightLeg';
     const xPos = side * 0.21;
-    leg.position.set(xPos, 0, 0);
+    leg.position.set(xPos, hipY, 0);
+
+    // Offset child keeps hip pivot at y = hipY while boots rest cleanly at y = 0.00
+    const legMeshGroup = new THREE.Group();
+    legMeshGroup.position.set(0, -hipY, 0);
+    leg.add(legMeshGroup);
 
     // Heavy armored boot sole — height 0.08, center at y = 0.04 => bottom at y = 0.00
-    addMesh(leg, new THREE.BoxGeometry(0.24, 0.08, 0.38), matCharcoalDark, [0, 0.04, 0.04]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.24, 0.08, 0.38), matCharcoalDark, [0, 0.04, 0.04]);
     // Heel lug
-    addMesh(leg, new THREE.BoxGeometry(0.22, 0.04, 0.12), matScrapSteel, [0, 0.02, -0.10]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.22, 0.04, 0.12), matScrapSteel, [0, 0.02, -0.10]);
     // Boot vamp / upper foot
-    addMesh(leg, new THREE.BoxGeometry(0.22, 0.14, 0.30), matLeather, [0, 0.14, 0.03]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.22, 0.14, 0.30), matLeather, [0, 0.14, 0.03]);
     // Armored steel toe cap
-    addMesh(leg, new THREE.BoxGeometry(0.24, 0.12, 0.14), matScrapSteel, [0, 0.13, 0.16], [0.16, 0, 0]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.24, 0.12, 0.14), matScrapSteel, [0, 0.13, 0.16], [0.16, 0, 0]);
     // Ankle / shin greave
-    addMesh(leg, new THREE.CylinderGeometry(0.115, 0.13, 0.32, 7), matCharcoalDark, [0, 0.34, 0.0]);
+    addMesh(legMeshGroup, new THREE.CylinderGeometry(0.115, 0.13, 0.32, 7), matCharcoalDark, [0, 0.34, 0.0]);
     // Front shin armor plate
-    addMesh(leg, new THREE.BoxGeometry(0.15, 0.24, 0.08), matScrapSteel, [0, 0.34, 0.10], [-0.08, 0, 0]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.15, 0.24, 0.08), matScrapSteel, [0, 0.34, 0.10], [-0.08, 0, 0]);
     // Hazmat yellow boot strap
-    addMesh(leg, new THREE.BoxGeometry(0.23, 0.055, 0.24), matHazmatYellow, [0, 0.24, 0.01]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.23, 0.055, 0.24), matHazmatYellow, [0, 0.24, 0.01]);
     // Chunky knee pad
-    addMesh(leg, new THREE.BoxGeometry(0.17, 0.13, 0.11), matScrapLight, [0, 0.51, 0.10], [0.12, 0, 0]);
+    addMesh(legMeshGroup, new THREE.BoxGeometry(0.17, 0.13, 0.11), matScrapLight, [0, 0.51, 0.10], [0.12, 0, 0]);
     // Upper thigh (tucked under trench coat skirt)
-    addMesh(leg, new THREE.CylinderGeometry(0.125, 0.11, 0.32, 7), matCharcoal, [0, 0.66, 0.0]);
+    addMesh(legMeshGroup, new THREE.CylinderGeometry(0.125, 0.11, 0.32, 7), matCharcoal, [0, 0.66, 0.0]);
 
     legsGroup.add(leg);
     return leg;
   }
 
-  buildLeg(1);  // Left leg (+X)
-  buildLeg(-1); // Right leg (-X)
+  const leftLeg = buildLeg(1);   // Left leg (+X)
+  const rightLeg = buildLeg(-1); // Right leg (-X)
 
   // =========================================================================
   // 2. UPPER BODY ROOT (Moves gently with idle breathing)
@@ -154,29 +162,44 @@ export function createCharacter(THREE) {
   // Pelvis / hip core
   addMesh(bodyRoot, new THREE.CylinderGeometry(0.26, 0.29, 0.18, 8), matCharcoal, [0, 0.04, 0]);
 
-  // --- Flared Charcoal & Hazmat-Yellow Trench Coat Skirt ---
+  // --- Flared Charcoal & Hazmat-Yellow Trench Coat Skirt (independently articulated panels) ---
   const coatSkirtGroup = new THREE.Group();
   bodyRoot.add(coatSkirtGroup);
 
+  function makeCoatFlapPivot(px, py, pz) {
+    const pivot = new THREE.Group();
+    pivot.position.set(px, py, pz);
+    coatSkirtGroup.add(pivot);
+    const content = new THREE.Group();
+    content.position.set(-px, -py, -pz);
+    pivot.add(content);
+    return { pivot, content };
+  }
+
   // Back coat tail (flares outward toward -Z)
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.56, 0.52, 0.10), matCharcoal, [0, -0.22, -0.20], [0.22, 0, 0]);
+  const coatBack = makeCoatFlapPivot(0, 0.02, -0.15);
+  addMesh(coatBack.content, new THREE.BoxGeometry(0.56, 0.52, 0.10), matCharcoal, [0, -0.22, -0.20], [0.22, 0, 0]);
   // Yellow hazard hem trim on back tail
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.58, 0.075, 0.11), matHazmatYellow, [0, -0.45, -0.25], [0.22, 0, 0]);
+  addMesh(coatBack.content, new THREE.BoxGeometry(0.58, 0.075, 0.11), matHazmatYellow, [0, -0.45, -0.25], [0.22, 0, 0]);
 
   // Left flared coat flap (+X)
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.12, 0.50, 0.42), matCharcoal, [0.30, -0.21, -0.02], [0, 0.08, 0.20]);
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.13, 0.07, 0.44), matHazmatYellow, [0.35, -0.44, -0.02], [0, 0.08, 0.20]);
+  const coatLeft = makeCoatFlapPivot(0.24, 0.02, -0.02);
+  addMesh(coatLeft.content, new THREE.BoxGeometry(0.12, 0.50, 0.42), matCharcoal, [0.30, -0.21, -0.02], [0, 0.08, 0.20]);
+  addMesh(coatLeft.content, new THREE.BoxGeometry(0.13, 0.07, 0.44), matHazmatYellow, [0.35, -0.44, -0.02], [0, 0.08, 0.20]);
 
   // Right flared coat flap (-X)
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.12, 0.50, 0.42), matCharcoal, [-0.30, -0.21, -0.02], [0, -0.08, -0.20]);
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.13, 0.07, 0.44), matHazmatYellow, [-0.35, -0.44, -0.02], [0, -0.08, -0.20]);
+  const coatRight = makeCoatFlapPivot(-0.24, 0.02, -0.02);
+  addMesh(coatRight.content, new THREE.BoxGeometry(0.12, 0.50, 0.42), matCharcoal, [-0.30, -0.21, -0.02], [0, -0.08, -0.20]);
+  addMesh(coatRight.content, new THREE.BoxGeometry(0.13, 0.07, 0.44), matHazmatYellow, [-0.35, -0.44, -0.02], [0, -0.08, -0.20]);
 
   // Front split coat lapels (left and right of +Z opening)
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.18, 0.46, 0.09), matCharcoal, [0.19, -0.20, 0.19], [-0.16, -0.22, 0.12]);
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.19, 0.065, 0.10), matHazmatYellow, [0.22, -0.41, 0.23], [-0.16, -0.22, 0.12]);
+  const coatFrontLeft = makeCoatFlapPivot(0.16, 0.02, 0.16);
+  addMesh(coatFrontLeft.content, new THREE.BoxGeometry(0.18, 0.46, 0.09), matCharcoal, [0.19, -0.20, 0.19], [-0.16, -0.22, 0.12]);
+  addMesh(coatFrontLeft.content, new THREE.BoxGeometry(0.19, 0.065, 0.10), matHazmatYellow, [0.22, -0.41, 0.23], [-0.16, -0.22, 0.12]);
 
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.18, 0.46, 0.09), matCharcoal, [-0.19, -0.20, 0.19], [-0.16, 0.22, -0.12]);
-  addMesh(coatSkirtGroup, new THREE.BoxGeometry(0.19, 0.065, 0.10), matHazmatYellow, [-0.22, -0.41, 0.23], [-0.16, 0.22, -0.12]);
+  const coatFrontRight = makeCoatFlapPivot(-0.16, 0.02, 0.16);
+  addMesh(coatFrontRight.content, new THREE.BoxGeometry(0.18, 0.46, 0.09), matCharcoal, [-0.19, -0.20, 0.19], [-0.16, 0.22, -0.12]);
+  addMesh(coatFrontRight.content, new THREE.BoxGeometry(0.19, 0.065, 0.10), matHazmatYellow, [-0.22, -0.41, 0.23], [-0.16, 0.22, -0.12]);
 
   // --- Utility Belt, Buckle, Pouches & Hip-Mounted Geiger Counter ---
   const beltGroup = new THREE.Group();
@@ -216,8 +239,8 @@ export function createCharacter(THREE) {
     [0.073, 0.02, 0.01],
     [0, 0, Math.PI / 2]
   );
-  // Tiny needle across dial
-  addMesh(geigerGroup, new THREE.BoxGeometry(0.01, 0.038, 0.01), matCharcoalDark, [0.092, 0.025, 0.015], [0.4, 0, 0]);
+  // Tiny needle across dial (animated with Geiger radiation ticks)
+  const geigerNeedleMesh = addMesh(geigerGroup, new THREE.BoxGeometry(0.01, 0.038, 0.01), matCharcoalDark, [0.092, 0.025, 0.015], [0.4, 0, 0]);
   // Clipped cylindrical Geiger wand/probe on front side
   addMesh(geigerGroup, new THREE.CylinderGeometry(0.024, 0.028, 0.22, 6), matScrapLight, [0.03, 0.02, 0.10], [0.2, 0, 0]);
   addMesh(geigerGroup, new THREE.CylinderGeometry(0.018, 0.018, 0.04, 6), matGeigerDial, [0.03, 0.13, 0.12], [0.2, 0, 0]);
@@ -265,8 +288,11 @@ export function createCharacter(THREE) {
   // Salvaged glowing containment canister strapped to side of pack
   addMesh(packGroup, new THREE.CylinderGeometry(0.065, 0.065, 0.28, 7), matScrapSteel, [-0.14, 0.02, -0.12]);
   addMesh(packGroup, new THREE.CylinderGeometry(0.052, 0.052, 0.14, 7), matRadCore, [-0.14, 0.02, -0.12]);
-  // Scrap radio antenna stub
-  addMesh(packGroup, new THREE.CylinderGeometry(0.012, 0.018, 0.30, 5), matScrapLight, [0.16, 0.28, -0.04], [-0.15, 0, -0.1]);
+  // Scrap radio antenna stub (pivoted at base for wasteland wind vibration)
+  const antennaPivot = new THREE.Group();
+  antennaPivot.position.set(0.16, 0.14, -0.04);
+  packGroup.add(antennaPivot);
+  addMesh(antennaPivot, new THREE.CylinderGeometry(0.012, 0.018, 0.30, 5), matScrapLight, [0, 0.14, 0], [-0.15, 0, -0.1]);
 
   // =========================================================================
   // 4. ASYMMETRIC SCRAP SHOULDER PAULDRON (Left +X) & ARMS + RAD-BATON (Right -X)
@@ -494,66 +520,129 @@ export function createCharacter(THREE) {
   }
 
   // =========================================================================
+  // Expose Articulated Limb Pivots for fluid-animator.js
+  // =========================================================================
+  torsoGroup.name = 'torso';
+  headGroup.name = 'head';
+  leftArmPivot.name = 'leftArm';
+  rightArmPivot.name = 'rightArm';
+
+  group.userData.limbs = {
+    torso: torsoGroup,
+    head: headGroup,
+    leftArm: leftArmPivot,
+    rightArm: rightArmPivot,
+    leftLeg,
+    rightLeg,
+  };
+
+  // =========================================================================
   // 7. ANIMATION LOOP — update(t)
   // =========================================================================
   function update(t) {
-    // 1. Idle breathing (smooth vertical bob + subtle chest swell & coat sway)
-    const breath = Math.sin(t * 2.2);
-    const breathSlow = Math.sin(t * 1.1);
-    bodyRoot.position.y = 0.80 + breath * 0.022;
-    torsoGroup.rotation.x = 0.025 + breath * 0.022;
-    torsoGroup.scale.set(1 + breath * 0.012, 1 + breath * 0.01, 1 + breath * 0.015);
-    coatSkirtGroup.rotation.x = -breath * 0.025;
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
 
-    // 2. Gentle head idle look & alertness
-    headGroup.rotation.y = Math.sin(t * 0.85) * 0.14;
-    headGroup.rotation.x = -0.02 + Math.sin(t * 1.7) * 0.03;
+    // 1. Layered respirator breathing & heavy-salvager subtle weight shift
+    const breathPrimary = Math.sin(time * 2.15);
+    const breathDeep = Math.sin(time * 1.02 + 0.45);
+    const breath = breathPrimary * 0.72 + breathDeep * 0.28;
+    const weightShift = Math.sin(time * 0.86) * 0.76 + Math.sin(time * 1.72 + 0.5) * 0.24;
 
-    // 3. Gentle arm & salvaged rad-baton sway
-    leftArmPivot.rotation.x = Math.sin(t * 1.65) * 0.07;
-    leftArmPivot.rotation.z = -0.04 + Math.sin(t * 1.1) * 0.035;
+    bodyRoot.position.y = 0.80 + breath * 0.022 - Math.abs(weightShift) * 0.004;
+    bodyRoot.position.x = weightShift * 0.015;
+    bodyRoot.rotation.z = -weightShift * 0.016;
 
-    rightArmPivot.rotation.x = -0.08 + Math.sin(t * 1.65 + Math.PI) * 0.065;
-    rightArmPivot.rotation.z = 0.05 + Math.cos(t * 1.3) * 0.03;
-    rightHandGroup.rotation.x = Math.sin(t * 2.2 - 0.6) * 0.06;
-    rightHandGroup.rotation.z = Math.sin(t * 1.4) * 0.04;
+    torsoGroup.rotation.x = 0.025 + Math.sin(time * 2.15 - 0.35) * 0.024 + breathDeep * 0.008;
+    torsoGroup.rotation.y = weightShift * 0.036;
+    torsoGroup.rotation.z = weightShift * 0.014;
+    torsoGroup.scale.set(1 + breath * 0.012, 1 + breath * 0.01, 1 + breath * 0.016);
 
-    // 4. Goggle glow pulse + Geiger dial & rad-baton subtle flicker
-    const gogglePulse = 0.5 + 0.5 * Math.sin(t * 3.2);
-    matGoggleGlow.emissiveIntensity = 1.25 + gogglePulse * 0.85;
+    // Grounded leg counter-balance during idle weight shift
+    leftLeg.rotation.x = weightShift * 0.016;
+    leftLeg.rotation.z = -weightShift * 0.012;
+    rightLeg.rotation.x = -weightShift * 0.016;
+    rightLeg.rotation.z = -weightShift * 0.012;
 
-    const geigerFlicker = 0.5 + 0.5 * Math.sin(t * 7.5) * Math.cos(t * 2.9);
-    matGeigerDial.emissiveIntensity = 1.05 + geigerFlicker * 0.7;
-    geigerDialMesh.rotation.x = Math.sin(t * 6.0) * 0.04;
+    // 2. Smooth multi-harmonic head lookout scan, alertness & respirator heave
+    headGroup.rotation.y = Math.sin(time * 0.78) * 0.13 + Math.sin(time * 1.55 + 0.7) * 0.03;
+    headGroup.rotation.x = -0.02 + Math.sin(time * 1.65) * 0.028 + breath * 0.014;
+    headGroup.rotation.z = Math.sin(time * 0.58 + 1.0) * 0.025 - weightShift * 0.015;
+    maskGroup.position.y = 0.16 + breathPrimary * 0.0035;
 
-    matRadCore.emissiveIntensity = 1.15 + 0.55 * (0.5 + 0.5 * Math.sin(t * 4.1));
+    // 3. Fluid arm & salvaged rad-baton sway with phase-delayed wrist follow-through
+    const armWave = Math.sin(time * 1.58);
+    const armLag = Math.sin(time * 1.58 - 0.65);
+    leftArmPivot.rotation.x = armWave * 0.068 + breath * 0.016;
+    leftArmPivot.rotation.z = -0.04 + Math.sin(time * 1.08) * 0.032 - weightShift * 0.016;
 
-    // 5. Radioactive ground ring slow rotation & breathing pulse
-    groundRingGroup.rotation.y = t * 0.45;
-    const ringScale = 1.0 + breathSlow * 0.045;
-    outerRingMesh.scale.set(ringScale, ringScale, 1);
-    innerRingMesh.scale.set(1.0 - breathSlow * 0.035, 1.0 - breathSlow * 0.035, 1);
-    matRingOuter.emissiveIntensity = 1.2 + gogglePulse * 0.65;
-    matRingInner.emissiveIntensity = 0.95 + (1 - gogglePulse) * 0.55;
+    rightArmPivot.rotation.x = -0.08 - armWave * 0.062 + breath * 0.014;
+    rightArmPivot.rotation.z = 0.05 + Math.cos(time * 1.25) * 0.028 - weightShift * 0.016;
+    rightHandGroup.rotation.x = -armLag * 0.065 + Math.sin(time * 2.15 - 0.6) * 0.03;
+    rightHandGroup.rotation.z = Math.sin(time * 1.35 - 0.4) * 0.04;
 
-    // 6. 6 Rising radioactive purple/lime ember motes spiraling around character
+    // 4. Secondary wasteland wind billow on articulated trench coat flaps, antenna & Geiger counter
+    const gust = 0.72 + 0.28 * Math.sin(time * 0.9 + 0.5);
+    const windBack = Math.sin(time * 2.75) * gust + Math.sin(time * 5.2 + 0.4) * 0.25;
+    const windSideL = Math.sin(time * 2.75 - 0.7) * gust + Math.cos(time * 4.8) * 0.22;
+    const windSideR = Math.sin(time * 2.75 - 1.3) * gust + Math.sin(time * 4.8 + 0.9) * 0.22;
+    const windFront = Math.sin(time * 2.75 - 1.9) * gust;
+
+    coatSkirtGroup.rotation.x = -breath * 0.018;
+    coatBack.pivot.rotation.x = 0.03 + windBack * 0.085;
+    coatBack.pivot.rotation.z = Math.cos(time * 2.1) * 0.025 + weightShift * 0.02;
+    coatLeft.pivot.rotation.z = 0.02 + windSideL * 0.068 - weightShift * 0.025;
+    coatLeft.pivot.rotation.x = Math.cos(time * 2.3) * 0.03;
+    coatRight.pivot.rotation.z = -0.02 - windSideR * 0.068 - weightShift * 0.025;
+    coatRight.pivot.rotation.x = Math.sin(time * 2.3 + 0.5) * 0.03;
+    coatFrontLeft.pivot.rotation.x = -0.02 + windFront * 0.055;
+    coatFrontLeft.pivot.rotation.z = windSideL * 0.032;
+    coatFrontRight.pivot.rotation.x = -0.02 - windFront * 0.055;
+    coatFrontRight.pivot.rotation.z = -windSideR * 0.032;
+
+    antennaPivot.rotation.x = windBack * 0.09 + Math.sin(time * 7.2) * 0.02;
+    antennaPivot.rotation.z = Math.cos(time * 2.4) * 0.06;
+
+    geigerGroup.rotation.z = -0.14 - weightShift * 0.045 + Math.sin(time * 2.6) * 0.015;
+
+    // 5. Goggle glow pulse + Geiger dial & rad-baton organic harmonic flicker
+    const auraPulse = 0.5 + 0.5 * (Math.sin(time * 2.6) * 0.72 + Math.sin(time * 5.2 + 0.4) * 0.28);
+    matGoggleGlow.emissiveIntensity = 1.25 + auraPulse * 0.78;
+
+    const geigerFlicker = 0.5 + 0.5 * Math.sin(time * 7.5) * Math.cos(time * 2.9);
+    matGeigerDial.emissiveIntensity = 1.05 + geigerFlicker * 0.65;
+    geigerDialMesh.rotation.x = Math.sin(time * 6.0) * 0.035;
+    geigerNeedleMesh.rotation.x = 0.4 + Math.sin(time * 9.5) * 0.28 * geigerFlicker;
+
+    matRadCore.emissiveIntensity = 1.15 + 0.52 * (0.5 + 0.5 * Math.sin(time * 3.9));
+
+    // 6. Smooth layered radioactive violet/lime rune aura pulse
+    groundRingGroup.rotation.y = time * 0.46;
+    const outerRingScale = 1.0 + (auraPulse - 0.5) * 0.075;
+    const innerRingScale = 1.0 - (auraPulse - 0.5) * 0.06;
+    outerRingMesh.scale.set(outerRingScale, outerRingScale, 1);
+    innerRingMesh.scale.set(innerRingScale, innerRingScale, 1);
+    innerRingMesh.rotation.z = -time * 0.72;
+    matRingOuter.emissiveIntensity = 1.15 + auraPulse * 0.68;
+    matRingInner.emissiveIntensity = 0.9 + (1 - auraPulse) * 0.55;
+
+    // 7. 6 Rising radioactive purple/lime ember motes spiraling around character
     for (let i = 0; i < motes.length; i++) {
       const m = motes[i];
-      const life = (t * m.speed + m.phase) % 1.0; // 0 -> 1 rising cycle
+      const life = ((time * m.speed + m.phase) % 1.0 + 1.0) % 1.0; // 0 -> 1 rising cycle
       const y = 0.12 + life * 2.02;
-      const angle = m.angleOffset + t * 0.65 + life * 1.4;
-      const radialDrift = m.radius + Math.sin(t * 2.0 + i) * 0.08;
+      const angle = m.angleOffset + time * 0.65 + life * 1.4;
+      const radialDrift = m.radius + Math.sin(time * 2.0 + i) * 0.08;
 
       m.mesh.position.set(
         Math.cos(angle) * radialDrift,
         y,
         Math.sin(angle) * radialDrift
       );
-      m.mesh.rotation.set(t * m.spinSpeed, t * m.spinSpeed * 0.7, 0);
+      m.mesh.rotation.set(time * m.spinSpeed, time * m.spinSpeed * 0.7, 0);
 
       // Smooth fade-in at bottom and fade-out near top via scale envelope
       const envelope = Math.sin(life * Math.PI);
-      const pulse = 0.8 + 0.35 * Math.sin(t * 5.0 + i * 1.7);
+      const pulse = 0.8 + 0.35 * Math.sin(time * 5.0 + i * 1.7);
       const s = Math.max(0.001, m.baseScale * envelope * pulse);
       m.mesh.scale.set(s, s * 1.25, s);
     }

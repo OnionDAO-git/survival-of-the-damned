@@ -1,0 +1,27 @@
+Licensed threejsassets.com bundle: Arctic Research Station (arctic-station).
+Source units, Y up. Dimensions are full X Y Z extents, including props and snow.
+Alias -> bundle path | X Y Z | front or travel direction
+north-1.glb -> glb/prebuilds/station_core.glb | 21.0348 15.9507 18.8567 | +Z module entrances
+north-2.glb -> glb/prebuilds/science_outpost.glb | 13.6940 4.7844 10.6008 | +Z radome entrance
+north-3.glb -> glb/prebuilds/dog_sled_camp.glb | 10.9173 2.9632 9.5565 | hut toward (-0.296, 0, +0.955)
+north-4.glb -> glb/individual/lab_module.glb | 4.6216 6.5102 4.3149 | +Z entrance
+north-5.glb -> glb/individual/generator_hut.glb | 3.0780 4.1844 2.7881 | +Z entrance
+north-6.glb -> glb/individual/refuge_hut.glb | 2.4191 2.9632 3.0694 | +Z entrance
+north-road.glb -> glb/individual/road_arctic_straight.glb | 4.0000 1.6272 4.0000 | tracks along Z on square tile
+north-barrier.glb -> glb/individual/snow_wall.glb | 3.9600 1.3767 1.7809 | spans X, snowbank on +Z
+north-utility.glb -> glb/individual/satellite_dish.glb | 1.7098 1.9053 1.4349 | +Z tilted upward
+north-vehicle.glb -> glb/individual/snowcat.glb | 2.3700 2.1702 3.1717 | +Z plow
+
+All five prebuilds inspected. Three contain buildings; retained each complete base
+and all decor, baking world transforms and dropping empty slot anchors only:
+  station_core: 11/11 meshes; habitat, lab, generator hut and connecting walkway.
+  science_outpost: 7/7 meshes; radome and field instruments.
+  dog_sled_camp: 8/8 meshes; refuge hut and sled gear.
+The remaining two prebuilds, ice_harbor.glb (ship, tank and dock equipment)
+and marker_plaza.glb (marker, signs and snowmobile), are included as
+north-8/north-7 despite having no buildings; see extra-scenes.txt.
+Five distinct building designs across the sets. Standalone selections omit
+existing habitat-module.glb, radome.glb and frontier-lab.glb (Quonset hut).
+Each export has one indexed triangle primitive, POSITION, NORMAL and COLOR_0,
+Draco-compressed for repository storage, with original scale, pivot,
+orientation and vertex colors.

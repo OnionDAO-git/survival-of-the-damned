@@ -14,13 +14,27 @@ pub struct ZonePhaseDef {
     pub dps: f32,
 }
 
+/// Storm pulse interval in seconds. Each round escalates: 5 -> 10 (+5) -> 20 (+10) -> 30 (+10) -> 40 (+10) HP per pulse.
+pub const STORM_PULSE_SECS: f32 = 4.0;
+
 pub const ZONE_PHASES: [ZonePhaseDef; 5] = [
-    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 220.0, dps: 1.0 },
-    ZonePhaseDef { wait: 45.0, shrink: 40.0, end_radius: 120.0, dps: 2.0 },
-    ZonePhaseDef { wait: 40.0, shrink: 35.0, end_radius: 60.0, dps: 4.0 },
-    ZonePhaseDef { wait: 30.0, shrink: 30.0, end_radius: 25.0, dps: 8.0 },
-    ZonePhaseDef { wait: 20.0, shrink: 25.0, end_radius: 0.0, dps: 15.0 },
+    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 220.0, dps: 5.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 45.0, shrink: 40.0, end_radius: 120.0, dps: 10.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 40.0, shrink: 35.0, end_radius: 60.0, dps: 20.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 30.0, shrink: 30.0, end_radius: 25.0, dps: 30.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 20.0, shrink: 25.0, end_radius: 0.0, dps: 40.0 / STORM_PULSE_SECS },
 ];
+
+/// HP taken per 4-second storm pulse for a given 0-based zone phase.
+pub const fn storm_pulse_hp(phase: u8) -> u16 {
+    match phase {
+        0 => 5,
+        1 => 10,
+        2 => 20,
+        3 => 30,
+        _ => 40,
+    }
+}
 
 /// Authoritative zone state (server). Phase `i` = waiting then shrinking from (center, radius)
 /// to (next_center, next_radius). After the last phase `finished()` is true and radius == 0.
@@ -172,20 +186,18 @@ fn next_center_for(
     new_r: f32,
     final_center: Option<Vec2>,
 ) -> Vec2 {
-    let base = next_center(rng, prev_center, prev_r, new_r);
-    let Some(target) = final_center else { return base };
-    if new_r <= 35.0 {
+    let Some(target) = final_center else {
+        return next_center(rng, prev_center, prev_r, new_r);
+    };
+    const FINAL_RING: f32 = 35.0;
+    if new_r <= FINAL_RING {
         return target;
     }
-    // Blend increasingly toward the declared arena while preserving the invariant that the
-    // next circle remains inside the previous circle. Early circles retain meaningful variance;
-    // late circles become a strategic migration toward the announced finale.
-    let bias = (1.0 - (new_r / 250.0).clamp(0.0, 1.0)).powi(2) * 0.80;
-    let mut c = base.lerp(target, bias);
-    let reach = (prev_r - new_r).max(0.0);
-    let off = c - prev_center;
-    if off.length() > reach && off.length_squared() > 0.0 {
-        c = prev_center + off.normalize() * reach;
-    }
-    c
+    let step = prev_r - new_r;
+    let remaining = new_r - FINAL_RING;
+    let center = prev_center.lerp(target, step / (step + remaining));
+    // Jitter only within the margin that both keeps this ring inside the previous one
+    // and keeps the entire final ring inside this one.
+    let margin = (step - center.distance(prev_center)).min(remaining - target.distance(center));
+    center + rng.in_disk(0.8 * margin.max(0.0))
 }

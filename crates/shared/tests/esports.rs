@@ -308,11 +308,11 @@ fn scoring_helpers_combine_placement_eliminations_and_objectives() {
 #[test]
 fn esports_zone_phase_table_is_exact() {
     let expected = [
-        (120.0, 75.0, 250.0, 1.0),
-        (100.0, 65.0, 150.0, 2.0),
-        (90.0, 60.0, 80.0, 4.0),
-        (75.0, 50.0, 35.0, 8.0),
-        (60.0, 45.0, 0.0, 15.0),
+        (120.0, 75.0, 250.0, 1.25),
+        (100.0, 65.0, 150.0, 2.5),
+        (90.0, 60.0, 80.0, 5.0),
+        (75.0, 50.0, 35.0, 7.5),
+        (60.0, 45.0, 0.0, 10.0),
     ];
     assert_eq!(ESPORTS_ZONE_PHASES.len(), expected.len());
     for (phase, expected) in ESPORTS_ZONE_PHASES.iter().zip(expected) {
@@ -332,7 +332,7 @@ fn esports_zone_initial_state_and_info_mirror_zone_semantics() {
     assert_eq!(z.phase, 0);
     assert_eq!(z.timer, 120.0);
     assert!(!z.shrinking);
-    assert_eq!(z.dps, 1.0);
+    assert_eq!(z.dps, 1.25);
     assert!(!z.finished());
     assert!(!z.is_outside(Vec2::ZERO));
     assert!(z.is_outside(Vec2::new(431.0, 0.0)));
@@ -431,7 +431,7 @@ fn esports_zone_progresses_to_selected_final_arena_for_all_arenas() {
         assert_eq!(z.next_radius, 0.0);
         assert!(!z.shrinking);
         assert_eq!(z.timer, 0.0);
-        assert_eq!(z.dps, 15.0);
+        assert_eq!(z.dps, 10.0);
     }
 }
 
@@ -465,7 +465,7 @@ fn esports_zone_finish_in_one_huge_tick_and_invalid_dt_is_ignored() {
     assert!(z.finished());
     assert_eq!(z.center, FinalArena::Desert.center());
     assert_eq!(z.radius, 0.0);
-    assert_eq!(z.dps, 15.0);
+    assert_eq!(z.dps, 10.0);
 }
 
 #[test]

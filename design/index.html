@@ -476,6 +476,91 @@
       border-radius: 50%;
     }
 
+    /* Tactical Scope Reticle Overlay */
+    #scope-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 18;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      background: radial-gradient(
+        circle at 50% 50%,
+        rgba(7, 11, 20, 0) 22%,
+        rgba(7, 11, 20, 0.36) 52%,
+        rgba(4, 7, 14, 0.84) 100%
+      );
+    }
+    #scope-overlay.active {
+      opacity: 1;
+    }
+    #scope-overlay .scope-svg {
+      width: min(62vmin, 420px);
+      height: min(62vmin, 420px);
+      transform: scale(1.06);
+      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+      filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.35));
+    }
+    #scope-overlay.active .scope-svg {
+      transform: scale(1);
+    }
+
+    /* Compact Reloading Progress Pill */
+    #reload-pill {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translate(-50%, 8px);
+      pointer-events: none;
+      z-index: 22;
+      min-width: 176px;
+      background: var(--panel);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      backdrop-filter: blur(12px);
+      border-radius: 999px;
+      padding: 7px 14px 8px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      opacity: 0;
+      transition: opacity 0.14s ease, transform 0.14s ease;
+    }
+    #reload-pill.active {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+    .reload-pill-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 5px;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text);
+    }
+    .reload-pill-row span:last-child {
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .reload-bar-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(148, 179, 255, 0.18);
+      overflow: hidden;
+    }
+    #reload-bar-fill {
+      width: 0%;
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #7dd3fc);
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+    }
+
     /* Loading Toast */
     #loader {
       position: fixed;
@@ -493,6 +578,16 @@
     #loader .title { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
     #loader .sub { font-size: 12px; color: var(--muted); }
     .hidden { display: none !important; }
+    @media(max-width: 850px) {
+      .drawer {inset:auto 8px 8px; width:auto; height:28dvh;}
+      .topbar {inset:8px 8px auto;}
+      .topbar .brand,.bottom-left .hint,.sotd-hud-root .sotd-hud-radar-wrap {display:none;}
+      .pill-bar {flex-wrap:nowrap;overflow-x:auto;max-width:100%;}
+      .pill {flex-shrink:0;white-space:nowrap;padding:6px 8px;}
+      .bottom-left {bottom:calc(28dvh + 14px);left:8px;right:8px;overflow-x:auto;}
+      .bottom-left .pill-bar {flex:none;max-width:none;}
+      .map-pin {font-size:9px;padding:3px 5px;}
+    }
   </style>
   <script type="importmap">
     {
@@ -506,6 +601,51 @@
 <body>
   <div id="canvas-wrap"></div>
   <div id="labels-layer"></div>
+
+  <div id="scope-overlay" aria-hidden="true">
+    <svg class="scope-svg" viewBox="0 0 360 360" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <!-- Outer circular scope frame -->
+      <circle cx="180" cy="180" r="168" stroke="rgba(148,179,255,0.22)" stroke-width="1.5" />
+      <circle cx="180" cy="180" r="158" stroke="rgba(56,189,248,0.68)" stroke-width="1.75" />
+      <circle cx="180" cy="180" r="112" stroke="rgba(148,179,255,0.14)" stroke-width="1" stroke-dasharray="4 6" />
+      <!-- Fine hairlines with center aperture -->
+      <line x1="18" y1="180" x2="162" y2="180" stroke="rgba(232,238,252,0.78)" stroke-width="1" />
+      <line x1="198" y1="180" x2="342" y2="180" stroke="rgba(232,238,252,0.78)" stroke-width="1" />
+      <line x1="180" y1="18" x2="180" y2="162" stroke="rgba(232,238,252,0.78)" stroke-width="1" />
+      <line x1="180" y1="198" x2="180" y2="342" stroke="rgba(232,238,252,0.78)" stroke-width="1" />
+      <!-- Bold outer stadia posts -->
+      <line x1="22" y1="180" x2="66" y2="180" stroke="rgba(56,189,248,0.85)" stroke-width="2.4" />
+      <line x1="294" y1="180" x2="338" y2="180" stroke="rgba(56,189,248,0.85)" stroke-width="2.4" />
+      <line x1="180" y1="294" x2="180" y2="338" stroke="rgba(56,189,248,0.85)" stroke-width="2.4" />
+      <!-- Horizontal mildot ticks -->
+      <line x1="96" y1="175" x2="96" y2="185" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="118" y1="176" x2="118" y2="184" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="140" y1="174" x2="140" y2="186" stroke="rgba(56,189,248,0.9)" stroke-width="1.2" />
+      <line x1="220" y1="174" x2="220" y2="186" stroke="rgba(56,189,248,0.9)" stroke-width="1.2" />
+      <line x1="242" y1="176" x2="242" y2="184" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="264" y1="175" x2="264" y2="185" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <!-- Vertical mildot ticks -->
+      <line x1="175" y1="96" x2="185" y2="96" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="176" y1="118" x2="184" y2="118" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="174" y1="140" x2="186" y2="140" stroke="rgba(56,189,248,0.9)" stroke-width="1.2" />
+      <line x1="174" y1="220" x2="186" y2="220" stroke="rgba(56,189,248,0.9)" stroke-width="1.2" />
+      <line x1="176" y1="242" x2="184" y2="242" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <line x1="175" y1="264" x2="185" y2="264" stroke="rgba(232,238,252,0.75)" stroke-width="1" />
+      <!-- Center illuminated aiming dot -->
+      <circle cx="180" cy="180" r="2.6" fill="#38bdf8" />
+      <circle cx="180" cy="180" r="9" stroke="rgba(56,189,248,0.45)" stroke-width="1" />
+    </svg>
+  </div>
+
+  <div id="reload-pill" aria-hidden="true">
+    <div class="reload-pill-row">
+      <span>RELOADING...</span>
+      <span id="reload-pct">0%</span>
+    </div>
+    <div class="reload-bar-track">
+      <div id="reload-bar-fill"></div>
+    </div>
+  </div>
 
   <div id="loader">
     <div class="title">Loading threejsassets GLB Models…</div>
@@ -531,9 +671,10 @@
       <button class="pill active" id="toggle-audio">SFX: ON</button>
       <button class="pill active" id="toggle-music">♫ CALM</button>
       <button class="pill" id="cycle-throwable" title="G to throw · Q to cycle">FRAG (5)</button>
+      <button class="pill" id="toggle-fpv" title="V to toggle 1st/3rd person view">3RD PERSON (V)</button>
     </div>
     <div class="hint">
-      <strong>Play:</strong> WASD move · <strong>Shift</strong> sprint · <strong>G</strong> throw · <strong>Q</strong> cycle grenade · <strong>E</strong> pulse
+      <strong>Play:</strong> WASD move · <strong>Shift</strong> sprint · <strong>V</strong> 1st-person · <strong>R</strong> reload · <strong>RMB</strong> scope zoom · <strong>G</strong> throw · <strong>Q</strong> cycle grenade · <strong>E</strong> pulse
     </div>
   </div>
 
@@ -551,6 +692,7 @@
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
     import { createCharacter as createLoopRunner } from './characters/loop-runner.js';
     import { createCharacter as createWildlandsHunter } from './characters/wildlands-hunter.js';
     import { createCharacter as createWhiteoutMountaineer } from './characters/whiteout-mountaineer.js';
@@ -565,6 +707,8 @@
     import { buildDesertBiome } from './systems/biome-desert.js';
     import { buildWastelandBiome } from './systems/biome-wasteland.js';
     import { buildWaterAndBridges } from './systems/water-and-bridges.js';
+    import { settlementAssets } from './systems/settlement-assets.js';
+    import { buildSettlements, settlementGrade } from './systems/settlements.js';
     import { buildAtmosphere } from './systems/sky-and-atmosphere.js';
     import { createPlayableHud } from './systems/hud-and-minimap.js';
     import { createAudioEngine } from './systems/audio-engine.js';
@@ -593,8 +737,8 @@
         short: 'Overview',
         color: '#38bdf8',
         tier: 'Hub + 4 Biomes',
-        camPos: [0, 68, 76],
-        camTarget: [0, 2, 0],
+        camPos: [0, 134, 108],
+        camTarget: [0, 2, 9],
         desc: 'The Chicago Loop stands as the last powered citadel inside a ring river moat. Four fortified bridges radiate outward into four anomalous biomes, each with signature apex enemies, environmental hazards, and a Relay Core to restore.',
         enemies: [
           'West — Dinosaurs & Sabretooths',
@@ -648,7 +792,7 @@
         color: '#93c5fd',
         tier: 'Tier II–III',
         pinPos: [0, 10, -40],
-        camPos: [26, 24, -66],
+        camPos: [24, 34, -16],
         camTarget: [0, 3, -38],
         desc: 'A fractured northern glacial shelf lit by aurora curtains, split by deep ice crevasses and anchored by an abandoned Arctic Research Station.',
         enemies: [
@@ -700,6 +844,11 @@
       }
     };
 
+    const districtZones = { city: 'loop', west: 'forest', east: 'wasteland', south: 'desert', north: 'snow' };
+    for (const alias of settlementAssets) {
+      ZONES[districtZones[alias.split('-')[0]]].assets.push(`${alias}.glb`);
+    }
+
     const STORYBOARD = [
       {
         num: 1,
@@ -708,8 +857,8 @@
         zone: 'overview',
         mood: 'dusk',
         convergence: false,
-        camPos: [0, 68, 76],
-        camTarget: [0, 2, 0],
+        camPos: ZONES.overview.camPos,
+        camTarget: ZONES.overview.camTarget,
         text: 'High establishing shot over the entire world wheel. The neon skyline of the Chicago Loop glows inside its river moat while snow, primal forest, scorching dunes, and purple radioactive fissures press in from all four directions.'
       },
       {
@@ -878,7 +1027,22 @@
     scene.fog = new THREE.FogExp2('#0c1528', 0.0052);
 
     const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 450);
-    camera.position.set(0, 68, 76);
+    // Place the orbit centre in the unobstructed part of the canvas. Keep
+    // the full viewport for projection, map pins and pointer interactions.
+    function fitOverview() {
+      const w = window.innerWidth, h = window.innerHeight;
+      const compact = w <= 850;
+      const panel = compact ? 0 : Math.min(w * 0.5, w - document.querySelector('.drawer').getBoundingClientRect().left);
+      camera.setViewOffset(w, h, panel / 2, compact ? h * 0.13 : -h * 0.035, w, h);
+      const distance = Math.max(165, 155 * h / (w - panel));
+      ZONES.overview.camPos[1] = 2 + distance * 0.8;
+      ZONES.overview.camPos[2] = 9 + distance * 0.6;
+      camera.far = Math.max(450, distance + 150);
+      camera.updateProjectionMatrix();
+      return distance;
+    }
+    const overviewDistance = fitOverview();
+    camera.position.set(...ZONES.overview.camPos);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -894,8 +1058,8 @@
     controls.dampingFactor = 0.07;
     controls.maxPolarAngle = Math.PI * 0.46;
     controls.minDistance = 14;
-    controls.maxDistance = 145;
-    controls.target.set(0, 2, 0);
+    controls.maxDistance = overviewDistance * 1.2;
+    controls.target.set(...ZONES.overview.camTarget);
 
     // Lighting
     const hemiLight = new THREE.HemisphereLight('#8cb8ff', '#1c2436', 0.9);
@@ -976,7 +1140,7 @@
       if (r > 58) {
         return h * edgeFade - (1 - edgeFade) * 3.5;
       }
-      return h;
+      return settlementGrade(x, z, h);
     }
 
     const terrainGeo = new THREE.PlaneGeometry(142, 142, 160, 160);
@@ -1051,15 +1215,14 @@
     scene.add(terrainMesh);
 
     // Water plane (Ring river + surrounding sea + oasis)
-    const waterGeo = new THREE.CylinderGeometry(86, 86, 0.5, 64);
+    // Cover the terrain corners even in the wide settlement overview.
+    const waterGeo = new THREE.CylinderGeometry(220, 220, 0.5, 96);
     const waterMat = new THREE.MeshStandardMaterial({
       color: '#1b5f8a',
       emissive: '#0a2540',
       emissiveIntensity: 0.35,
       roughness: 0.18,
-      metalness: 0.35,
-      transparent: true,
-      opacity: 0.86
+      metalness: 0.35
     });
     const waterMesh = new THREE.Mesh(waterGeo, waterMat);
     waterMesh.position.y = -0.35;
@@ -1098,6 +1261,7 @@
 
     // Pillars for "L" track
     for (let i = 0; i < 16; i++) {
+      if (i % 4 === 0) continue; // leave the cardinal avenues clear
       const a = (i / 16) * Math.PI * 2;
       const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 3.0, 6), bridgeMat);
       pillar.position.set(Math.cos(a) * 13.8, 2.1, Math.sin(a) * 13.8);
@@ -1269,6 +1433,9 @@
     // 6. LOAD WORLD MODELS
     // ---------------------------------------------------------
     const loader = new GLTFLoader();
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath('./previews/vendor/three/examples/jsm/libs/draco/gltf/');
+    loader.setDRACOLoader(dracoLoader);
     const loadedCache = new Map();
     const ASSET_LIST = [...new Set(Object.values(ZONES)
       .filter(zone => zone.id !== 'overview')
@@ -1330,77 +1497,78 @@
     }
 
     Promise.all(ASSET_LIST.map(loadAsset)).then(() => {
+      buildSettlements(THREE, scene, loadedCache, terrainHeight, placeModel);
       // --- CHICAGO LOOP (Center) ---
       placeModel('crown-tower-01.glb', 0, 0, 16.5, 0);
       placeModel('glass-supertall-01.glb', -4.5, -3.5, 13.5, 0.4);
-      placeModel('district-tower.glb', 4.8, -2.5, 12.0, -0.3);
-      placeModel('corporate-hq-01.glb', -5.2, 4.2, 9.2, 0.8);
-      placeModel('district-hotel.glb', 5.2, 4.5, 8.8, -0.6);
-      placeModel('corporate-hq-01.glb', 0.4, 6.8, 7.6, 0.1);
-      placeModel('corporate-hq-01.glb', -0.8, -7.2, 8.4, 1.5);
-      placeModel('giant-billboard-01.glb', 9.2, 1.5, 4.6, -1.2);
-      placeModel('giant-billboard-01.glb', -9.0, -1.2, 4.6, 1.4);
+      placeModel('district-tower.glb', 4, -3.8, 12.0, -0.1);
+      placeModel('corporate-hq-01.glb', -4, 4.2, 9.2, 0.05);
+      placeModel('district-hotel.glb', 4, 4, 8.8, -0.1);
+      placeModel('corporate-hq-01.glb', 4.3, -10.5, 7.6);
+      placeModel('corporate-hq-01.glb', -4.3, -10.5, 8.4);
+      placeModel('giant-billboard-01.glb', 7, 9.4, 4.6, -1.2, 0, 2.6);
+      placeModel('giant-billboard-01.glb', -7, -9.4, 4.6, 1.4, 0, 2.6);
 
       // --- FOREST / WILDLANDS (West) ---
-      placeModel('doric-temple.glb', -42, 6, 7.5, 0.35);
+      placeModel('doric-temple.glb', -42, 6.8, 7.5, 0.1, -0.1, 9);
       placeModel('lookout-tower.glb', -31, -8, 8.8, -0.5);
       const forestTrees = [
-        ['pine.glb', -27, -2, 6.0], ['district-pine.glb', -33, 4, 6.8], ['pine.glb', -39, -6, 6.2],
-        ['district-pine.glb', -46, -11, 7.2], ['pine.glb', -49, 2, 6.4], ['district-pine.glb', -36, 14, 6.0],
-        ['pine.glb', -29, 12, 5.5], ['pine.glb', -44, 15, 6.6], ['district-pine.glb', -52, -4, 7.0],
-        ['district-oak.glb', -30, 5, 5.4], ['oak.glb', -37, -13, 5.8], ['district-oak.glb', -45, -2, 5.6],
-        ['oak.glb', -34, -1, 5.0], ['district-oak.glb', -26, -10, 5.2], ['oak.glb', -40, 12, 5.8]
+        ['pine.glb', -27, -4, 6], ['district-pine.glb', -26, 6, 6.8], ['pine.glb', -39, -12, 6.2],
+        ['district-pine.glb', -46, -13, 7.2], ['pine.glb', -48, 4, 6.4], ['district-pine.glb', -37, 17, 6],
+        ['pine.glb', -28, 18, 5.5], ['pine.glb', -49, 15, 6.6], ['district-pine.glb', -52, -4, 7],
+        ['district-oak.glb', -53, 11, 5.4], ['oak.glb', -30, -15, 5.8], ['district-oak.glb', -46, -4, 5.6],
+        ['oak.glb', -42, -17, 5], ['district-oak.glb', -26, -10, 5.2], ['oak.glb', -38, 10, 5.8]
       ];
-      forestTrees.forEach(([f, x, z, h], i) => placeModel(f, x, z, h, i * 1.1));
+      forestTrees.forEach(([f, x, z, h], i) => placeModel(f, x, z, h, i * 1.1, 0, 3.8));
       // Two low outcrops flank the climb from the west bridge to the lookout.
       placeModel('district-rock.glb', -24.6, -6.4, 1.4, 0.3, -0.15, 2.3);
       placeModel('district-rock.glb', -25.9, -6.9, 0.8, 1.7, -0.1, 1.2);
-      placeModel('district-rock.glb', -30.4, -2.1, 1.1, -0.9, -0.1, 1.8);
-      placeModel('district-rock.glb', -31.5, -1.7, 0.6, 0.4, -0.08, 1.1);
+      placeModel('district-rock.glb', -30.4, -3.4, 1.1, -0.9, -0.1, 1.8);
+      placeModel('district-rock.glb', -31.5, -2.8, 0.6, 0.4, -0.08, 1.1);
 
       // --- SNOW / WHITEOUT (North) ---
-      placeModel('radome.glb', -4, -38, 7.8, 0.2);
+      placeModel('radome.glb', -5.5, -38.5, 7.8, 0.1, -0.12, 6.7);
       placeModel('habitat-module.glb', 6, -34, 4.8, -0.4);
-      placeModel('frontier-lab.glb', -11, -32, 4.4, 0.6, -0.1, 5.2);
-      placeModel('frontier-cargo.glb', -11, -28.1, 1.3, 0.15, -0.08, 2.1);
-      placeModel('frontier-cargo.glb', -7.4, -30.6, 1.1, 0.6, -0.08, 1.8);
-      placeModel('crevasse.glb', 0, -45, 2.2, 0.15, -0.5);
-      placeModel('crevasse.glb', 11, -43, 2.0, -0.35, -0.5);
+      placeModel('frontier-lab.glb', -11, -33, 4.4, 0.1, -0.1, 4.6);
+      placeModel('frontier-cargo.glb', -11, -24.8, 1.3, 0.15, -0.08, 2.1);
+      placeModel('frontier-cargo.glb', -7.4, -30.8, 1.1, 0.6, -0.08, 1.8);
+      placeModel('crevasse.glb', 0, -46.5, 2.2, 0.15, -0.5, 8.8);
+      placeModel('crevasse.glb', 10, -47, 2.0, -0.35, -0.5, 5.5);
       const bergs = [
-        [-18, -46, 9.5], [16, -48, 10.5], [-6, -54, 11.0],
-        [8, -53, 9.0], [-24, -35, 7.2], [22, -34, 7.8]
+        [-18, -46, 9.5], [18, -49, 10.5], [-7, -54, 11.0],
+        [8, -55, 9.0], [-26, -35, 7.2], [26, -33, 7.8]
       ];
       bergs.forEach(([x, z, h], i) => placeModel(i % 2 ? 'iceberg.glb' : 'frontier-ice.glb', x, z, h, i * 0.9, 0, i % 2 ? Infinity : 10));
 
       // --- SUNSCORCH DESERT (South) ---
-      placeModel('great-pyramid.glb', 4, 44, 11.5, 0.25);
-      placeModel('sphinx-statue.glb', -9, 36, 5.8, 0.65);
+      placeModel('great-pyramid.glb', 3, 45, 11.5, 0.04, -0.12, 14);
+      placeModel('sphinx-statue.glb', -9, 37.7, 5.8, 0.35, -0.1, 7);
       // Leave a passage from the nomad's post between the oasis and the obelisks.
       placeModel('frontier-wall.glb', -8.6, 31.6, 2.1, 1.0, -0.15, 2.6);
       placeModel('frontier-wall.glb', -4.7, 34.5, 1.7, 4.1, -0.15, 2.4);
       const palms = [
         [-14, 29, 5.2], [-11, 31, 4.8], [-16, 33, 5.0],
-        [15, 34, 5.4], [18, 37, 4.9], [12, 31, 4.6], [-3, 30, 4.8]
+        [11, 36, 5.4], [12, 40, 4.9], [17, 22, 4.6], [-4, 32, 4.8]
       ];
       palms.forEach(([x, z, h], i) => placeModel(i % 2 ? 'frontier-palm.glb' : 'date-palm.glb', x, z, h, i * 1.3));
 
       // --- RADIOACTIVE WASTELAND (East) ---
-      placeModel('crater.glb', 42, -2, 3.2, 0, -0.2);
-      placeModel('collapsed-office-ruin.glb', 33, -10, 7.6, -0.5);
-      placeModel('salvage-ruin.glb', 47, 8, 6.8, 0.9, -0.15, 7);
-      placeModel('bunker.glb', 35, 11, 4.8, -0.7);
+      placeModel('crater.glb', 42, -2, 3.2, 0, -0.2, 10);
+      placeModel('collapsed-office-ruin.glb', 36, -8.5, 7.6, -0.15, -0.1, 4.8);
+      placeModel('salvage-ruin.glb', 49.7, 8, 6.8, 0.15, -0.15, 6.5);
+      placeModel('bunker.glb', 35.5, 11, 4.8, -0.1, -0.05, 4.3);
       // Wrecks on opposite shoulders keep the east bridge sightline open.
       placeModel('salvage-sedan.glb', 25.4, -3.7, 1.25, 1.35, -0.1, 3.4);
-      placeModel('salvage-truck.glb', 28.5, 4.5, 1.8, 1.9, -0.12, 4.1);
+      placeModel('salvage-truck.glb', 26.8, 4.5, 1.8, 1.9, -0.12, 4.1);
       placeModel('salvage-crate.glb', 26.6, 6.5, 0.95, -0.4, -0.04, 1.2);
-      placeModel('salvage-rock.glb', 38.9, 8.6, 1.6, 0.7, -0.18, 2.6);
-      placeModel('salvage-crate.glb', 37.8, 7.1, 1.1, -0.7, -0.04, 1.3);
-      placeModel('salvage-crate.glb', 39.2, 6.8, 0.8, 0.2, -0.04, 1);
-      placeModel('radioactive-puddle.glb', 38, 3, 0.5, 0.2, 0.08);
-      placeModel('radioactive-puddle.glb', 45, -7, 0.5, 1.1, 0.08);
+      placeModel('salvage-rock.glb', 43.9, 4.6, 1.6, 0.7, -0.18, 2.6);
+      placeModel('salvage-crate.glb', 35.8, 7.1, 1.1, -0.7, -0.04, 1.3);
+      placeModel('salvage-crate.glb', 37.2, 6.8, 0.8, 0.2, -0.04, 1);
+      placeModel('radioactive-puddle.glb', 38, 3, 0.5, 0.2, 0.08, 3);
+      placeModel('radioactive-puddle.glb', 45, -7, 0.5, 1.1, 0.08, 3);
       const deadTrees = [
-        [29, -4, 4.6], [31, 6, 4.2], [44, -13, 5.0],
-        [51, -2, 4.8], [39, 15, 4.4], [28, 13, 4.0]
+        [28.5, -4, 4.6], [34, 6, 4.2], [44, -13, 5.0],
+        [51, -2, 4.8], [41, 21, 4.4], [28, 16, 4.0]
       ];
       deadTrees.forEach(([x, z, h], i) => placeModel('dead-tree.glb', x, z, h, i * 1.7));
 
@@ -1416,11 +1584,13 @@
       day: { bg: '#6da4d8', fog: '#8ab8e2', fogDensity: 0.0038, hemiSky: '#e0f2fe', hemiGround: '#475569', hemiInt: 1.25, dirColor: '#fff7e6', dirInt: 2.3, auroraOp: 0.05 }
     };
 
+    let moodFog = MOODS.dusk.fogDensity;
+
     function applyMood(moodKey) {
       const m = MOODS[moodKey] || MOODS.dusk;
       scene.background.set(m.bg);
       scene.fog.color.set(m.fog);
-      scene.fog.density = m.fogDensity;
+      moodFog = m.fogDensity;
       hemiLight.color.set(m.hemiSky);
       hemiLight.groundColor.set(m.hemiGround);
       hemiLight.intensity = m.hemiInt;
@@ -1491,6 +1661,11 @@
     const audioBtn = document.getElementById('toggle-audio');
     const musicBtn = document.getElementById('toggle-music');
     const throwableBtn = document.getElementById('cycle-throwable');
+    const fpvBtn = document.getElementById('toggle-fpv');
+    const scopeOverlayEl = document.getElementById('scope-overlay');
+    const reloadPillEl = document.getElementById('reload-pill');
+    const reloadBarFillEl = document.getElementById('reload-bar-fill');
+    const reloadPctEl = document.getElementById('reload-pct');
 
     function unlockAllAudio() {
       audioEngine.unlock();
@@ -1529,6 +1704,24 @@
       throwablesSystem.cycleType();
       refreshThrowableChip();
     });
+
+    function syncFpvBtn(isFirstPerson) {
+      if (!fpvBtn) return;
+      const fp = Boolean(isFirstPerson);
+      if (fpvBtn.dataset.fp === String(fp)) return;
+      fpvBtn.dataset.fp = String(fp);
+      fpvBtn.textContent = fp ? '1ST PERSON (V)' : '3RD PERSON (V)';
+      fpvBtn.classList.toggle('active', fp);
+    }
+    syncFpvBtn(false);
+
+    if (fpvBtn) {
+      fpvBtn.addEventListener('click', () => {
+        unlockAllAudio();
+        const fp = playableCtrl.toggleFirstPerson();
+        syncFpvBtn(fp);
+      });
+    }
 
     let isSprinting = false;
     window.addEventListener('keydown', (e) => {
@@ -1895,7 +2088,21 @@
       playableCtrl.update(dt, t);
 
       const pState = playableCtrl.getState();
-      const playerVec = playableCtrl.isEnabled()
+      const playActive = playableCtrl.isEnabled();
+      syncFpvBtn(pState.firstPerson);
+      if (scopeOverlayEl) {
+        scopeOverlayEl.classList.toggle('active', playActive && Boolean(pState.isAiming));
+      }
+      if (reloadPillEl) {
+        const isReloading = playActive && Boolean(pState.reloading);
+        reloadPillEl.classList.toggle('active', isReloading);
+        if (isReloading) {
+          const pct = Math.round((pState.reloadProgress || 0) * 100);
+          if (reloadBarFillEl) reloadBarFillEl.style.width = pct + '%';
+          if (reloadPctEl) reloadPctEl.textContent = pct + '%';
+        }
+      }
+      const playerVec = playActive
         ? new THREE.Vector3(pState.x, terrainHeight(pState.x, pState.z), pState.z)
         : null;
 
@@ -1995,6 +2202,7 @@
       if (!playableCtrl.isEnabled()) {
         controls.update();
       }
+      scene.fog.density = moodFog * Math.min(1, 85 / Math.max(1, camera.position.distanceTo(controls.target)));
       renderer.render(scene, camera);
 
       // Update projected 3D zone pins
@@ -2013,8 +2221,10 @@
     }
 
     window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
+      controls.maxDistance = fitOverview() * 1.2;
+      if (activeZone === 'overview' && !playableCtrl.isEnabled()) {
+        flyTo(ZONES.overview.camPos, ZONES.overview.camTarget, 300);
+      }
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
