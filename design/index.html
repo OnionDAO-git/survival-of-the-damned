@@ -667,6 +667,7 @@
       <button class="pill" data-mood="day">Daylight</button>
     </div>
     <div class="pill-bar">
+      <button class="pill" id="view-river">Riverbank</button>
       <button class="pill" id="toggle-tactical"><span class="swatch" style="background:#f43f5e"></span>Spawns &amp; Flanks</button>
       <button class="pill active" id="toggle-audio">SFX: ON</button>
       <button class="pill active" id="toggle-music">♫ CALM</button>
@@ -707,6 +708,7 @@
     import { buildDesertBiome } from './systems/biome-desert.js';
     import { buildWastelandBiome } from './systems/biome-wasteland.js';
     import { buildWaterAndBridges } from './systems/water-and-bridges.js';
+    import { createRiverWater } from './systems/river-water.js';
     import { settlementAssets } from './systems/settlement-assets.js';
     import { buildSettlements, settlementGrade } from './systems/settlements.js';
     import { buildAtmosphere } from './systems/sky-and-atmosphere.js';
@@ -1214,19 +1216,7 @@
     terrainMesh.receiveShadow = true;
     scene.add(terrainMesh);
 
-    // Water plane (Ring river + surrounding sea + oasis)
-    // Cover the terrain corners even in the wide settlement overview.
-    const waterGeo = new THREE.CylinderGeometry(220, 220, 0.5, 96);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: '#1b5f8a',
-      emissive: '#0a2540',
-      emissiveIntensity: 0.35,
-      roughness: 0.18,
-      metalness: 0.35
-    });
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    waterMesh.position.y = -0.35;
-    scene.add(waterMesh);
+    const riverWater = createRiverWater(THREE, scene, renderer, terrainHeight, dirLight);
 
     // ---------------------------------------------------------
     // 4. CHICAGO LOOP INFRASTRUCTURE (4 BRIDGES + ELEVATED "L")
@@ -1596,6 +1586,7 @@
       hemiLight.intensity = m.hemiInt;
       dirLight.color.set(m.dirColor);
       dirLight.intensity = m.dirInt;
+      riverWater.setMood(moodKey);
       auroraMat.opacity = m.auroraOp;
       if (atmosphere && atmosphere.setMood) atmosphere.setMood(moodKey);
       document.querySelectorAll('#mood-pills .pill').forEach(btn => {
@@ -1612,7 +1603,7 @@
     const snowBiome = buildSnowBiome(THREE, scene, terrainHeight);
     const desertBiome = buildDesertBiome(THREE, scene, terrainHeight);
     const wastelandBiome = buildWastelandBiome(THREE, scene, terrainHeight);
-    const waterBridges = buildWaterAndBridges(THREE, scene, terrainHeight);
+    const waterBridges = buildWaterAndBridges(THREE, scene, terrainHeight, riverWater.sampleHeight);
     const vfxEngine = createVfxEngine(THREE, scene);
     const audioEngine = createAudioEngine();
     const musicEngine = createMusicEngine();
@@ -1783,6 +1774,7 @@
     // ---------------------------------------------------------
     let activeTab = 'design';
     let activeZone = 'overview';
+    let riverbankView = false;
     let activeCharId = 'loop-runner';
     let charTurntable = null;
     let activeSpawnId = null;
@@ -1835,6 +1827,10 @@
     });
 
     function selectZone(zoneId) {
+      riverbankView = false;
+      document.getElementById('view-river').classList.remove('active');
+      controls.minDistance = 14;
+      fitOverview();
       activeZone = zoneId;
       convergenceGroup.visible = false;
       const z = ZONES[zoneId];
@@ -1843,7 +1839,22 @@
       renderDrawer();
     }
 
+    function viewRiverbank() {
+      if (playableCtrl.isEnabled()) playableCtrl.setEnabled(false);
+      if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
+      riverbankView = true;
+      document.getElementById('view-river').classList.add('active');
+      camera.clearViewOffset();
+      controls.minDistance = 1;
+      flyTo([22, 2.4, 8], [15.5, 0, 12]);
+    }
+    document.getElementById('view-river').addEventListener('click', viewRiverbank);
+
     function selectBeat(idx) {
+      riverbankView = false;
+      document.getElementById('view-river').classList.remove('active');
+      controls.minDistance = 14;
+      fitOverview();
       activeBeatIdx = (idx + STORYBOARD.length) % STORYBOARD.length;
       const beat = STORYBOARD[activeBeatIdx];
       activeZone = beat.zone;
@@ -2034,6 +2045,11 @@
 
     renderDrawer();
 
+    if (new URLSearchParams(location.search).get('view') === 'river') {
+      viewRiverbank();
+      applyMood('day');
+    }
+
     // ---------------------------------------------------------
     // 9. ANIMATION LOOP
     // ---------------------------------------------------------
@@ -2083,6 +2099,7 @@
       desertBiome.update(t);
       wastelandBiome.update(t);
       waterBridges.update(t);
+      riverWater.update(t);
       worldCharacters.forEach(wc => wc.update(t));
       vfxEngine.update(dt);
       playableCtrl.update(dt, t);
@@ -2203,6 +2220,7 @@
         controls.update();
       }
       scene.fog.density = moodFog * Math.min(1, 85 / Math.max(1, camera.position.distanceTo(controls.target)));
+      riverWater.render(camera);
       renderer.render(scene, camera);
 
       // Update projected 3D zone pins
@@ -2221,8 +2239,13 @@
     }
 
     window.addEventListener('resize', () => {
-      controls.maxDistance = fitOverview() * 1.2;
-      if (activeZone === 'overview' && !playableCtrl.isEnabled()) {
+      if (riverbankView) {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+      } else {
+        controls.maxDistance = fitOverview() * 1.2;
+      }
+      if (activeZone === 'overview' && !playableCtrl.isEnabled() && !riverbankView) {
         flyTo(ZONES.overview.camPos, ZONES.overview.camTarget, 300);
       }
       renderer.setSize(window.innerWidth, window.innerHeight);
