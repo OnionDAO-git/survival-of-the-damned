@@ -7,13 +7,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sotd_shared::consts::{LOOP_RADIUS, MAP_HALF, MAX_CLIENTS, RIVER_INNER, RIVER_OUTER};
 use sotd_shared::esports::RELAY_COUNT;
 use sotd_shared::map::{Biome, biome_at, in_river};
-use sotd_shared::protocol::{EsportsInfo, RelayCore, RelayCoreState, RelayPort};
+use sotd_shared::protocol::{EsportsInfo, NetTransform, Player, PlayerState, RelayCore, RelayCoreState, RelayPort};
 
 use super::{
     ACCENT, AMBER, BroadcastRoster, DIM, HudCtx, HudSet, PANEL_EDGE, RED, WHITE, ZONE, broadcast_alive, label, layer, player_color,
     set_text, set_visible,
 };
-use crate::common::{ClientConfig, SpectateTarget};
+use crate::common::{ClientConfig, SpectateTarget, relay_visual_pos};
 
 /// Minimap side in logical pixels.
 pub(super) const SIZE: f32 = 200.0;
@@ -254,6 +254,65 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, config: Res<
     });
 }
 
+/// Sub-pixel dirty-check threshold (logical px) to avoid Taffy UI layout thrash on float jitter.
+const PX_EPS: f32 = 0.05;
+/// Heading rotation dirty-check threshold (cos/sin delta, ~0.11 deg) for `UiTransform`.
+const ROT_EPS: f32 = 0.002;
+
+fn px_changed(current: Val, target: f32) -> bool {
+    match current {
+        Val::Px(v) => (v - target).abs() > PX_EPS,
+        _ => true,
+    }
+}
+
+fn set_node_pos(node: &mut Mut<Node>, left: f32, top: f32) {
+    if px_changed(node.left, left) || px_changed(node.top, top) {
+        node.left = px(left);
+        node.top = px(top);
+    }
+}
+
+fn set_node_rect(node: &mut Mut<Node>, left: f32, top: f32, size: f32) {
+    let pos_dirty = px_changed(node.left, left) || px_changed(node.top, top);
+    let size_dirty = px_changed(node.width, size) || px_changed(node.height, size);
+    if pos_dirty || size_dirty {
+        if pos_dirty {
+            node.left = px(left);
+            node.top = px(top);
+        }
+        if size_dirty {
+            node.width = px(size);
+            node.height = px(size);
+        }
+    }
+}
+
+fn set_bg(bg: &mut Mut<BackgroundColor>, color: Color) {
+    if bg.0 != color {
+        bg.0 = color;
+    }
+}
+
+fn set_border(border: &mut Mut<BorderColor>, edge: BorderColor) {
+    if **border != edge {
+        **border = edge;
+    }
+}
+
+fn set_rotation(tf: &mut Mut<UiTransform>, rot: Rot2) {
+    if (tf.rotation.cos - rot.cos).abs() > ROT_EPS || (tf.rotation.sin - rot.sin).abs() > ROT_EPS {
+        tf.rotation = rot;
+    }
+}
+
+fn port_pos_lt(a: Vec3, b: Vec3) -> bool {
+    a.x.partial_cmp(&b.x)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal))
+        == std::cmp::Ordering::Less
+}
+
 #[allow(clippy::type_complexity)]
 fn update(
     ctx: Res<HudCtx>,
@@ -268,6 +327,7 @@ fn update(
         (Without<ZoneRing>, Without<NextZoneRing>, Without<PlayerMarker>, Without<MinimapRoot>),
     >,
     cores: Query<&RelayCore>,
+    players: Query<(&Player, &NetTransform)>,
     ports: Query<&RelayPort>,
     esports_info: Query<&EsportsInfo>,
     mut core_markers: Query<
@@ -322,13 +382,7 @@ fn update(
     let place = |node: &mut Mut<Node>, center: Vec2, radius: f32| {
         let c = world_to_map(center);
         let r = (radius * scale).max(1.0);
-        let (l, t, d) = (px(c.x - r), px(c.y - r), px(r * 2.0));
-        if node.left != l || node.top != t || node.width != d {
-            node.left = l;
-            node.top = t;
-            node.width = d;
-            node.height = d;
-        }
+        set_node_rect(node, c.x - r, c.y - r, r * 2.0);
     };
     for (mut node, mut vis) in &mut zone {
         set_visible(&mut vis, show_zone);
@@ -344,14 +398,17 @@ fn update(
         }
     }
     let broadcast = roster.is_some();
+    let show_marker = ctx.view_pos.is_some() && !broadcast;
     for (mut node, mut tf, mut vis) in &mut marker {
-        set_visible(&mut vis, ctx.view_pos.is_some() && !broadcast);
+        set_visible(&mut vis, show_marker);
+        if !show_marker {
+            continue;
+        }
         if let Some((pos, yaw)) = ctx.view_pos {
             let c = world_to_map(Vec2::new(pos.x, pos.z));
-            node.left = px(c.x - 8.0);
-            node.top = px(c.y - 8.0);
+            set_node_pos(&mut node, c.x - 8.0, c.y - 8.0);
             // yaw rotates -Z (map up) toward -X (map left): counter-clockwise on screen.
-            tf.rotation = Rot2::radians(-yaw);
+            set_rotation(&mut tf, Rot2::radians(-yaw));
         }
     }
     if let Some(roster) = roster.as_deref() {
@@ -361,79 +418,297 @@ fn update(
             let Some(p) = entry else { continue };
             let Some(pos) = p.pos else { continue };
             let focused = Some(p.entity) == spectate.0;
-            let diameter = if focused { 9.0 } else { 5.0 };
+            let diameter = if focused { 9.0 } else if p.state == PlayerState::Downed { 7.0 } else { 5.0 };
             let c = world_to_map(Vec2::new(pos.x, pos.z));
-            let (left, top) = (px(c.x - diameter * 0.5), px(c.y - diameter * 0.5));
-            if node.left != left || node.top != top {
-                node.left = left;
-                node.top = top;
-            }
-            let size = px(diameter);
-            if node.width != size {
-                node.width = size;
-                node.height = size;
-            }
-            let color = player_color(p.client_id);
-            if bg.0 != color {
-                bg.0 = color;
-            }
+            set_node_rect(&mut node, c.x - diameter * 0.5, c.y - diameter * 0.5, diameter);
+            let color = if p.state == PlayerState::Downed { RED } else { player_color(p.client_id) };
+            set_bg(&mut bg, color);
             let edge = BorderColor::all(if focused { WHITE } else { Color::BLACK.with_alpha(0.65) });
-            if *border != edge {
-                *border = edge;
+            set_border(&mut border, edge);
+        }
+    }
+    let esports = ctx.in_progress().then(|| esports_info.iter().next()).flatten();
+    let relays_unlocked = esports.is_some_and(|info| info.relays_unlocked);
+    let mut core_states: [Option<RelayCore>; RELAY_COUNT] = [None; RELAY_COUNT];
+    if esports.is_some() {
+        let mut count = 0usize;
+        for &core in &cores {
+            let mut idx = count.min(RELAY_COUNT);
+            while idx > 0 && core_states[idx - 1].is_some_and(|prev| core.id < prev.id) {
+                if idx < RELAY_COUNT {
+                    core_states[idx] = core_states[idx - 1];
+                }
+                idx -= 1;
+            }
+            if idx < RELAY_COUNT {
+                core_states[idx] = Some(core);
+            }
+            if count < RELAY_COUNT {
+                count += 1;
             }
         }
     }
-    let esports_active = ctx.in_progress() && esports_info.iter().next().is_some();
-    let relays_unlocked = esports_info.iter().next().is_some_and(|info| info.relays_unlocked);
-    let mut core_states: Vec<RelayCore> = cores.iter().copied().collect();
-    core_states.sort_by_key(|core| core.id);
     for (marker, mut node, mut bg, mut vis) in &mut core_markers {
-        let core = esports_active.then(|| core_states.get(marker.0)).flatten().copied();
+        let core = core_states.get(marker.0).copied().flatten();
         set_visible(&mut vis, core.is_some());
         let Some(core) = core else { continue };
-        let c = world_to_map(Vec2::new(core.pos.x, core.pos.z));
+        let c = world_to_map(relay_visual_pos(&core, &players).xz());
         let diameter = if core.state == RelayCoreState::Carried { 10.0 } else { 8.0 };
-        node.left = px(c.x - diameter * 0.5);
-        node.top = px(c.y - diameter * 0.5);
-        let size = px(diameter);
-        if node.width != size {
-            node.width = size;
-            node.height = size;
-        }
-        bg.0 = match core.state {
+        set_node_rect(&mut node, c.x - diameter * 0.5, c.y - diameter * 0.5, diameter);
+        let color = match core.state {
             RelayCoreState::Vault if !relays_unlocked => DIM.with_alpha(0.45),
             RelayCoreState::Vault => ACCENT,
             RelayCoreState::Carried => AMBER,
             RelayCoreState::Dropped => RED,
             RelayCoreState::Deposited => ZONE,
         };
+        set_bg(&mut bg, color);
     }
-    let mut port_positions: Vec<Vec3> = ports.iter().map(|port| port.pos).collect();
-    port_positions.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal)));
+    let mut port_positions: [Option<Vec3>; RELAY_COUNT] = [None; RELAY_COUNT];
+    if esports.is_some() {
+        let mut count = 0usize;
+        for port in &ports {
+            let pos = port.pos;
+            let mut idx = count.min(RELAY_COUNT);
+            while idx > 0 && port_positions[idx - 1].is_some_and(|prev| port_pos_lt(pos, prev)) {
+                if idx < RELAY_COUNT {
+                    port_positions[idx] = port_positions[idx - 1];
+                }
+                idx -= 1;
+            }
+            if idx < RELAY_COUNT {
+                port_positions[idx] = Some(pos);
+            }
+            if count < RELAY_COUNT {
+                count += 1;
+            }
+        }
+    }
+    let port_color = if relays_unlocked { AMBER } else { DIM.with_alpha(0.45) };
     for (marker, mut node, mut bg, mut vis) in &mut port_markers {
-        let pos = esports_active.then(|| port_positions.get(marker.0)).flatten().copied();
+        let pos = port_positions.get(marker.0).copied().flatten();
         set_visible(&mut vis, pos.is_some());
         let Some(pos) = pos else { continue };
         let c = world_to_map(Vec2::new(pos.x, pos.z));
-        node.left = px(c.x - 3.0);
-        node.top = px(c.y - 3.0);
-        bg.0 = if relays_unlocked { AMBER } else { DIM.with_alpha(0.45) };
+        set_node_pos(&mut node, c.x - 3.0, c.y - 3.0);
+        set_bg(&mut bg, port_color);
     }
-    let beacon = esports_info.iter().next().filter(|info| esports_active && (info.beacon_active || info.beacon_claimed_by.is_some()));
+    let beacon = esports.filter(|info| info.beacon_active || info.beacon_claimed_by.is_some());
     for (mut node, mut border, mut vis) in &mut beacon_markers {
         set_visible(&mut vis, beacon.is_some());
         let Some(info) = beacon else { continue };
         let c = world_to_map(Vec2::new(info.beacon_pos.x, info.beacon_pos.z));
-        node.left = px(c.x - 5.5);
-        node.top = px(c.y - 5.5);
+        set_node_pos(&mut node, c.x - 5.5, c.y - 5.5);
         let color = if info.beacon_claimed_by.is_some() { ZONE } else { AMBER };
-        let edge = BorderColor::all(color);
-        if *border != edge {
-            *border = edge;
-        }
+        set_border(&mut border, BorderColor::all(color));
     }
     let biome = ctx.view_pos.map(|(p, _)| biome_name(biome_at(Vec2::new(p.x, p.z)))).unwrap_or("");
     for mut t in &mut biome_label {
         set_text(&mut t, biome);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::BroadcastPlayer;
+    use sotd_shared::protocol::{Loadout, MatchPhase, ZoneInfo};
+
+    fn test_config(broadcast: bool) -> ClientConfig {
+        ClientConfig {
+            server_url: String::new(),
+            menu: false,
+            private_match: false,
+            room_claim: None,
+            name: "Tester".into(),
+            client_id: 1,
+            offline: false,
+            spectate: false,
+            broadcast,
+        }
+    }
+
+    fn test_app(broadcast: bool) -> App {
+        let mut app = App::new();
+        app.insert_resource(Assets::<Image>::default())
+            .insert_resource(test_config(broadcast))
+            .init_resource::<HudCtx>()
+            .init_resource::<SpectateTarget>();
+        if broadcast {
+            app.init_resource::<BroadcastRoster>();
+        }
+        app.add_systems(Startup, spawn).add_systems(Update, update);
+        app
+    }
+
+    fn assert_unchanged<T: Component>(world: &World, entity: Entity, before: bevy::ecs::change_detection::Tick) {
+        let er = world.entity(entity);
+        let ticks = er.get_change_ticks::<T>().expect("component missing");
+        assert!(
+            !ticks.is_changed(before, world.read_change_tick()),
+            "component {} unexpectedly marked changed",
+            std::any::type_name::<T>(),
+        );
+    }
+
+    fn assert_changed<T: Component>(world: &World, entity: Entity, before: bevy::ecs::change_detection::Tick) {
+        let er = world.entity(entity);
+        let ticks = er.get_change_ticks::<T>().expect("component missing");
+        assert!(
+            ticks.is_changed(before, world.read_change_tick()),
+            "component {} expected to be marked changed",
+            std::any::type_name::<T>(),
+        );
+    }
+
+    #[test]
+    fn steady_state_and_sub_epsilon_jitter_suppress_all_minimap_mutations() {
+        let mut app = test_app(false);
+        app.world_mut().insert_resource(HudCtx {
+            phase: Some(MatchPhase::InProgress),
+            view_pos: Some((Vec3::new(30.0, 0.0, -45.0), 0.5)),
+            zone: Some(ZoneInfo {
+                center: Vec2::new(10.0, -20.0),
+                radius: 150.0,
+                next_center: Vec2::new(15.0, -15.0),
+                next_radius: 80.0,
+                ..default()
+            }),
+            ..default()
+        });
+        app.world_mut().spawn(EsportsInfo {
+            final_arena: 0,
+            final_arena_name: "Crown".into(),
+            final_center: Vec2::ZERO,
+            match_time: 10.0,
+            relays_unlocked: true,
+            beacon_active: true,
+            beacon_pos: Vec3::new(5.0, 0.0, 5.0),
+            beacon_progress: 0.0,
+            beacon_progress_squad: None,
+            beacon_claimed_by: None,
+            squad_scores: vec![],
+            squad_alive: vec![],
+            squad_placements: vec![],
+        });
+        // Spawn cores & ports out of order to verify fixed-array sorting too.
+        for id in [2u8, 0, 3, 1] {
+            app.world_mut().spawn(RelayCore {
+                id,
+                state: RelayCoreState::Vault,
+                home_pos: Vec3::new(id as f32 * 20.0, 0.0, 0.0),
+                pos: Vec3::new(id as f32 * 20.0, 0.0, 0.0),
+                carrier_client_id: None,
+                extractor_squad: None,
+                channel: 0.0,
+                channel_total: 0.0,
+                channel_squad: None,
+            });
+            app.world_mut().spawn(RelayPort { id, pos: Vec3::new((3 - id) as f32 * 10.0, 0.0, id as f32 * 5.0) });
+        }
+
+        // Frame 1: initial placement.
+        app.update();
+
+        let zone_e = app.world_mut().query_filtered::<Entity, With<ZoneRing>>().single(app.world()).unwrap();
+        let next_e = app.world_mut().query_filtered::<Entity, With<NextZoneRing>>().single(app.world()).unwrap();
+        let player_e = app.world_mut().query_filtered::<Entity, With<PlayerMarker>>().single(app.world()).unwrap();
+        let beacon_e = app.world_mut().query_filtered::<Entity, With<BeaconMarker>>().single(app.world()).unwrap();
+        let biome_e = app.world_mut().query_filtered::<Entity, With<BiomeLabel>>().single(app.world()).unwrap();
+        let core_entities: Vec<(usize, Entity)> =
+            app.world_mut().query::<(&CoreMarker, Entity)>().iter(app.world()).map(|(m, e)| (m.0, e)).collect();
+        let port_entities: Vec<(usize, Entity)> =
+            app.world_mut().query::<(&PortMarker, Entity)>().iter(app.world()).map(|(m, e)| (m.0, e)).collect();
+
+        // Verify sorted placement of CoreMarker(0) -> core id 0 (x=0) and PortMarker(0) -> x=0.
+        let core0 = core_entities.iter().find(|(i, _)| *i == 0).unwrap().1;
+        let expected_c0 = world_to_map(Vec2::ZERO);
+        assert_eq!(app.world().entity(core0).get::<Node>().unwrap().left, px(expected_c0.x - 4.0));
+        let port0 = port_entities.iter().find(|(i, _)| *i == 0).unwrap().1;
+        let expected_p0 = world_to_map(Vec2::new(0.0, 15.0));
+        assert_eq!(app.world().entity(port0).get::<Node>().unwrap().left, px(expected_p0.x - 3.0));
+
+        // Frame 2: identical state + sub-epsilon jitter (0.01 world units = 0.003 px << PX_EPS; 0.0005 rad << ROT_EPS).
+        let before = app.world().read_change_tick();
+        {
+            let mut ctx = app.world_mut().resource_mut::<HudCtx>();
+            ctx.view_pos = Some((Vec3::new(30.01, 0.0, -45.01), 0.5005));
+            ctx.zone.as_mut().unwrap().radius = 150.01;
+        }
+        app.update();
+
+        assert_unchanged::<Node>(app.world(), zone_e, before);
+        assert_unchanged::<Visibility>(app.world(), zone_e, before);
+        assert_unchanged::<Node>(app.world(), next_e, before);
+        assert_unchanged::<Node>(app.world(), player_e, before);
+        assert_unchanged::<UiTransform>(app.world(), player_e, before);
+        assert_unchanged::<Visibility>(app.world(), player_e, before);
+        assert_unchanged::<Node>(app.world(), beacon_e, before);
+        assert_unchanged::<BorderColor>(app.world(), beacon_e, before);
+        assert_unchanged::<Text>(app.world(), biome_e, before);
+        for &(_, e) in &core_entities {
+            assert_unchanged::<Node>(app.world(), e, before);
+            assert_unchanged::<BackgroundColor>(app.world(), e, before);
+            assert_unchanged::<Visibility>(app.world(), e, before);
+        }
+        for &(_, e) in &port_entities {
+            assert_unchanged::<Node>(app.world(), e, before);
+            assert_unchanged::<BackgroundColor>(app.world(), e, before);
+            assert_unchanged::<Visibility>(app.world(), e, before);
+        }
+
+        // Frame 3: movement exceeding PX_EPS and ROT_EPS MUST update.
+        let before_move = app.world().read_change_tick();
+        app.world_mut().resource_mut::<HudCtx>().view_pos = Some((Vec3::new(45.0, 0.0, -45.0), 1.0));
+        app.update();
+        assert_changed::<Node>(app.world(), player_e, before_move);
+        assert_changed::<UiTransform>(app.world(), player_e, before_move);
+    }
+
+    #[test]
+    fn broadcast_mode_skips_hidden_player_marker_and_dirty_checks_dots() {
+        let mut app = test_app(true);
+        let p_entity = app.world_mut().spawn_empty().id();
+        app.world_mut().insert_resource(HudCtx {
+            phase: Some(MatchPhase::InProgress),
+            view_pos: Some((Vec3::new(10.0, 0.0, 10.0), 0.2)),
+            ..default()
+        });
+        app.world_mut().resource_mut::<BroadcastRoster>().players.push(BroadcastPlayer {
+            entity: p_entity,
+            client_id: 7,
+            name: "Alpha".into(),
+            state: PlayerState::Alive,
+            hp: 100.0,
+            loadout: Loadout::default(),
+            kills: 0,
+            pos: Some(Vec3::new(12.0, 0.0, -8.0)),
+            seen: 1,
+        });
+        app.update();
+
+        let player_e = app.world_mut().query_filtered::<Entity, With<PlayerMarker>>().single(app.world()).unwrap();
+        let dot0 = app
+            .world_mut()
+            .query::<(&BroadcastDot, Entity)>()
+            .iter(app.world())
+            .find(|(d, _)| d.0 == 0)
+            .unwrap()
+            .1;
+
+        let before = app.world().read_change_tick();
+        // Move view_pos dramatically: PlayerMarker is hidden in broadcast mode so must NOT mutate!
+        app.world_mut().resource_mut::<HudCtx>().view_pos = Some((Vec3::new(200.0, 0.0, -150.0), 2.5));
+        // Sub-epsilon jitter on broadcast dot 0: must NOT mutate!
+        app.world_mut().resource_mut::<BroadcastRoster>().players[0].pos = Some(Vec3::new(12.01, 0.0, -8.01));
+        app.update();
+
+        assert_unchanged::<Node>(app.world(), player_e, before);
+        assert_unchanged::<UiTransform>(app.world(), player_e, before);
+        assert_unchanged::<Visibility>(app.world(), player_e, before);
+        assert_unchanged::<Node>(app.world(), dot0, before);
+        assert_unchanged::<BackgroundColor>(app.world(), dot0, before);
+        assert_unchanged::<BorderColor>(app.world(), dot0, before);
     }
 }

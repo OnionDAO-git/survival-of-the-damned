@@ -47,8 +47,9 @@ currently replicated players.
 
 **Limits.** This scopes player entities and precise shot effects, not all information
 about the world. Public scores, kill feed, draft choices, zone, objectives and coarse
-gameplay cues remain public as designed. In particular `RelayCore.pos` is an independently
-replicated objective position: where gameplay updates it to the carrier's precise
-position, it reveals that carrier even when their player entity is hidden. This filter
-does **not** close the relay path. Clients can also remember positions legitimately
-seen before LOS was lost. Rebuild server, browser and bots together (protocol ID changed).
+gameplay cues remain public as designed. `RelayCore.pos` reveals the carrier on pickup or
+handoff and every five seconds thereafter, not on intervening movement ticks. A visible
+carrier's replicated transform drives the crystal and minimap locally; losing sight
+switches both back to the last public ping. Drop, relocation, vault reset and deposit
+positions are public immediately. Clients can also remember positions legitimately seen
+before LOS was lost. Rebuild server, browser and bots together (protocol ID changed).

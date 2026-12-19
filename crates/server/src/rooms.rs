@@ -5,6 +5,7 @@ use std::time::Instant;
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::json;
+use sotd_shared::draft_series::{FINALS_MIN_GAMES, FINALS_MAX_GAMES};
 use crate::room_seats::{Seats, Manifest, PLAYERS};
 
 const COUNTDOWN: u64 = 5;
@@ -20,6 +21,7 @@ pub struct Launch {
     pub code: String,
     pub mode: String,
     pub difficulty: Difficulty,
+    pub series: Option<RoomSeries>,
     pub humans: Vec<u64>,
     pub bots: usize,
     pub competitors: usize,
@@ -76,6 +78,37 @@ impl Difficulty {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomSeries {
+    pub games: u32,
+    pub finals: bool,
+}
+
+impl RoomSeries {
+    // Match series::start for legacy rooms without overriding their worker environment.
+    pub fn inherited() -> Self {
+        let finals = crate::env_var("SOTD_SERIES_FINALS", 0u8) == 1;
+        let requested = crate::env_var("SOTD_SERIES_LENGTH", 1u32);
+        let games = if finals {
+            requested.clamp(FINALS_MIN_GAMES, FINALS_MAX_GAMES)
+        } else {
+            requested.max(1)
+        };
+        Self { games, finals }
+    }
+
+    fn validate(self) -> Result<(), String> {
+        if self.finals && !(FINALS_MIN_GAMES..=FINALS_MAX_GAMES).contains(&self.games) {
+            return Err("Choose a finals cap from 6 to 10 games".into());
+        }
+        if !(1..=10).contains(&self.games) {
+            return Err("Choose 1 game for single or 2–10 games for a series".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct Settings {
     mode: String,
@@ -84,6 +117,7 @@ struct Settings {
     difficulty: Difficulty,
     #[serde(default)]
     auto: bool,
+    series: Option<RoomSeries>,
 }
 
 impl Settings {
@@ -98,6 +132,12 @@ impl Settings {
         let max = self.capacity();
         if !(1..=max).contains(&self.target) {
             return Err(format!("Target must be between 1 and {max}"));
+        }
+        if let Some(series) = self.series {
+            if self.mode != "esports" {
+                return Err("Series settings require Crownfall Circuit".into());
+            }
+            series.validate()?;
         }
         Ok(())
     }
@@ -323,6 +363,9 @@ impl Rooms {
                 "type": "room", "code": code, "host": room.humans[0].0.to_string(),
                 "you": id.to_string(), "mode": room.settings.mode, "target": room.settings.target,
                 "difficulty": room.settings.difficulty,
+                "series": room.settings.series,
+                "effectiveSeries": (room.settings.mode == "esports")
+                    .then(|| room.settings.series.unwrap_or_else(RoomSeries::inherited)),
                 "auto": room.settings.auto, "countdown": countdown, "starting": room.starting(),
                 "players": players, "competitors": room.competitors(),
             })
@@ -357,6 +400,7 @@ impl Rooms {
                 code: code.clone(),
                 mode: room.settings.mode.clone(),
                 difficulty: room.settings.difficulty,
+                series: room.settings.series,
                 humans: room.humans.iter().map(|&(id, _)| id)
                     .filter(|id| room.seats.as_ref().is_none_or(|s| s.slot(&id.to_string()).is_some())).collect(),
                 bots: room.bots,
@@ -414,6 +458,60 @@ mod tests {
 
     fn join(code: &str) -> String {
         json!({"type":"join","code":code,"name":" \n\t"}).to_string()
+    }
+
+    #[test]
+    fn only_host_can_choose_series_and_each_launch_carries_its_own_plan() {
+        for (games, finals) in [(1, false), (2, false), (10, false), (6, true), (10, true)] {
+            let mut r = Rooms::default();
+            let code = create(&mut r, 1);
+            r.command(2, &join(&code)).unwrap();
+            let plan = json!({"games":games, "finals":finals});
+            let command = json!({"type":"settings","mode":"esports","target":2,"series":plan});
+            assert_eq!(r.command(2, &command.to_string()).unwrap_err(), "Only the host can do that");
+            assert!(view(&r, 2)["series"].is_null());
+            r.command(1, &command.to_string()).unwrap();
+            assert_eq!(view(&r, 2)["effectiveSeries"], plan);
+            r.command(1, START).unwrap();
+            assert_eq!(r.tick(Instant::now())[0].series, Some(RoomSeries { games, finals }));
+        }
+    }
+
+    #[test]
+    fn bad_plans_are_rejected_on_create_and_update_without_mutating_room() {
+        let mut r = Rooms::default();
+        create(&mut r, 1);
+        let before = view(&r, 1);
+        for (mode, plan) in [
+            ("esports", json!({"games":0,"finals":false})),
+            ("esports", json!({"games":11,"finals":false})),
+            ("esports", json!({"games":5,"finals":true})),
+            ("esports", json!({"games":11,"finals":true})),
+            ("esports", json!({"games":2.5,"finals":false})),
+            ("esports", json!({"games":3,"final":true})),
+            ("classic", json!({"games":1,"finals":false})),
+        ] {
+            for (id, action) in [(2, "create"), (1, "settings")] {
+                let cmd = json!({"type":action,"mode":mode,"target":1,"series":plan});
+                assert!(r.command(id, &cmd.to_string()).is_err(), "{cmd}");
+            }
+            assert!(r.snapshot(2).is_none());
+            assert_eq!(view(&r, 1), before);
+        }
+    }
+
+    #[test]
+    fn changing_mode_discards_tournament_settings() {
+        let mut r = Rooms::default();
+        r.command(1, r#"{"type":"create","mode":"esports","target":48,"series":{"games":8,"finals":true}}"#).unwrap();
+        r.command(1, AUTO).unwrap();
+        assert!(view(&r, 1)["series"].is_null());
+        assert!(view(&r, 1)["effectiveSeries"].is_null());
+        r.command(1, r#"{"type":"settings","mode":"esports","target":1}"#).unwrap();
+        assert!(view(&r, 1)["series"].is_null());
+        assert_eq!(view(&r, 1)["effectiveSeries"], json!(RoomSeries::inherited()));
+        r.command(1, START).unwrap();
+        assert_eq!(r.tick(Instant::now())[0].series, None);
     }
 
     #[test]

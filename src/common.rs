@@ -7,8 +7,22 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 #[cfg(not(target_arch = "wasm32"))]
 use sotd_shared::protocol::DEFAULT_PORT;
-use sotd_shared::protocol::LootKind;
+use sotd_shared::protocol::{LootKind, NetTransform, Player, RelayCore, RelayCoreState};
 use sotd_shared::room_claim::RoomClaim;
+use sotd_shared::weapons::WeaponKind;
+
+/// Only attach to a carrier whose network transform this client currently receives. A local
+/// render transform may persist after visibility is revoked; it must not override the ping.
+pub(crate) fn relay_visual_pos(core: &RelayCore, players: &Query<(&Player, &NetTransform)>) -> Vec3 {
+    if core.state == RelayCoreState::Carried
+        && let Some(id) = core.carrier_client_id
+        && let Some((_, net)) = players.iter().find(|(player, _)| player.client_id == id)
+    {
+        RelayCore::attachment_pos(net.pos)
+    } else {
+        core.pos
+    }
+}
 
 /// Startup configuration.
 /// Web: URL query `?server=ws://host:5001&name=Bob&offline=1&character=<id>&spectate=1&broadcast=1`.
@@ -125,6 +139,99 @@ impl ClientConfig {
             }
         }
     }
+}
+
+/// Persistent local aiming preferences. `sensitivity` is a multiplier over the shipped
+/// hip-fire sensitivity; `base_fov` is the hip-fire vertical field of view in degrees.
+/// Web loads `sotd.controls` from localStorage (written by the menu controls); native uses
+/// `SOTD_SENSITIVITY`, `SOTD_FOV` and `SOTD_INVERT_Y`.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct AimSettings {
+    pub sensitivity: f32,
+    pub base_fov: f32,
+    pub invert_y: bool,
+}
+
+impl Default for AimSettings {
+    fn default() -> Self {
+        Self { sensitivity: 1.0, base_fov: 70.0, invert_y: false }
+    }
+}
+
+impl AimSettings {
+    const MIN_SENSITIVITY: f32 = 0.05;
+    const MAX_SENSITIVITY: f32 = 10.0;
+    const MIN_FOV: f32 = 45.0;
+    const MAX_FOV: f32 = 120.0;
+
+    fn sanitized(mut self) -> Self {
+        if !self.sensitivity.is_finite() {
+            self.sensitivity = Self::default().sensitivity;
+        }
+        if !self.base_fov.is_finite() {
+            self.base_fov = Self::default().base_fov;
+        }
+        self.sensitivity = self.sensitivity.clamp(Self::MIN_SENSITIVITY, Self::MAX_SENSITIVITY);
+        self.base_fov = self.base_fov.clamp(Self::MIN_FOV, Self::MAX_FOV);
+        self
+    }
+
+    pub fn load() -> Self {
+        let mut settings = Self::default();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(window) = web_sys::window()
+            && let Ok(Some(storage)) = window.local_storage()
+            && let Ok(Some(raw)) = storage.get_item("sotd.controls")
+            && let Ok(parsed) = js_sys::JSON::parse(&raw)
+        {
+            let number = |key: &str| js_sys::Reflect::get(&parsed, &key.into()).ok().and_then(|v| v.as_f64()).map(|v| v as f32);
+            if let Some(sensitivity) = number("sensitivity") {
+                settings.sensitivity = sensitivity;
+            }
+            if let Some(base_fov) = number("baseFov").or_else(|| number("base_fov")) {
+                settings.base_fov = base_fov;
+            }
+            if let Some(invert_y) = js_sys::Reflect::get(&parsed, &"invertY".into()).ok().and_then(|v| v.as_bool()) {
+                settings.invert_y = invert_y;
+            } else if let Some(invert_y) = js_sys::Reflect::get(&parsed, &"invert_y".into()).ok().and_then(|v| v.as_bool()) {
+                settings.invert_y = invert_y;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let env = |key: &str| std::env::var(key).ok().filter(|value| !value.is_empty());
+            if let Some(sensitivity) = env("SOTD_SENSITIVITY").and_then(|v| v.parse::<f32>().ok()) {
+                settings.sensitivity = sensitivity;
+            }
+            if let Some(base_fov) = env("SOTD_FOV").and_then(|v| v.parse::<f32>().ok()) {
+                settings.base_fov = base_fov;
+            }
+            settings.invert_y = env("SOTD_INVERT_Y").is_some_and(|v| !matches!(v.as_str(), "0" | "false" | "FALSE" | "no" | "NO"));
+        }
+        settings.sanitized()
+    }
+}
+
+/// Weapon ADS field of view in degrees. The default 70° hip FOV reproduces the legacy
+/// 48°/38°/22° scopes; other hip FOVs preserve the same screen-space zoom ratios.
+pub fn weapon_ads_fov(base_fov: f32, weapon: Option<WeaponKind>) -> f32 {
+    const REFERENCE_BASE_FOV: f32 = 70.0;
+    let reference_ads: f32 = match weapon {
+        Some(WeaponKind::Sniper | WeaponKind::RailSniper) => 22.0,
+        Some(WeaponKind::Rifle | WeaponKind::TacticalDmr | WeaponKind::IncendiaryHeavy) => 38.0,
+        _ => 48.0,
+    };
+    let reference_ratio = (reference_ads.to_radians() * 0.5).tan() / (REFERENCE_BASE_FOV.to_radians() * 0.5).tan();
+    let base_half = (base_fov.clamp(AimSettings::MIN_FOV, AimSettings::MAX_FOV).to_radians() * 0.5).clamp(0.01, 1.5);
+    (reference_ratio * base_half.tan()).atan().to_degrees() * 2.0
+}
+
+/// Screen-space sensitivity ratio for a zoomed field of view. This keeps one counts-per-
+/// screen-distance feel across hip fire and weapon scopes.
+pub fn zoom_sensitivity_scale(base_fov: f32, zoom_fov: f32) -> f32 {
+    let base_half = (base_fov.clamp(AimSettings::MIN_FOV, AimSettings::MAX_FOV).to_radians() * 0.5).clamp(0.01, 1.5);
+    let zoom_half = (zoom_fov.clamp(1.0, AimSettings::MAX_FOV).to_radians() * 0.5).clamp(0.001, base_half);
+    zoom_half.tan() / base_half.tan()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -269,6 +376,7 @@ impl Plugin for CommonPlugin {
             config.menu, config.private_match, config.offline, config.spectate, config.broadcast
         );
         app.insert_resource(config)
+            .insert_resource(AimSettings::load())
             .init_resource::<ConnStatus>()
             .init_resource::<LocalView>()
             .init_resource::<SpectateTarget>()

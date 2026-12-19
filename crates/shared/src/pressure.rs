@@ -99,7 +99,10 @@ pub fn in_range(source: Vec2, listener: Vec2, radius: f32) -> bool {
 }
 pub fn noise_radius(w: WeaponKind) -> f32 {
     match w {
-        WeaponKind::Sniper | WeaponKind::Shotgun => 60.,
+        WeaponKind::CompoundBow => 0.,
+        WeaponKind::TacticalDmr => 40.,
+        WeaponKind::IncendiaryHeavy => 60.,
+        WeaponKind::RailSniper | WeaponKind::HeavyShotgun | WeaponKind::RocketLauncher | WeaponKind::Sniper | WeaponKind::Shotgun => 60.,
         WeaponKind::Pistol | WeaponKind::Rifle => 40.,
         WeaponKind::Smg => 30.,
     }

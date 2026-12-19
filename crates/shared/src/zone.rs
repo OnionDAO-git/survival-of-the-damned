@@ -18,11 +18,11 @@ pub struct ZonePhaseDef {
 pub const STORM_PULSE_SECS: f32 = 4.0;
 
 pub const ZONE_PHASES: [ZonePhaseDef; 5] = [
-    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 220.0, dps: 5.0 / STORM_PULSE_SECS },
-    ZonePhaseDef { wait: 45.0, shrink: 40.0, end_radius: 120.0, dps: 10.0 / STORM_PULSE_SECS },
-    ZonePhaseDef { wait: 40.0, shrink: 35.0, end_radius: 60.0, dps: 20.0 / STORM_PULSE_SECS },
-    ZonePhaseDef { wait: 30.0, shrink: 30.0, end_radius: 25.0, dps: 30.0 / STORM_PULSE_SECS },
-    ZonePhaseDef { wait: 20.0, shrink: 25.0, end_radius: 0.0, dps: 40.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 120.0, shrink: 95.0, end_radius: 220.0, dps: 5.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 90.0, shrink: 80.0, end_radius: 120.0, dps: 10.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 75.0, shrink: 70.0, end_radius: 60.0, dps: 20.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 60.0, shrink: 60.0, end_radius: 25.0, dps: 30.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 45.0, shrink: 55.0, end_radius: 0.0, dps: 40.0 / STORM_PULSE_SECS },
 ];
 
 /// HP taken per 4-second storm pulse for a given 0-based zone phase.
@@ -59,6 +59,12 @@ pub struct ZoneState {
 impl ZoneState {
     pub fn new(seed: u64) -> Self {
         Self::with_phases(seed, &ZONE_PHASES, None)
+    }
+
+    /// Standard zone biased toward an alternating final biome center so matches end across
+    /// all 5 biomes rather than always collapsing into the Loop.
+    pub fn new_with_target(seed: u64, final_center: Vec2) -> Self {
+        Self::with_phases(seed, &ZONE_PHASES, Some(final_center))
     }
 
     /// Competitive zone: longer published clock, biased toward a curated final arena rather

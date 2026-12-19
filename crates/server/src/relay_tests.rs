@@ -98,6 +98,44 @@ impl Arena {
 }
 
 #[test]
+fn relay_publishes_carrier_position_only_on_pickup_handoff_and_five_second_pings() {
+    let mut a = Arena::new();
+    let donor = a.player(0, a.home);
+    let mate = a.player(0, a.home);
+    a.complete(donor, 5.0);
+    let pickup = a.app.world().resource::<SimClock>().now;
+    let initial = RelayCore::attachment_pos(a.home);
+    let handoff = a.home + Vec3::X * 10.0;
+    a.set_pos(donor, handoff);
+    a.set_pos(mate, handoff + Vec3::Z);
+    a.ticks(30);
+    assert_eq!(a.relay().pos, initial);
+    a.complete(mate, 2.0);
+    let transfer = a.app.world().resource::<SimClock>().now;
+    let transferred = RelayCore::attachment_pos(handoff + Vec3::Z);
+    assert_eq!(a.relay().pos, transferred);
+
+    let visible_ping = handoff + Vec3::X * 20.0;
+    let hidden = visible_ping + Vec3::new(-2.0, 1.0, 4.0);
+    for (now, carrier_pos, expected_public) in [
+        (pickup + 5.0, handoff, transferred), // previous carrier's deadline no longer applies
+        (transfer + 4.99, visible_ping, transferred),
+        (transfer + 5.0, visible_ping, RelayCore::attachment_pos(visible_ping)),
+        (transfer + 9.99, hidden, RelayCore::attachment_pos(visible_ping)),
+    ] {
+        a.set_pos(mate, carrier_pos);
+        let w = a.app.world_mut();
+        w.resource_mut::<SimClock>().now = now;
+        update_carried_and_dropped_cores(w);
+        assert_eq!(a.relay().pos, expected_public);
+    }
+    // Disconnect removes the player entity, so only the server's private sample remains.
+    a.app.world_mut().despawn(mate);
+    a.ticks(1);
+    assert_eq!((a.relay().state, a.relay().pos), (RelayCoreState::Dropped, Vec3::new(hidden.x, 0.0, hidden.z)));
+}
+
+#[test]
 fn direct_relay_deposit_recharges_only_living_nearby_squad() {
     let mut a = Arena::new();
     let runner = a.player(0, a.home);

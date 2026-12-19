@@ -150,6 +150,40 @@
     border-left: 4px solid var(--mint);
 }
 #rooms .actions span, #rooms .primary span { font: 400 32px/1 system-ui }
+#rooms #aim-settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    margin: 0 0 4px;
+    padding: 10px 12px 12px;
+    min-width: 0;
+    background: #06151da8;
+    border: 1px solid var(--edge);
+    border-left: 3px solid var(--mint);
+}
+#rooms #aim-settings legend {
+    padding: 0 5px;
+    color: var(--mint);
+    font: 700 12px/1.4 ui-monospace, monospace;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+}
+#rooms #aim-settings > div { display: grid; gap: 3px }
+#rooms #aim-settings label { color: var(--muted); font-size: 13px; font-weight: 650 }
+#rooms #aim-settings input[type=number] {
+    width: 100%;
+    min-height: 36px;
+    padding: 4px 8px;
+    font-size: 15px;
+}
+#rooms #aim-settings .toggle {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+}
+#rooms #aim-invert-y { width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--mint) }
 #rooms button.primary {
     background: var(--gold);
     color: #0b161a;

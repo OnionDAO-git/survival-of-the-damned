@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crownfall · Official replay review</title>
+<style>
+:root{color-scheme:dark;font:16px/1.45 system-ui;background:#101820;color:#e4eef4}body{max-width:1150px;margin:auto;padding:1rem}h1,h2{margin:.4em 0}h2{font-size:1.1rem}small,label{color:#bcd2d9}button,input,select{font:inherit;margin:.25rem}button,select{padding:.3rem .6rem}#timeline{vertical-align:middle;width:min(85vw,440px)}main{display:grid;grid-template-columns:minmax(320px,2fr) minmax(280px,1fr);gap:1rem}canvas{width:100%;background:#192832}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.84rem}#events{max-height:38vh;overflow:auto;padding:0;list-style:none}#events button{text-align:left;font: .83rem monospace;overflow-wrap:anywhere}#status{color:#fed988}@media(max-width:780px){main{display:block}}
+</style>
+<header><small>CROWNFALL / ORGANIZER TOOLS</small><h1>Official replay review</h1>
+<p>Open a private server recording on this device. No upload, live feed, or automatic ruling.</p>
+<label>Replay file <input id="file" type="file" accept=".jsonl,application/jsonl"></label><p id="status" role="status">Choose a match replay (.jsonl).</p><small id="meta"></small></header>
+<fieldset id="controls" disabled><legend>Playback</legend>
+<button id="play">Play</button><label>Speed <select id="speed"><option value="1">1×</option><option value="2">2×</option></select></label>
+<label>Timeline <input type="range" id="timeline" min="0" max="0" value="0"></label><output id="clock"></output></fieldset>
+<main><section><h2>Squad map</h2><canvas id="map" width="800" height="800" aria-label="Top-down squad positions, relay cores, ports, beacon and safe zone"></canvas>
+<p>Solid ring: current zone · dashed: next zone · R: relay · P: port · B: beacon. Squad labels are one-based; event JSON uses server squad numbers (zero-based).</p>
+<h2>Frame roster</h2><pre id="roster"></pre></section>
+<section><h2>Objectives & standings</h2><pre id="objectives"></pre>
+<h2>Event log</h2><label>Show <select id="filter"><option value="all">All events</option><option value="flag">Official flags only</option><option value="objective">Objectives</option><option value="death">Deaths</option></select></label>
+<p>Choose an event to seek. Flags are leads for human review, not proof of misconduct.</p>
+<button id="prev">Previous</button><button id="next">Next</button><output id="page"></output><ul id="events"></ul></section></main>
+<script src="review.js"></script></html>

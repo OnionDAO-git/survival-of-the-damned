@@ -40,17 +40,17 @@ impl Difficulty {
     /// Combat tuning for a concrete difficulty. `Mixed` resolves to Medium as a fallback;
     /// callers should `resolve` first.
     pub fn profile(self) -> Profile {
-        match self.resolve(1) {
+        match self {
             Self::Easy => Profile { range: 35.0, reaction: 0.65, error: 0.085, cadence: 2.4 },
+            Self::Medium | Self::Mixed => Profile { range: 48.0, reaction: 0.30, error: 0.038, cadence: 1.7 },
             Self::Hard => Profile { range: 60.0, reaction: 0.0, error: 0.0, cadence: 1.3 },
-            _ => Profile { range: 48.0, reaction: 0.30, error: 0.038, cadence: 1.7 },
         }
     }
 }
 
 /// Combat tuning row: engagement range (meters), reaction delay before the first shot
 /// (seconds), max signed yaw error (radians), fire interval multiplier.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Profile {
     pub range: f32,
     pub reaction: f32,
@@ -61,7 +61,7 @@ pub struct Profile {
 /// Per-bot aim state for the currently engaged target. The reaction clock and aim error
 /// reset whenever the target changes (including target loss); the error is resampled only
 /// on target switch and after each shot, never per frame.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Engagement {
     pub target: Option<u64>,
     pub since: f32,
@@ -70,26 +70,34 @@ pub struct Engagement {
 
 impl Engagement {
     /// Track the visible target for this tick. On any change — new target, switch, or loss
-    /// (`None`) — the reaction clock restarts at `now` and a fresh signed yaw error is
-    /// sampled uniformly in ±`max_error`. A zero `max_error` (Hard) is exact and consumes
-    /// no RNG.
+    /// (`None`) — the reaction clock restarts at `now`. On acquisition or switch, a fresh
+    /// signed yaw error is sampled uniformly in ±`max_error`; on loss (`None`), `error`
+    /// resets to `0.0` without consuming RNG. A non-positive `max_error` (Hard) is exact
+    /// and consumes no RNG.
     pub fn track(&mut self, target: Option<u64>, now: f32, max_error: f32, rng: &mut SplitMix64) {
         if target != self.target {
             self.target = target;
             self.since = now;
-            self.resample(max_error, rng);
+            if target.is_some() {
+                self.resample(max_error, rng);
+            } else {
+                self.error = 0.0;
+            }
         }
     }
 
     /// True once the reaction delay has elapsed for the current target.
+    /// Compares `now >= self.since + reaction` rather than `now - self.since >= reaction`
+    /// so exact boundary timestamps like `1.0 + 0.30` don't lose 1 ULP to subtraction
+    /// cancellation in f32.
     pub fn ready(&self, now: f32, reaction: f32) -> bool {
-        self.target.is_some() && now - self.since >= reaction
+        self.target.is_some() && now >= self.since + reaction
     }
 
     /// Sample a fresh uniform signed yaw error in ±`max_error`. Exact (and RNG-free) when
-    /// `max_error` is zero.
+    /// `max_error` is non-positive (or NaN).
     pub fn resample(&mut self, max_error: f32, rng: &mut SplitMix64) {
-        self.error = if max_error <= 0.0 { 0.0 } else { rng.range_f32(-max_error, max_error) };
+        self.error = if max_error > 0.0 { rng.range_f32(-max_error, max_error) } else { 0.0 };
     }
 }
 
@@ -117,6 +125,18 @@ mod tests {
     }
 
     #[test]
+    fn profiles_scale_monotonically_and_mixed_falls_back_to_medium() {
+        let easy = Difficulty::Easy.profile();
+        let med = Difficulty::Medium.profile();
+        let hard = Difficulty::Hard.profile();
+        assert_eq!(Difficulty::Mixed.profile(), med);
+        assert!(easy.range < med.range && med.range < hard.range);
+        assert!(easy.reaction > med.reaction && med.reaction > hard.reaction);
+        assert!(easy.error > med.error && med.error > hard.error);
+        assert!(easy.cadence > med.cadence && med.cadence > hard.cadence);
+    }
+
+    #[test]
     fn parse_accepts_exact_names_only() {
         assert_eq!(Difficulty::parse("easy"), Some(Difficulty::Easy));
         assert_eq!(Difficulty::parse("medium"), Some(Difficulty::Medium));
@@ -138,6 +158,8 @@ mod tests {
         eng.track(Some(2), 1.0, p.error, &mut rng);
         assert_eq!(eng.since, 1.0);
         assert!(!eng.ready(1.2, p.reaction));
+        assert!(!eng.ready(1.299, p.reaction));
+        assert!(eng.ready(1.0 + p.reaction, p.reaction));
         assert!(eng.ready(1.31, p.reaction));
     }
 
@@ -148,13 +170,19 @@ mod tests {
         let mut eng = Engagement::default();
         eng.track(Some(1), 0.0, p.error, &mut rng);
         assert!(eng.ready(0.3, p.reaction));
+        let rng_before_loss = rng.clone();
         eng.track(None, 1.0, p.error, &mut rng);
         assert_eq!(eng.target, None);
+        assert_eq!(eng.error, 0.0);
         assert!(!eng.ready(5.0, p.reaction));
+        // Losing a target must not consume RNG.
+        let (mut a, mut b) = (rng_before_loss, rng.clone());
+        assert_eq!(a.next_u64(), b.next_u64());
         // Reacquiring restarts the clock again.
         eng.track(Some(1), 2.0, p.error, &mut rng);
         assert_eq!(eng.since, 2.0);
         assert!(!eng.ready(2.2, p.reaction));
+        assert!(eng.ready(2.0 + p.reaction, p.reaction));
     }
 
     #[test]
@@ -179,6 +207,7 @@ mod tests {
         let mut eng = Engagement::default();
         eng.track(Some(9), 3.0, p.error, &mut rng);
         assert!(eng.ready(3.0, p.reaction), "hard engages with zero reaction delay");
+        assert!(!eng.ready(2.9, p.reaction), "clock earlier than since is never ready");
         assert_eq!(eng.error, 0.0);
         eng.resample(p.error, &mut rng);
         assert_eq!(eng.error, 0.0);

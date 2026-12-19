@@ -52,15 +52,51 @@ struct Dummy {
     dead_for: f32,
 }
 
+fn entropy_seed() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(SEED)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (js_sys::Date::now().to_bits()) ^ SEED
+    }
+}
+
 fn spawn_sandbox(mut commands: Commands, config: Res<ClientConfig>, mut state: ResMut<OfflineState>) {
     info!("offline sandbox: spawning local match");
+    let run_seed = entropy_seed() ^ config.client_id.rotate_left(19);
+    let mut rng = SplitMix64::new(run_seed);
+    let arenas = sotd_shared::esports::FinalArena::ALL;
+    let chosen_arena = arenas[(rng.next_u64() as usize) % arenas.len()];
+
     commands.spawn(MatchInfo { phase: MatchPhase::InProgress, alive: 4, total: 4, seed: SEED });
-    let zone = ZoneState::new(SEED);
+    let zone = ZoneState::new_with_target(run_seed, chosen_arena.center());
+    let zinfo = zone.info();
     commands.spawn(zone.info());
     state.zone = Some(zone);
-    state.rng = Some(SplitMix64::new(0x5EED));
 
-    let start = Vec3::new(0.0, 0.0, 30.0);
+    // Adaptive randomized spawn: varied open spot near the chosen safe zone (clear of the river).
+    let spawn_candidates = [
+        Vec3::new(0.0, 0.0, 30.0),
+        Vec3::new(-32.0, 0.0, -18.0),
+        Vec3::new(28.0, 0.0, -24.0),
+        Vec3::new(-145.0, 0.0, 28.0),
+        Vec3::new(32.0, 0.0, -155.0),
+        Vec3::new(-35.0, 0.0, 155.0),
+        Vec3::new(155.0, 0.0, -35.0),
+    ];
+    let nearby: Vec<Vec3> = spawn_candidates
+        .iter()
+        .copied()
+        .filter(|p| Vec2::new(p.x, p.z).distance(zinfo.next_center) <= zinfo.next_radius * 0.95)
+        .collect();
+    let pool = if nearby.is_empty() { &spawn_candidates[..] } else { &nearby[..] };
+    let start = pool[(rng.next_u64() as usize) % pool.len()];
+    state.rng = Some(rng);
     commands.spawn((
         Player { client_id: config.client_id, name: config.name.clone(), is_bot: false },
         NetTransform { pos: start, grounded: true, ..default() },
@@ -77,7 +113,11 @@ fn spawn_sandbox(mut commands: Commands, config: Res<ClientConfig>, mut state: R
         Kills(0),
     ));
 
-    let dummies = [(Vec3::new(4.0, 0.0, 22.0), WeaponKind::Smg), (Vec3::new(-5.0, 0.0, 21.0), WeaponKind::Shotgun), (Vec3::new(1.0, 0.0, 14.0), WeaponKind::Sniper)];
+    let dummies = [
+        (start + Vec3::new(4.0, 0.0, -8.0), WeaponKind::Smg),
+        (start + Vec3::new(-5.0, 0.0, -9.0), WeaponKind::Shotgun),
+        (start + Vec3::new(1.0, 0.0, -15.0), WeaponKind::Sniper),
+    ];
     for (i, (pos, weapon)) in dummies.into_iter().enumerate() {
         // Face the local player.
         let to = start - pos;
@@ -220,7 +260,7 @@ fn on_fire(
                 if let Ok(mut info) = info.single_mut() {
                     info.alive = info.alive.saturating_sub(1);
                 }
-                commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon) });
+                commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon), kind: KillFeedKind::Elimination });
             }
         }
     }

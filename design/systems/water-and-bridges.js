@@ -6,85 +6,108 @@
  * SE broken elevated rail ramp, NE canal sluice grate).
  */
 
-export function buildWaterAndBridges(THREE, scene, terrainHeight) {
+// sampleWaterHeight(x, z, elapsedSeconds) returns the world-space water Y.
+// Omitting it preserves the three-argument API with a calm, level water surface.
+export function buildWaterAndBridges(THREE, scene, terrainHeight, sampleWaterHeight) {
   const group = new THREE.Group();
   group.name = 'water-and-bridges';
 
-  const getH = typeof terrainHeight === 'function' ? terrainHeight : () => 0.9;
+  const hasTerrain = typeof terrainHeight === 'function';
+  const getH = hasTerrain ? terrainHeight : () => 0.9;
+  const hasWaterSampler = typeof sampleWaterHeight === 'function';
   const UP = new THREE.Vector3(0, 1, 0);
+
+  const ownedGeometries = [];
+  const ownedMaterials = [];
+
+  function trackGeo(geo) {
+    ownedGeometries.push(geo);
+    return geo;
+  }
+
+  function trackMat(mat) {
+    ownedMaterials.push(mat);
+    return mat;
+  }
 
   // ---------------------------------------------------------------------------
   // Shared Materials
   // ---------------------------------------------------------------------------
-  const darkSteelMat = new THREE.MeshStandardMaterial({
+  const darkSteelMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#334155',
     roughness: 0.42,
     metalness: 0.68
-  });
+  }));
 
-  const weatheredSteelMat = new THREE.MeshStandardMaterial({
+  const weatheredSteelMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#475569',
     roughness: 0.52,
     metalness: 0.58
-  });
+  }));
 
-  const rustSteelMat = new THREE.MeshStandardMaterial({
+  const rustSteelMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#5c4338',
     roughness: 0.72,
     metalness: 0.45
-  });
+  }));
 
-  const concreteMat = new THREE.MeshStandardMaterial({
+  const concreteMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#64748b',
     roughness: 0.88,
     metalness: 0.08
-  });
+  }));
 
-  const darkConcreteMat = new THREE.MeshStandardMaterial({
+  const darkConcreteMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#3b4454',
     roughness: 0.92,
     metalness: 0.05
-  });
+  }));
 
-  const tunnelVoidMat = new THREE.MeshBasicMaterial({
+  const tunnelVoidMat = trackMat(new THREE.MeshBasicMaterial({
     color: '#04070e'
-  });
+  }));
 
-  const woodTieMat = new THREE.MeshStandardMaterial({
+  const woodTieMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#4a3728',
     roughness: 0.9,
     metalness: 0.05
-  });
+  }));
 
-  const cableMat = new THREE.MeshStandardMaterial({
+  const cableMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#cbd5e1',
     roughness: 0.3,
     metalness: 0.85
-  });
+  }));
 
-  const cyanGlowMat = new THREE.MeshStandardMaterial({
+  const cyanGlowMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#bae6fd',
     emissive: '#38bdf8',
     emissiveIntensity: 1.8,
     roughness: 0.25
-  });
+  }));
 
-  const amberGlowMat = new THREE.MeshStandardMaterial({
+  const amberGlowMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#fde68a',
     emissive: '#f59e0b',
     emissiveIntensity: 1.9,
     roughness: 0.25
-  });
+  }));
 
-  const sluiceGlowMat = new THREE.MeshStandardMaterial({
+  const sluiceGlowMat = trackMat(new THREE.MeshStandardMaterial({
     color: '#a7f3d0',
     emissive: '#10b981',
     emissiveIntensity: 1.7,
     roughness: 0.25
-  });
+  }));
+
+  const buoyBodyMat = trackMat(new THREE.MeshStandardMaterial({
+    color: '#dc2626',
+    roughness: 0.5,
+    metalness: 0.25
+  }));
 
   // ---------------------------------------------------------------------------
-  // Geometry Helpers
+  // Geometry & Instanced Static-Strut Helpers
   // ---------------------------------------------------------------------------
   function enableShadows(mesh) {
     mesh.castShadow = true;
@@ -92,31 +115,58 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     return mesh;
   }
 
-  function addStrut(parent, a, b, radius, material, radialSegments = 6) {
-    const dir = new THREE.Vector3().subVectors(b, a);
-    const len = dir.length();
+  // Unit-radius/height cylinders shared across all struts (eliminates ~350 unique geometries)
+  const unitCyl5 = trackGeo(new THREE.CylinderGeometry(1, 1, 1, 5));
+  const unitCyl6 = trackGeo(new THREE.CylinderGeometry(1, 1, 1, 6));
+  const unitCyl8 = trackGeo(new THREE.CylinderGeometry(1, 1, 1, 8));
+
+  // Static struts are batched into InstancedMeshes keyed by (material, radialSegments)
+  // so 348 shadow-casting bridge/pylon/ramp struts collapse into just 3 draw calls!
+  const strutBatches = new Map();
+  const useInstancedStruts = typeof THREE.InstancedMesh === 'function';
+
+  function getUnitCylinder(radialSegments) {
+    if (radialSegments >= 8) return unitCyl8;
+    if (radialSegments <= 5) return unitCyl5;
+    return unitCyl6;
+  }
+
+  function addStrut(parent, a, b, radius, material, radialSegments = 6, dynamic = false) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const len = Math.hypot(dx, dy, dz);
     if (len < 1e-4) return null;
-    const geo = new THREE.CylinderGeometry(radius, radius, len, radialSegments);
-    const mesh = new THREE.Mesh(geo, material);
-    mesh.position.copy(a).addScaledVector(dir, 0.5);
-    mesh.quaternion.setFromUnitVectors(UP, dir.normalize());
+
+    if (!dynamic && useInstancedStruts) {
+      const segBucket = radialSegments >= 8 ? 8 : 6;
+      let matMap = strutBatches.get(material);
+      if (!matMap) {
+        matMap = new Map();
+        strutBatches.set(material, matMap);
+      }
+      let list = matMap.get(segBucket);
+      if (!list) {
+        list = [];
+        matMap.set(segBucket, list);
+      }
+      list.push({
+        parent,
+        ax: a.x, ay: a.y, az: a.z,
+        bx: b.x, by: b.y, bz: b.z,
+        radius
+      });
+      return null;
+    }
+
+    const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
+    const mesh = new THREE.Mesh(getUnitCylinder(radialSegments), material);
+    mesh.position.set(a.x + dx * 0.5, a.y + dy * 0.5, a.z + dz * 0.5);
+    mesh.quaternion.setFromUnitVectors(UP, dir);
+    mesh.scale.set(radius, len, radius);
     enableShadows(mesh);
     parent.add(mesh);
     return mesh;
-  }
-
-  function createRippleRing(innerR, outerR, color, baseOpacity, segments = 96, additive = false) {
-    const geo = new THREE.RingGeometry(innerR, outerR, segments);
-    geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: baseOpacity,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
-    });
-    return new THREE.Mesh(geo, mat);
   }
 
   // ---------------------------------------------------------------------------
@@ -126,68 +176,20 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   riverGroup.name = 'river-moat-polish';
   group.add(riverGroup);
 
-  const WATER_Y = -0.06;
-  const animatedRipples = [];
+  const WATER_Y = -0.10;
+  const wakeSpecs = [];
+  const wakeTime = { value: 0 };
 
-  // Static shoreline foam collars right where water meets inner (r≈17.25) & outer (r≈21.25) banks
-  const innerCollar = createRippleRing(17.15, 17.58, '#e0f2fe', 0.34, 112);
-  innerCollar.position.y = WATER_Y;
-  riverGroup.add(innerCollar);
-
-  const outerCollar = createRippleRing(20.92, 21.38, '#e0f2fe', 0.30, 112);
-  outerCollar.position.y = WATER_Y;
-  riverGroup.add(outerCollar);
-
-  // Inner riverbank expanding foam/ripple rings (3 staggered waves drifting outward)
-  for (let i = 0; i < 3; i++) {
-    const ring = createRippleRing(17.32, 17.66, '#bae6fd', 0.36, 96);
-    ring.position.y = WATER_Y + 0.015 + i * 0.004;
-    riverGroup.add(ring);
-    animatedRipples.push({
-      mesh: ring,
-      mode: 'expandOut',
-      phase: i / 3,
-      speed: 0.24,
-      minScale: 1.0,
-      maxScale: 1.075,
-      baseOpacity: 0.38
-    });
+  function waterHeight(x, z, t) {
+    if (!hasWaterSampler) return WATER_Y;
+    const height = sampleWaterHeight(x, z, t);
+    return Number.isFinite(height) ? height : WATER_Y;
   }
 
-  // Outer riverbank pulsing/inward-drifting foam/ripple rings (3 staggered waves)
-  for (let i = 0; i < 3; i++) {
-    const ring = createRippleRing(20.82, 21.14, '#bae6fd', 0.34, 96);
-    ring.position.y = WATER_Y + 0.015 + i * 0.004;
-    riverGroup.add(ring);
-    animatedRipples.push({
-      mesh: ring,
-      mode: 'contractIn',
-      phase: (i + 0.5) / 3,
-      speed: 0.22,
-      minScale: 0.945,
-      maxScale: 1.0,
-      baseOpacity: 0.34
-    });
+  // Collect short, broken downstream wake specs to merge into a single GPU mesh + shader.
+  function createSurfaceWake(x, z, yaw, width, length, seed) {
+    wakeSpecs.push({ x, z, yaw, width, length, seed });
   }
-
-  // Mid-channel translucent current shimmer rings (r ≈ 18.6..19.9)
-  const midSpecs = [
-    { r0: 18.65, r1: 18.88, speed: 0.55, phase: 0.0, amp: 0.012, opacity: 0.22 },
-    { r0: 19.55, r1: 19.80, speed: 0.45, phase: 1.7, amp: 0.014, opacity: 0.20 }
-  ];
-  midSpecs.forEach((spec, idx) => {
-    const ring = createRippleRing(spec.r0, spec.r1, '#7dd3fc', spec.opacity, 96, true);
-    ring.position.y = WATER_Y + 0.028 + idx * 0.004;
-    riverGroup.add(ring);
-    animatedRipples.push({
-      mesh: ring,
-      mode: 'breathe',
-      phase: spec.phase,
-      speed: spec.speed,
-      amp: spec.amp,
-      baseOpacity: spec.opacity
-    });
-  });
 
   // River navigation buoys along the moat (skipping the 4 cardinal bridge corridors)
   const animatedBuoys = [];
@@ -197,47 +199,49 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     -Math.PI * 0.83, -Math.PI * 0.67,
     -Math.PI * 0.33, -Math.PI * 0.17
   ];
-  const buoyBodyMat = new THREE.MeshStandardMaterial({
-    color: '#dc2626',
-    roughness: 0.5,
-    metalness: 0.25
-  });
+
+  // Shared buoy geometries (3 geometries instead of 24)
+  const buoyFloatGeo = trackGeo(new THREE.CylinderGeometry(0.28, 0.34, 0.22, 8));
+  const buoyMastGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.08, 0.55, 6));
+  const buoyLampGeo = trackGeo(new THREE.SphereGeometry(0.09, 6, 6));
+
   buoyAngles.forEach((angle, idx) => {
     const r = idx % 2 === 0 ? 18.25 : 20.15;
     const bx = Math.cos(angle) * r;
     const bz = Math.sin(angle) * r;
 
     const buoy = new THREE.Group();
-    buoy.position.set(bx, WATER_Y + 0.06, bz);
+    buoy.position.set(bx, waterHeight(bx, bz, 0) + 0.06, bz);
 
-    const floatBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.28, 0.34, 0.22, 8),
-      buoyBodyMat
-    );
+    const floatBase = new THREE.Mesh(buoyFloatGeo, buoyBodyMat);
     buoy.add(floatBase);
 
-    const mast = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.08, 0.55, 6),
-      darkSteelMat
-    );
+    const mast = new THREE.Mesh(buoyMastGeo, darkSteelMat);
     mast.position.y = 0.36;
     buoy.add(mast);
 
-    const lamp = new THREE.Mesh(
-      new THREE.SphereGeometry(0.09, 6, 6),
-      idx % 2 === 0 ? cyanGlowMat : amberGlowMat
-    );
+    const lamp = new THREE.Mesh(buoyLampGeo, idx % 2 === 0 ? cyanGlowMat : amberGlowMat);
     lamp.position.y = 0.66;
     buoy.add(lamp);
 
     riverGroup.add(buoy);
 
-    // Local concentric ripple ring around each buoy
-    const buoyRipple = createRippleRing(0.32, 0.46, '#e0f2fe', 0.32, 24);
-    buoyRipple.position.set(bx, WATER_Y + 0.02, bz);
-    riverGroup.add(buoyRipple);
-
-    animatedBuoys.push({ buoy, ripple: buoyRipple, phase: idx * 0.9, baseY: WATER_Y + 0.06 });
+    // The patch trails tangentially along the channel, never enclosing the buoy.
+    const downstreamX = -Math.sin(angle);
+    const downstreamZ = Math.cos(angle);
+    createSurfaceWake(
+      bx + downstreamX * 0.85, bz + downstreamZ * 0.85,
+      -angle, 1.35, 1.7, idx * 3.17
+    );
+    animatedBuoys.push({
+      buoy,
+      x: bx,
+      z: bz,
+      xMin: bx - 0.28,
+      xMax: bx + 0.28,
+      zMin: bz - 0.28,
+      zMax: bz + 0.28
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -250,10 +254,10 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   group.add(bridgesGroup);
 
   const bridgeConfigs = [
-    { angle: 0,           name: 'east-fallout-bridge', accent: '#c084fc' },
-    { angle: Math.PI / 2, name: 'north-frost-bridge',  accent: '#93c5fd' },
-    { angle: Math.PI,     name: 'west-wild-bridge',    accent: '#4ade80' },
-    { angle: -Math.PI / 2, name: 'south-dune-bridge',  accent: '#f59e0b' }
+    { angle: 0,            name: 'east-fallout-bridge', accent: '#c084fc' },
+    { angle: Math.PI / 2,  name: 'north-frost-bridge',  accent: '#93c5fd' },
+    { angle: Math.PI,      name: 'west-wild-bridge',    accent: '#4ade80' },
+    { angle: -Math.PI / 2, name: 'south-dune-bridge',   accent: '#f59e0b' }
   ];
 
   const archSpanStart = 15.2;
@@ -263,6 +267,16 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   const archRise = 3.25; // Apex at y = 4.70 (clears deck & frames choke marker cleanly)
   const sideZ = 1.88;    // Straddles the existing glowing rails at z = ±1.70
   const archSteps = 8;
+
+  // Shared bridge geometries across all 4 cardinal bridges (8 geometries instead of 88)
+  const bridgePierGeo = trackGeo(new THREE.BoxGeometry(1.15, 2.8, 4.35));
+  const bridgeCapGeo = trackGeo(new THREE.BoxGeometry(0.65, 0.45, 0.55));
+  const bridgeCaissonGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.42, 2.5, 8));
+  const bridgeBottomChordGeo = trackGeo(new THREE.BoxGeometry(archSpanLen + 0.3, 0.26, 0.24));
+  const bridgeCrownBeamGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.28, sideZ * 2 + 0.3));
+  const bridgeBeaconBarGeo = trackGeo(new THREE.BoxGeometry(0.48, 0.14, sideZ * 1.65));
+  const bridgePostGeo = trackGeo(new THREE.BoxGeometry(0.32, 1.55, 0.32));
+  const bridgeCapLampGeo = trackGeo(new THREE.BoxGeometry(0.36, 0.18, 0.36));
 
   function archY(u) {
     return deckTopY + Math.sin(u * Math.PI) * archRise;
@@ -274,26 +288,22 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     bGroup.rotation.y = cfg.angle;
     bridgesGroup.add(bGroup);
 
-    const accentMat = new THREE.MeshStandardMaterial({
+    const accentMat = trackMat(new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: cfg.accent,
       emissiveIntensity: 1.9,
       roughness: 0.25
-    });
+    }));
 
     // Concrete abutments & underwater pier footings at both bridgeheads
     [archSpanStart + 0.1, archSpanEnd - 0.1].forEach((ax) => {
-      const pier = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.8, 4.35), concreteMat)
-      );
+      const pier = enableShadows(new THREE.Mesh(bridgePierGeo, concreteMat));
       pier.position.set(ax, 0.05, 0);
       bGroup.add(pier);
 
       // Steel gusset pedestals on each corner of the abutment
       [-sideZ, sideZ].forEach((sz) => {
-        const cap = enableShadows(
-          new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 0.55), darkSteelMat)
-        );
+        const cap = enableShadows(new THREE.Mesh(bridgeCapGeo, darkSteelMat));
         cap.position.set(ax, deckTopY + 0.15, sz);
         bGroup.add(cap);
       });
@@ -302,9 +312,7 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     // Twin mid-river concrete support caissons underneath the deck
     [17.6, 20.8].forEach((px) => {
       [-1.3, 1.3].forEach((pz) => {
-        const caisson = enableShadows(
-          new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 2.5, 8), darkConcreteMat)
-        );
+        const caisson = enableShadows(new THREE.Mesh(bridgeCaissonGeo, darkConcreteMat));
         caisson.position.set(px, -0.35, pz);
         bGroup.add(caisson);
       });
@@ -312,14 +320,14 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
     // Build left & right parabolic steel truss arches + Warren web bracing
     const upperNodes = { left: [], right: [] };
+    const lowerOffsetA = new THREE.Vector3();
+    const lowerOffsetB = new THREE.Vector3();
 
     [-sideZ, sideZ].forEach((sz) => {
       const sideKey = sz < 0 ? 'left' : 'right';
 
       // Bottom longitudinal steel box-girder chord along deck edge
-      const bottomChord = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(archSpanLen + 0.3, 0.26, 0.24), darkSteelMat)
-      );
+      const bottomChord = enableShadows(new THREE.Mesh(bridgeBottomChordGeo, darkSteelMat));
       bottomChord.position.set(19.2, deckTopY + 0.06, sz);
       bGroup.add(bottomChord);
 
@@ -342,9 +350,9 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
         // Secondary lower arch rib offset slightly downward for truss depth
         if (i > 0 && i < archSteps - 1) {
-          const pA = archPts[i].clone().add(new THREE.Vector3(0, -0.45, 0));
-          const pB = archPts[i + 1].clone().add(new THREE.Vector3(0, -0.45, 0));
-          addStrut(bGroup, pA, pB, 0.075, weatheredSteelMat, 6);
+          lowerOffsetA.set(archPts[i].x, archPts[i].y - 0.45, archPts[i].z);
+          lowerOffsetB.set(archPts[i + 1].x, archPts[i + 1].y - 0.45, archPts[i + 1].z);
+          addStrut(bGroup, lowerOffsetA, lowerOffsetB, 0.075, weatheredSteelMat, 6);
         }
 
         // Vertical hanger / post at interior nodes
@@ -378,32 +386,22 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     // Overhead bridgehead portal header + biome-colored beacon strip at the crown
     const crownX = 19.2;
     const crownY = archY(0.5);
-    const crownBeam = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, sideZ * 2 + 0.3), darkSteelMat)
-    );
+    const crownBeam = enableShadows(new THREE.Mesh(bridgeCrownBeamGeo, darkSteelMat));
     crownBeam.position.set(crownX, crownY + 0.08, 0);
     bGroup.add(crownBeam);
 
-    const beaconBar = new THREE.Mesh(
-      new THREE.BoxGeometry(0.48, 0.14, sideZ * 1.65),
-      accentMat
-    );
+    const beaconBar = new THREE.Mesh(bridgeBeaconBarGeo, accentMat);
     beaconBar.position.set(crownX, crownY + 0.25, 0);
     bGroup.add(beaconBar);
 
     // Bridgehead gate pylons at inner & outer entry with biome accent strips
     [archSpanStart - 0.15, archSpanEnd + 0.15].forEach((gx) => {
       [-sideZ, sideZ].forEach((gz) => {
-        const post = enableShadows(
-          new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.55, 0.32), darkSteelMat)
-        );
+        const post = enableShadows(new THREE.Mesh(bridgePostGeo, darkSteelMat));
         post.position.set(gx, deckTopY + 0.72, gz);
         bGroup.add(post);
 
-        const capLamp = new THREE.Mesh(
-          new THREE.BoxGeometry(0.36, 0.18, 0.36),
-          accentMat
-        );
+        const capLamp = new THREE.Mesh(bridgeCapLampGeo, accentMat);
         capLamp.position.set(gx, deckTopY + 1.55, gz);
         bGroup.add(capLamp);
       });
@@ -435,15 +433,19 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   const zipEndY = getH(zipEndXZ.x, zipEndXZ.y);
   const zipYaw = Math.atan2(zipEndXZ.x - zipStartXZ.x, zipEndXZ.y - zipStartXZ.y);
 
+  // Shared zipline pylon geometries
+  const pylonFootingGeo = trackGeo(new THREE.BoxGeometry(2.6, 0.9, 2.2));
+  const pylonCrossArmGeo = trackGeo(new THREE.BoxGeometry(1.5, 0.28, 0.85));
+  const pylonSheaveGeo = trackGeo(new THREE.CylinderGeometry(0.34, 0.34, 0.16, 12));
+  const pylonBeaconGeo = trackGeo(new THREE.SphereGeometry(0.22, 8, 8));
+
   function buildZiplinePylon(x, z, baseY, height, yaw) {
     const pylon = new THREE.Group();
     pylon.position.set(x, baseY, z);
     pylon.rotation.y = yaw;
 
     // Concrete ice-anchor foundation slab
-    const footing = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 2.2), concreteMat)
-    );
+    const footing = enableShadows(new THREE.Mesh(pylonFootingGeo, concreteMat));
     footing.position.y = 0.25;
     pylon.add(footing);
 
@@ -472,36 +474,34 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
     // Horizontal & diagonal X lattice bracing tiers
     const tiers = 3;
-    for (let t = 0; t < tiers; t++) {
-      const f0 = t / tiers;
-      const f1 = (t + 1) / tiers;
+    const a0 = new THREE.Vector3();
+    const a1 = new THREE.Vector3();
+    const b1 = new THREE.Vector3();
+    for (let tier = 0; tier < tiers; tier++) {
+      const f0 = tier / tiers;
+      const f1 = (tier + 1) / tiers;
       for (let i = 0; i < 4; i++) {
         const next = (i + 1) % 4;
-        const a0 = botCorners[i].clone().lerp(topCorners[i], f0);
-        const b0 = botCorners[next].clone().lerp(topCorners[next], f0);
-        const a1 = botCorners[i].clone().lerp(topCorners[i], f1);
-        const b1 = botCorners[next].clone().lerp(topCorners[next], f1);
+        a0.copy(botCorners[i]).lerp(topCorners[i], f0);
+        a1.copy(botCorners[i]).lerp(topCorners[i], f1);
+        b1.copy(botCorners[next]).lerp(topCorners[next], f1);
         addStrut(pylon, a1, b1, 0.06, weatheredSteelMat, 5);
         addStrut(pylon, a0, b1, 0.045, weatheredSteelMat, 5);
       }
     }
 
     // Top crossarm gantry & pulley sheave wheel
-    const crossArm = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.28, 0.85), darkSteelMat)
-    );
+    const crossArm = enableShadows(new THREE.Mesh(pylonCrossArmGeo, darkSteelMat));
     crossArm.position.y = height + 0.12;
     pylon.add(crossArm);
 
-    const sheave = enableShadows(
-      new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.16, 12), rustSteelMat)
-    );
+    const sheave = enableShadows(new THREE.Mesh(pylonSheaveGeo, rustSteelMat));
     sheave.rotation.z = Math.PI / 2;
     sheave.position.set(0, height + 0.42, 0);
     pylon.add(sheave);
 
     // Top beacon antenna
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), cyanGlowMat);
+    const beacon = new THREE.Mesh(pylonBeaconGeo, cyanGlowMat);
     beacon.position.set(0, height + 0.88, 0);
     pylon.add(beacon);
 
@@ -517,33 +517,39 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   zipMid.y += 0.45; // Subtle tensioned arch/catenary alignment
   const zipCurve = new THREE.QuadraticBezierCurve3(zipAnchorA, zipMid, zipAnchorB);
 
+  // Hoisted quadratic Bézier control scalars for zero-overhead inline trolley evaluation
+  const zaX = zipAnchorA.x, zaY = zipAnchorA.y, zaZ = zipAnchorA.z;
+  const zmX = zipMid.x,     zmY = zipMid.y,     zmZ = zipMid.z;
+  const zbX = zipAnchorB.x, zbY = zipAnchorB.y, zbZ = zipAnchorB.z;
+
   const mainCable = new THREE.Mesh(
-    new THREE.TubeGeometry(zipCurve, 28, 0.075, 6, false),
+    trackGeo(new THREE.TubeGeometry(zipCurve, 28, 0.075, 6, false)),
     cableMat
   );
   nwGroup.add(mainCable);
 
   // Secondary parallel return/safety cable slightly above
   const upperCurve = new THREE.QuadraticBezierCurve3(
-    zipAnchorA.clone().add(new THREE.Vector3(0, 0.32, 0)),
-    zipMid.clone().add(new THREE.Vector3(0, 0.32, 0)),
-    zipAnchorB.clone().add(new THREE.Vector3(0, 0.32, 0))
+    new THREE.Vector3(zaX, zaY + 0.32, zaZ),
+    new THREE.Vector3(zmX, zmY + 0.32, zmZ),
+    new THREE.Vector3(zbX, zbY + 0.32, zbZ)
   );
   const safetyCable = new THREE.Mesh(
-    new THREE.TubeGeometry(upperCurve, 24, 0.04, 5, false),
+    trackGeo(new THREE.TubeGeometry(upperCurve, 24, 0.04, 5, false)),
     weatheredSteelMat
   );
   nwGroup.add(safetyCable);
 
   // Suspended zipline trolley assembly (animated gently along the cable in update(t))
   const trolleyGroup = new THREE.Group();
+  trolleyGroup.rotation.y = zipYaw;
   const trolleyBody = enableShadows(
-    new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.28, 0.55), darkSteelMat)
+    new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.42, 0.28, 0.55)), darkSteelMat)
   );
   trolleyGroup.add(trolleyBody);
 
   const handleBar = enableShadows(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.85, 6), amberGlowMat)
+    new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.85, 6)), amberGlowMat)
   );
   handleBar.rotation.z = Math.PI / 2;
   handleBar.position.y = -0.65;
@@ -555,7 +561,8 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     new THREE.Vector3(0, -0.65, 0),
     0.045,
     cableMat,
-    5
+    5,
+    true // dynamic child of trolleyGroup
   );
   nwGroup.add(trolleyGroup);
 
@@ -570,80 +577,69 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   const swInnerPos = new THREE.Vector3(-12, getH(-12, 8), 8);
   const swAxisAngle = Math.atan2(swInnerPos.x - swOuterPos.x, swInnerPos.z - swOuterPos.z);
 
+  // Shared subway portal geometries (9 geometries instead of 24)
+  const portalHeadwallGeo = trackGeo(new THREE.BoxGeometry(4.2, 2.9, 1.5));
+  const portalCorniceGeo = trackGeo(new THREE.BoxGeometry(4.5, 0.35, 1.85));
+  const portalWingGeo = trackGeo(new THREE.BoxGeometry(0.45, 1.6, 2.6));
+  const portalArchVoidGeo = trackGeo(
+    new THREE.CylinderGeometry(1.18, 1.18, 1.58, 14, 1, false, -Math.PI / 2, Math.PI)
+  );
+  const portalLowerVoidGeo = trackGeo(new THREE.BoxGeometry(2.36, 1.15, 1.58));
+  const portalArchTrimGeo = trackGeo(new THREE.TorusGeometry(1.22, 0.14, 8, 18, Math.PI));
+  const portalSignBackGeo = trackGeo(new THREE.BoxGeometry(2.7, 0.42, 0.16));
+  const portalSignStripGeo = trackGeo(new THREE.BoxGeometry(2.3, 0.16, 0.18));
+  const portalRailGeo = trackGeo(new THREE.BoxGeometry(0.1, 0.1, 2.4));
+
   function buildSubwayPortal(pos, facingYaw) {
     const portal = new THREE.Group();
     portal.position.copy(pos);
     portal.rotation.y = facingYaw;
 
     // Thick concrete portal headwall framing the tunnel mouth
-    const headwall = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(4.2, 2.9, 1.5), concreteMat)
-    );
+    const headwall = enableShadows(new THREE.Mesh(portalHeadwallGeo, concreteMat));
     headwall.position.set(0, 1.25, 0);
     portal.add(headwall);
 
     // Concrete crown coping cornice
-    const cornice = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.35, 1.85), darkConcreteMat)
-    );
+    const cornice = enableShadows(new THREE.Mesh(portalCorniceGeo, darkConcreteMat));
     cornice.position.set(0, 2.75, 0);
     portal.add(cornice);
 
     // Sloped concrete retaining wing-walls flanking the descent ramp
     [-1.85, 1.85].forEach((wx) => {
-      const wing = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.6, 2.6), darkConcreteMat)
-      );
+      const wing = enableShadows(new THREE.Mesh(portalWingGeo, darkConcreteMat));
       wing.position.set(wx, 0.65, 1.7);
       wing.rotation.x = 0.24;
       portal.add(wing);
     });
 
     // Recessed dark tunnel arch interior (semi-cylinder + rectangular lower throat)
-    const archVoid = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.18, 1.18, 1.58, 14, 1, false, -Math.PI / 2, Math.PI),
-      tunnelVoidMat
-    );
+    const archVoid = new THREE.Mesh(portalArchVoidGeo, tunnelVoidMat);
     archVoid.rotation.x = -Math.PI / 2;
     archVoid.position.set(0, 1.1, 0.04);
     portal.add(archVoid);
 
-    const lowerVoid = new THREE.Mesh(
-      new THREE.BoxGeometry(2.36, 1.15, 1.58),
-      tunnelVoidMat
-    );
+    const lowerVoid = new THREE.Mesh(portalLowerVoidGeo, tunnelVoidMat);
     lowerVoid.position.set(0, 0.52, 0.04);
     portal.add(lowerVoid);
 
     // Steel tunnel arch ring trim around the opening
-    const archTrim = enableShadows(
-      new THREE.Mesh(
-        new THREE.TorusGeometry(1.22, 0.14, 8, 18, Math.PI),
-        rustSteelMat
-      )
-    );
+    const archTrim = enableShadows(new THREE.Mesh(portalArchTrimGeo, rustSteelMat));
     archTrim.position.set(0, 1.1, 0.78);
     portal.add(archTrim);
 
     // Subway transit header placard + glowing cyan/amber strip light
-    const signBack = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.42, 0.16), darkSteelMat)
-    );
+    const signBack = enableShadows(new THREE.Mesh(portalSignBackGeo, darkSteelMat));
     signBack.position.set(0, 2.38, 0.82);
     portal.add(signBack);
 
-    const signStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(2.3, 0.16, 0.18),
-      cyanGlowMat
-    );
+    const signStrip = new THREE.Mesh(portalSignStripGeo, cyanGlowMat);
     signStrip.position.set(0, 2.38, 0.85);
     portal.add(signStrip);
 
     // Side safety railing along the ramp
     [-1.4, 1.4].forEach((rx) => {
-      const rail = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 2.4), weatheredSteelMat)
-      );
+      const rail = enableShadows(new THREE.Mesh(portalRailGeo, weatheredSteelMat));
       rail.position.set(rx, 1.15, 1.8);
       rail.rotation.x = 0.24;
       portal.add(rail);
@@ -656,38 +652,34 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   buildSubwayPortal(swOuterPos, swAxisAngle);
   buildSubwayPortal(swInnerPos, swAxisAngle + Math.PI);
 
-  // Mid-river submerged tunnel air-vent caisson at (-18, 11) with water ripple
+  // Mid-river submerged tunnel air-vent caisson at (-18, 11)
   const swMidVent = new THREE.Group();
   swMidVent.position.set(-18, WATER_Y + 0.12, 11);
   const ventBase = enableShadows(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.95, 1.35, 10), darkConcreteMat)
+    new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.82, 0.95, 1.35, 10)), darkConcreteMat)
   );
   ventBase.position.y = -0.1;
   swMidVent.add(ventBase);
 
   const ventGrate = enableShadows(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.14, 10), rustSteelMat)
+    new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.68, 0.68, 0.14, 10)), rustSteelMat)
   );
   ventGrate.position.y = 0.62;
   swMidVent.add(ventGrate);
 
-  const ventBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), amberGlowMat);
+  const ventBeacon = new THREE.Mesh(
+    trackGeo(new THREE.SphereGeometry(0.14, 8, 8)),
+    amberGlowMat
+  );
   ventBeacon.position.y = 0.82;
   swMidVent.add(ventBeacon);
   swGroup.add(swMidVent);
 
-  const swVentRipple = createRippleRing(0.95, 1.25, '#bae6fd', 0.36, 32);
-  swVentRipple.position.set(-18, WATER_Y + 0.025, 11);
-  swGroup.add(swVentRipple);
-  animatedRipples.push({
-    mesh: swVentRipple,
-    mode: 'expandOut',
-    phase: 0.2,
-    speed: 0.38,
-    minScale: 0.95,
-    maxScale: 1.55,
-    baseOpacity: 0.38
-  });
+  const ventAngle = Math.atan2(11, -18);
+  createSurfaceWake(
+    -18 - Math.sin(ventAngle) * 1.15, 11 + Math.cos(ventAngle) * 1.15,
+    -ventAngle, 2.2, 2.3, 27
+  );
 
   // -------------------------------------------------------------------------
   // 3C. SE FLANK — BROKEN ELEVATED RAIL RAMP ("L" SPUR JUMP)
@@ -701,6 +693,18 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   const seMidXZ = new THREE.Vector2(24, 20);
   const seYaw = Math.atan2(seB.x - seA.x, seB.z - seA.z);
 
+  // Shared broken rail ramp geometries
+  const rampLenConst = 6.2;
+  const rampGirderGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.65, rampLenConst));
+  const rampRailGeo = trackGeo(new THREE.BoxGeometry(0.12, 0.14, rampLenConst + 0.5));
+  const rampDeckPlateGeo = trackGeo(new THREE.BoxGeometry(2.3, 0.22, rampLenConst));
+  const rampTieGeo = trackGeo(new THREE.BoxGeometry(2.55, 0.12, 0.22));
+  const rampStubShortGeo = trackGeo(new THREE.BoxGeometry(0.12, 0.18, 0.95));
+  const rampStubLongGeo = trackGeo(new THREE.BoxGeometry(0.12, 0.18, 1.50));
+  const rampBeaconGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.24, 0.32));
+  const rampTrestleCapGeo = trackGeo(new THREE.BoxGeometry(2.55, 0.32, 0.38));
+  const unitBoxGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+
   function buildBrokenRailRamp(anchorPos, facingYaw, rampLen, riseHeight) {
     const ramp = new THREE.Group();
     ramp.position.copy(anchorPos);
@@ -713,24 +717,18 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
     // Main twin steel plate girders
     [-1.15, 1.15].forEach((gx) => {
-      const girder = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.65, rampLen), rustSteelMat)
-      );
+      const girder = enableShadows(new THREE.Mesh(rampGirderGeo, rustSteelMat));
       girder.position.set(gx, 0, rampLen * 0.5);
       deckGroup.add(girder);
 
       // Steel running rail on top of each girder
-      const rail = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, rampLen + 0.5), cableMat)
-      );
+      const rail = enableShadows(new THREE.Mesh(rampRailGeo, cableMat));
       rail.position.set(gx * 0.72, 0.42, rampLen * 0.5 + 0.25);
       deckGroup.add(rail);
     });
 
     // Deck roadbed plate
-    const deckPlate = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.22, rampLen), darkSteelMat)
-    );
+    const deckPlate = enableShadows(new THREE.Mesh(rampDeckPlateGeo, darkSteelMat));
     deckPlate.position.set(0, 0.12, rampLen * 0.5);
     deckGroup.add(deckPlate);
 
@@ -738,9 +736,7 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     const tieCount = 9;
     for (let i = 0; i < tieCount; i++) {
       const tz = (i + 0.5) * (rampLen / tieCount);
-      const tie = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.12, 0.22), woodTieMat)
-      );
+      const tie = enableShadows(new THREE.Mesh(rampTieGeo, woodTieMat));
       tie.position.set(0, 0.28, tz);
       // Last tie slightly twisted at the sheared edge
       if (i === tieCount - 1) {
@@ -752,9 +748,10 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
     // Jagged snapped I-beams & exposed rebar jutting out past the sheared break
     [-0.95, -0.35, 0.4, 1.0].forEach((rx, idx) => {
-      const jaggedLen = 0.95 + (idx % 2) * 0.55;
+      const isLong = idx % 2 === 1;
+      const jaggedLen = isLong ? 1.50 : 0.95;
       const stub = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, jaggedLen), rustSteelMat)
+        new THREE.Mesh(isLong ? rampStubLongGeo : rampStubShortGeo, rustSteelMat)
       );
       stub.position.set(rx, 0.08 - (idx % 2) * 0.12, rampLen + jaggedLen * 0.42);
       stub.rotation.x = 0.18 + (idx % 3) * 0.12;
@@ -763,7 +760,7 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     });
 
     // Hazard strobe beacon on the broken lip
-    const lipBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.32), amberGlowMat);
+    const lipBeacon = new THREE.Mesh(rampBeaconGeo, amberGlowMat);
     lipBeacon.position.set(1.15, 0.55, rampLen - 0.35);
     deckGroup.add(lipBeacon);
 
@@ -774,16 +771,13 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
       const zOff = frac * rampLen;
       const h = 0.9 + frac * riseHeight;
       [-1.05, 1.05].forEach((px) => {
-        const col = enableShadows(
-          new THREE.Mesh(new THREE.BoxGeometry(0.34, h + 1.1, 0.34), weatheredSteelMat)
-        );
+        const col = enableShadows(new THREE.Mesh(unitBoxGeo, weatheredSteelMat));
+        col.scale.set(0.34, h + 1.1, 0.34);
         col.position.set(px, (h - 0.9) * 0.5, zOff);
         ramp.add(col);
       });
       // Crossbeam cap & X-brace between trestle legs
-      const cap = enableShadows(
-        new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.32, 0.38), darkSteelMat)
-      );
+      const cap = enableShadows(new THREE.Mesh(rampTrestleCapGeo, darkSteelMat));
       cap.position.set(0, h - 0.15, zOff);
       ramp.add(cap);
 
@@ -809,20 +803,19 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   }
 
   // Two broken ramp halves leaping across the gap around (24, 20)
-  buildBrokenRailRamp(seA, seYaw, 6.2, 3.6);
-  buildBrokenRailRamp(seB, seYaw + Math.PI, 6.2, 3.4);
+  buildBrokenRailRamp(seA, seYaw, rampLenConst, 3.6);
+  buildBrokenRailRamp(seB, seYaw + Math.PI, rampLenConst, 3.4);
 
   // Fallen concrete/steel girder rubble in the gap below
   const gapFloorY = getH(seMidXZ.x, seMidXZ.y);
   const rubbleSpecs = [
-    { dx: -0.9, dz:  0.6, sx: 1.5, sy: 0.45, sz: 0.9, ry: 0.4,  rz: 0.15, mat: concreteMat },
+    { dx: -0.9, dz:  0.6, sx: 1.5, sy: 0.45, sz: 0.9,  ry: 0.4,  rz: 0.15, mat: concreteMat },
     { dx:  0.8, dz: -0.5, sx: 2.2, sy: 0.28, sz: 0.38, ry: -0.7, rz: -0.2, mat: rustSteelMat },
     { dx:  0.1, dz:  0.2, sx: 1.1, sy: 0.52, sz: 0.85, ry: 1.1,  rz: 0.08, mat: darkConcreteMat }
   ];
   rubbleSpecs.forEach((rb) => {
-    const chunk = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(rb.sx, rb.sy, rb.sz), rb.mat)
-    );
+    const chunk = enableShadows(new THREE.Mesh(unitBoxGeo, rb.mat));
+    chunk.scale.set(rb.sx, rb.sy, rb.sz);
     chunk.position.set(seMidXZ.x + rb.dx, gapFloorY + rb.sy * 0.35, seMidXZ.y + rb.dz);
     chunk.rotation.set(0, rb.ry, rb.rz);
     seGroup.add(chunk);
@@ -847,39 +840,40 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
 
   // Heavy concrete spillway headwall & flanking buttresses
   const sluiceWall = enableShadows(
-    new THREE.Mesh(new THREE.BoxGeometry(5.2, 3.2, 1.9), concreteMat)
+    new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.2, 3.2, 1.9)), concreteMat)
   );
   sluiceWall.position.set(0, 1.3, 0);
   sluice.add(sluiceWall);
 
+  const sluiceButtressGeo = trackGeo(new THREE.BoxGeometry(0.75, 2.4, 3.4));
   [-2.35, 2.35].forEach((bx) => {
-    const buttress = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.4, 3.4), darkConcreteMat)
-    );
+    const buttress = enableShadows(new THREE.Mesh(sluiceButtressGeo, darkConcreteMat));
     buttress.position.set(bx, 0.9, 0);
     sluice.add(buttress);
   });
 
   // Massive corrugated steel culvert pipe piercing the sluice weir
   const culvertOuter = enableShadows(
-    new THREE.Mesh(new THREE.CylinderGeometry(1.42, 1.42, 5.4, 16, 1, true), rustSteelMat)
+    new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(1.42, 1.42, 5.4, 16, 1, true)),
+      rustSteelMat
+    )
   );
   culvertOuter.rotation.x = Math.PI / 2;
   culvertOuter.position.set(0, 1.05, 0);
   sluice.add(culvertOuter);
 
-  // Corrugation ribs around the culvert pipe
+  // Corrugation ribs around the culvert pipe (shared torus)
+  const culvertRibGeo = trackGeo(new THREE.TorusGeometry(1.44, 0.1, 8, 18));
   [-2.2, -1.5, 1.5, 2.2].forEach((cz) => {
-    const rib = enableShadows(
-      new THREE.Mesh(new THREE.TorusGeometry(1.44, 0.1, 8, 18), darkSteelMat)
-    );
+    const rib = enableShadows(new THREE.Mesh(culvertRibGeo, darkSteelMat));
     rib.position.set(0, 1.05, cz);
     sluice.add(rib);
   });
 
   // Dark culvert interior core
   const culvertCore = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.26, 1.26, 5.2, 14),
+    trackGeo(new THREE.CylinderGeometry(1.26, 1.26, 5.2, 14)),
     tunnelVoidMat
   );
   culvertCore.rotation.x = Math.PI / 2;
@@ -887,20 +881,19 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   sluice.add(culvertCore);
 
   // Heavy iron sluice grates on both mouths (with 2 pried/bent bars for flank pass-through!)
+  const grateFrameGeo = trackGeo(new THREE.TorusGeometry(1.32, 0.1, 8, 18));
+  const grateHBarGeo = trackGeo(new THREE.CylinderGeometry(0.06, 0.06, 2.5, 6));
   [-2.62, 2.62].forEach((gz) => {
-    const grateFrame = enableShadows(
-      new THREE.Mesh(new THREE.TorusGeometry(1.32, 0.1, 8, 18), darkSteelMat)
-    );
+    const grateFrame = enableShadows(new THREE.Mesh(grateFrameGeo, darkSteelMat));
     grateFrame.position.set(0, 1.05, gz);
     sluice.add(grateFrame);
 
-    // Vertical iron bars
+    // Vertical iron bars (reusing unitCyl6 via scale)
     for (let b = -3; b <= 3; b++) {
       const bx = b * 0.34;
       const maxH = Math.sqrt(Math.max(0.2, 1.3 * 1.3 - bx * bx)) * 2;
-      const bar = enableShadows(
-        new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, maxH, 6), darkSteelMat)
-      );
+      const bar = enableShadows(new THREE.Mesh(unitCyl6, darkSteelMat));
+      bar.scale.set(0.055, maxH, 0.055);
       bar.position.set(bx, 1.05, gz);
       // Bend the center-right bars outward to telegraph the stealth flank opening
       if (b === 0 || b === 1) {
@@ -912,60 +905,245 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
     }
 
     // Horizontal locking cross-bar
-    const hBar = enableShadows(
-      new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.5, 6), weatheredSteelMat)
-    );
+    const hBar = enableShadows(new THREE.Mesh(grateHBarGeo, weatheredSteelMat));
     hBar.rotation.z = Math.PI / 2;
     hBar.position.set(0, 1.55, gz);
     sluice.add(hBar);
   });
 
   // Overhead steel sluice gate hoist frame & handwheel valve
+  const hoistLegGeo = trackGeo(new THREE.BoxGeometry(0.2, 1.85, 0.2));
   [-1.25, 1.25].forEach((hx) => {
-    const hoistLeg = enableShadows(
-      new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.85, 0.2), darkSteelMat)
-    );
+    const hoistLeg = enableShadows(new THREE.Mesh(hoistLegGeo, darkSteelMat));
     hoistLeg.position.set(hx, 3.7, 0);
     sluice.add(hoistLeg);
   });
   const hoistTop = enableShadows(
-    new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.24, 0.35), darkSteelMat)
+    new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.9, 0.24, 0.35)), darkSteelMat)
   );
   hoistTop.position.set(0, 4.65, 0);
   sluice.add(hoistTop);
 
   const screwStem = enableShadows(
-    new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.9, 8), cableMat)
+    new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 1.9, 8)), cableMat)
   );
   screwStem.position.set(0, 4.15, 0);
   sluice.add(screwStem);
 
   const handWheel = enableShadows(
-    new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.06, 8, 16), rustSteelMat)
+    new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.45, 0.06, 8, 16)), rustSteelMat)
   );
   handWheel.rotation.x = Math.PI / 2;
   handWheel.position.set(0, 5.05, 0);
   sluice.add(handWheel);
 
   // Industrial bulkhead lamp on the sluice headwall
-  const sluiceLamp = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.24, 0.24), sluiceGlowMat);
+  const sluiceLamp = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.55, 0.24, 0.24)),
+    sluiceGlowMat
+  );
   sluiceLamp.position.set(0, 2.75, 1.02);
   sluice.add(sluiceLamp);
 
-  // Animated water-churn ripple rings at both ends of the NE canal sluice
+  // Restrained downstream wakes only where a sluice mouth actually meets water.
+  // This landmark sits on high ground in the current map: do not draw floating
+  // green churn on its dry concrete apron.
   [-3.2, 3.2].forEach((zOff, idx) => {
-    const churn = createRippleRing(0.55, 0.95, '#a7f3d0', 0.32, 28);
-    churn.position.set(0, 0.12, zOff);
-    sluice.add(churn);
-    animatedRipples.push({
-      mesh: churn,
-      mode: 'expandOut',
-      phase: idx * 0.5,
-      speed: 0.42,
-      minScale: 0.85,
-      maxScale: 1.5,
-      baseOpacity: 0.32
+    const x = neMid.x + Math.sin(neYaw) * zOff;
+    const z = neMid.z + Math.cos(neYaw) * zOff;
+    if (getH(x, z) < waterHeight(x, z, 0)) {
+      createSurfaceWake(x, z, neYaw + (zOff < 0 ? Math.PI : 0), 2.0, 2.6, 30 + idx);
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 3E. FINALIZE MERGED ORGANIC SURFACE WAKES (1 draw call + 1 shared shader)
+  // ---------------------------------------------------------------------------
+  let wakePosAttr = null;
+  let wakePosArr = null;
+  let wakeMesh = null;
+
+  if (wakeSpecs.length > 0) {
+    // 4x6 grid (35 verts per patch) gives 0.28m vertex spacing — far finer than the
+    // 2.5m wave length while cutting CPU vertex draping by >3x vs 8x12 grids.
+    const segW = 4;
+    const segL = 6;
+    const templatePlane = new THREE.PlaneGeometry(1, 1, segW, segL);
+    templatePlane.rotateX(-Math.PI / 2);
+    const basePos = templatePlane.attributes.position;
+    const baseUv = templatePlane.attributes.uv;
+    const baseIdx = templatePlane.index;
+    const vertsPerPatch = basePos.count;
+    const idxPerPatch = baseIdx.count;
+    const patchCount = wakeSpecs.length;
+    const totalVerts = vertsPerPatch * patchCount;
+    const totalIndices = idxPerPatch * patchCount;
+
+    const mergedPos = new Float32Array(totalVerts * 3);
+    const mergedUv = new Float32Array(totalVerts * 2);
+    const mergedBed = new Float32Array(totalVerts);
+    const mergedSeed = new Float32Array(totalVerts);
+    const mergedIdx = totalVerts > 65535
+      ? new Uint32Array(totalIndices)
+      : new Uint16Array(totalIndices);
+
+    for (let p = 0; p < patchCount; p++) {
+      const spec = wakeSpecs[p];
+      const cosY = Math.cos(spec.yaw);
+      const sinY = Math.sin(spec.yaw);
+      const vOffset = p * vertsPerPatch;
+      const iOffset = p * idxPerPatch;
+
+      for (let v = 0; v < vertsPerPatch; v++) {
+        const lx = basePos.getX(v) * spec.width;
+        const lz = basePos.getZ(v) * spec.length;
+        // Rotate around Y (matching Three.js BufferGeometry.rotateY) then translate
+        const wx = lx * cosY + lz * sinY + spec.x;
+        const wz = -lx * sinY + lz * cosY + spec.z;
+        const vi = vOffset + v;
+
+        mergedPos[vi * 3] = wx;
+        mergedPos[vi * 3 + 1] = WATER_Y + 0.012;
+        mergedPos[vi * 3 + 2] = wz;
+        mergedUv[vi * 2] = baseUv.getX(v);
+        mergedUv[vi * 2 + 1] = baseUv.getY(v);
+        mergedBed[vi] = hasTerrain ? getH(wx, wz) : WATER_Y - 1;
+        mergedSeed[vi] = spec.seed;
+      }
+
+      for (let k = 0; k < idxPerPatch; k++) {
+        mergedIdx[iOffset + k] = baseIdx.getX(k) + vOffset;
+      }
+    }
+    templatePlane.dispose();
+
+    const wakeGeo = trackGeo(new THREE.BufferGeometry());
+    wakePosAttr = new THREE.BufferAttribute(mergedPos, 3);
+    if (hasWaterSampler && typeof wakePosAttr.setUsage === 'function') {
+      wakePosAttr.setUsage(THREE.DynamicDrawUsage);
+    }
+    wakePosArr = mergedPos;
+    wakeGeo.setAttribute('position', wakePosAttr);
+    wakeGeo.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+    wakeGeo.setAttribute('bedHeight', new THREE.BufferAttribute(mergedBed, 1));
+    wakeGeo.setAttribute('aSeed', new THREE.BufferAttribute(mergedSeed, 1));
+    wakeGeo.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+
+    const wakeMat = trackMat(new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: wakeTime,
+        uTint: { value: new THREE.Color('#788e87') }
+      },
+      vertexShader: `
+        attribute float bedHeight;
+        attribute float aSeed;
+        varying vec2 vUv;
+        varying float vDepth;
+        varying float vSeed;
+        void main() {
+          vUv = uv;
+          vDepth = position.y - bedHeight;
+          vSeed = aSeed;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uTint;
+        varying vec2 vUv;
+        varying float vDepth;
+        varying float vSeed;
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+                     mix(hash(i + vec2(0.0, 1.0)),
+                         hash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        void main() {
+          vec2 p = vec2((vUv.x - 0.5) * 2.0, 1.0 - vUv.y);
+          vec2 drift = vec2(p.x * 5.0 + vSeed, p.y * 9.0 - uTime * 0.48);
+          float breakup = noise(drift);
+          float bend = (noise(drift * 0.56 + 7.3) - 0.5) * 0.14;
+          float spread = 0.10 + p.y * 0.48;
+          float strands = 1.0 - smoothstep(0.025, 0.12,
+            abs(abs(p.x + bend) - spread));
+          float fade = smoothstep(0.05, 0.22, p.y)
+            * (1.0 - smoothstep(0.45, 1.0, p.y));
+          float alpha = strands * fade * smoothstep(0.42, 0.72, breakup)
+            * smoothstep(0.02, 0.18, vDepth) * 0.14;
+          gl_FragColor = vec4(uTint, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending
+    }));
+
+    wakeMesh = new THREE.Mesh(wakeGeo, wakeMat);
+    wakeMesh.name = 'organic-surface-wake';
+    wakeMesh.frustumCulled = false;
+    riverGroup.add(wakeMesh);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3F. FINALIZE INSTANCED STATIC STRUTS & FREEZE STATIC MATRICES
+  // ---------------------------------------------------------------------------
+  // Compute world matrices once relative to `group` (at identity) BEFORE adding to scene
+  group.updateMatrixWorld(true);
+
+  if (useInstancedStruts && strutBatches.size > 0) {
+    const _sDir = new THREE.Vector3();
+    const _sMid = new THREE.Vector3();
+    const _sScale = new THREE.Vector3();
+    const _sQuat = new THREE.Quaternion();
+    const _sLocal = new THREE.Matrix4();
+    const _sWorld = new THREE.Matrix4();
+
+    strutBatches.forEach((segMap, material) => {
+      segMap.forEach((list, segBucket) => {
+        if (list.length === 0) return;
+        const inst = new THREE.InstancedMesh(getUnitCylinder(segBucket), material, list.length);
+        inst.name = `batched-struts-${segBucket}`;
+        inst.castShadow = true;
+        inst.receiveShadow = true;
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const dx = item.bx - item.ax;
+          const dy = item.by - item.ay;
+          const dz = item.bz - item.az;
+          const len = Math.hypot(dx, dy, dz);
+          _sDir.set(dx / len, dy / len, dz / len);
+          _sMid.set(item.ax + dx * 0.5, item.ay + dy * 0.5, item.az + dz * 0.5);
+          _sQuat.setFromUnitVectors(UP, _sDir);
+          _sScale.set(item.radius, len, item.radius);
+          _sLocal.compose(_sMid, _sQuat, _sScale);
+          _sWorld.multiplyMatrices(item.parent.matrixWorld, _sLocal);
+          inst.setMatrixAt(i, _sWorld);
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        if (typeof inst.computeBoundingSphere === 'function') {
+          inst.computeBoundingSphere();
+        }
+        inst.matrixAutoUpdate = false;
+        inst.updateMatrix();
+        group.add(inst);
+      });
     });
+    strutBatches.clear();
+  }
+
+  // Freeze matrices on all static nodes so Three.js skips 500+ static matrix recomputes every frame
+  group.traverse((obj) => {
+    obj.updateMatrix();
+    obj.matrixAutoUpdate = false;
   });
 
   // Add complete system group to scene
@@ -976,52 +1154,93 @@ export function buildWaterAndBridges(THREE, scene, terrainHeight) {
   // ---------------------------------------------------------------------------
   // 4. ANIMATION UPDATE LOOP (Zero per-frame allocations)
   // ---------------------------------------------------------------------------
-  const tmpZipPos = new THREE.Vector3();
+  const surfaceNormal = new THREE.Vector3();
+  const targetBuoyQuat = new THREE.Quaternion();
+  let lastT = null;
+  let disposed = false;
 
   function update(t) {
-    // Animate river foam & ripple rings gently expanding/pulsing
-    for (let i = 0; i < animatedRipples.length; i++) {
-      const r = animatedRipples[i];
-      if (r.mode === 'expandOut') {
-        const cycle = (((t * r.speed + r.phase) % 1) + 1) % 1;
-        const s = r.minScale + (r.maxScale - r.minScale) * cycle;
-        r.mesh.scale.set(s, 1, s);
-        r.mesh.material.opacity = Math.sin(cycle * Math.PI) * r.baseOpacity;
-      } else if (r.mode === 'contractIn') {
-        const cycle = (((t * r.speed + r.phase) % 1) + 1) % 1;
-        const s = r.maxScale - (r.maxScale - r.minScale) * cycle;
-        r.mesh.scale.set(s, 1, s);
-        r.mesh.material.opacity = Math.sin(cycle * Math.PI) * r.baseOpacity;
-      } else {
-        // Gentle mid-channel current breathing
-        const wave = Math.sin(t * r.speed + r.phase);
-        const s = 1.0 + wave * r.amp;
-        r.mesh.scale.set(s, 1, s);
-        r.mesh.material.opacity = r.baseOpacity * (0.65 + 0.35 * Math.cos(t * r.speed * 0.8 + r.phase));
+    if (disposed) return;
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+    if (lastT !== null && time === lastT) return;
+
+    const rawDt = lastT === null ? 0 : time - lastT;
+    const smoothBuoy = hasWaterSampler && rawDt > 0 && rawDt < 0.25;
+    const buoyAlpha = smoothBuoy ? 1 - Math.exp(-rawDt * 14) : 1;
+    lastT = time;
+
+    wakeTime.value = time;
+
+    // Drape the single merged wake mesh over the physical water surface (skipped if no sampler).
+    if (hasWaterSampler && wakePosArr) {
+      for (let k = 0, len = wakePosArr.length; k < len; k += 3) {
+        wakePosArr[k + 1] = waterHeight(wakePosArr[k], wakePosArr[k + 2], time) + 0.012;
+      }
+      wakePosAttr.needsUpdate = true;
+    }
+
+    // Buoy heave and heel come from water height and its local slope, with subtle
+    // critically-damped inertia across continuous frames for silky-smooth buoyancy.
+    if (hasWaterSampler) {
+      for (let i = 0; i < animatedBuoys.length; i++) {
+        const b = animatedBuoys[i];
+        const targetY = waterHeight(b.x, b.z, time) + 0.06;
+        surfaceNormal.set(
+          waterHeight(b.xMin, b.z, time) - waterHeight(b.xMax, b.z, time),
+          0.56,
+          waterHeight(b.x, b.zMin, time) - waterHeight(b.x, b.zMax, time)
+        ).normalize();
+        targetBuoyQuat.setFromUnitVectors(UP, surfaceNormal);
+
+        if (smoothBuoy) {
+          b.buoy.position.y += (targetY - b.buoy.position.y) * buoyAlpha;
+          b.buoy.quaternion.slerp(targetBuoyQuat, buoyAlpha);
+        } else {
+          b.buoy.position.y = targetY;
+          b.buoy.quaternion.copy(targetBuoyQuat);
+        }
+        b.buoy.updateMatrix();
       }
     }
 
-    // Subtle bobbing on moat navigation buoys & local ripple rings
-    for (let i = 0; i < animatedBuoys.length; i++) {
-      const b = animatedBuoys[i];
-      const bob = Math.sin(t * 1.8 + b.phase);
-      b.buoy.position.y = b.baseY + bob * 0.05;
-      b.buoy.rotation.z = Math.sin(t * 1.3 + b.phase) * 0.08;
-      const rs = 1.0 + (bob * 0.5 + 0.5) * 0.35;
-      b.ripple.scale.set(rs, 1, rs);
-      b.ripple.material.opacity = 0.28 * (1.0 - (bob * 0.5 + 0.5) * 0.55);
-    }
+    // Gentle idle glide & pendulum sway on the NW zipline trolley (inline Bézier, zero alloc)
+    const zipPhase = time * 0.35;
+    const zipU = 0.5 + Math.sin(zipPhase) * 0.28;
+    const invU = 1 - zipU;
+    const wA = invU * invU;
+    const wM = 2 * invU * zipU;
+    const wB = zipU * zipU;
+    trolleyGroup.position.set(
+      wA * zaX + wM * zmX + wB * zbX,
+      wA * zaY + wM * zmY + wB * zbY,
+      wA * zaZ + wM * zmZ + wB * zbZ
+    );
+    trolleyGroup.rotation.x = Math.cos(zipPhase) * 0.055;
+    trolleyGroup.rotation.z = Math.sin(time * 1.6) * 0.075;
+    trolleyGroup.updateMatrix();
 
-    // Gentle idle glide & sway on the NW zipline trolley
-    const zipU = 0.5 + Math.sin(t * 0.35) * 0.28;
-    zipCurve.getPoint(zipU, tmpZipPos);
-    trolleyGroup.position.copy(tmpZipPos);
-    trolleyGroup.rotation.y = zipYaw;
-    trolleyGroup.rotation.z = Math.sin(t * 1.6) * 0.08;
+    // Subtle zero-allocation atmospheric breathing on navigation beacons
+    cyanGlowMat.emissiveIntensity = 1.7 + Math.sin(time * 1.8) * 0.22;
+    amberGlowMat.emissiveIntensity = 1.8 + Math.sin(time * 2.2 + 1.1) * 0.24;
+    sluiceGlowMat.emissiveIntensity = 1.6 + Math.sin(time * 1.5 + 2.2) * 0.18;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (group.parent) {
+      group.parent.remove(group);
+    }
+    for (let i = 0; i < ownedGeometries.length; i++) {
+      ownedGeometries[i].dispose();
+    }
+    for (let i = 0; i < ownedMaterials.length; i++) {
+      ownedMaterials[i].dispose();
+    }
   }
 
   // Initialize animated positions at t = 0
   update(0);
 
-  return { group, update };
+  return { group, update, dispose };
 }

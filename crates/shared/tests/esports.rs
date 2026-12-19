@@ -474,18 +474,18 @@ fn esports_zone_stage_transitions_match_standard_zone_shape() {
     let mut standard = sotd_shared::zone::ZoneState::new(7);
 
     esports.tick(120.0);
-    standard.tick(60.0);
+    standard.tick(120.0);
     assert!(esports.shrinking && standard.shrinking);
     assert_eq!(esports.phase, standard.phase);
     assert_eq!(esports.timer, 75.0);
-    assert_eq!(standard.timer, 45.0);
+    assert_eq!(standard.timer, 95.0);
 
     esports.tick(75.0);
-    standard.tick(45.0);
+    standard.tick(95.0);
     assert_eq!(esports.phase, standard.phase);
     assert!(!esports.shrinking && !standard.shrinking);
     assert_eq!(esports.timer, 100.0);
-    assert_eq!(standard.timer, 45.0);
+    assert_eq!(standard.timer, 90.0);
     assert_eq!(esports.dps, standard.dps);
 }
 

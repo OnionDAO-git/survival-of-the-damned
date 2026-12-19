@@ -2,6 +2,7 @@
 //! Decisions come only from the simulation and admission state, never client camera intent.
 use super::*;
 use bevy_replicon::server::server_tick::ServerTick;
+use sotd_shared::throwables::{ActiveGrenade, FirePatch, GrenadeDetonated};
 
 const SIGHT_RANGE: f32 = 180.;
 type Mask = u16;
@@ -12,6 +13,9 @@ pub(super) fn plugin(mode: GameMode) -> impl Plugin {
         if !mode.esports() { return; }
         // Fail closed even if a player spawns without complete simulation state.
         app.register_required_components::<Player, Audience>()
+            .register_required_components::<sotd_shared::power::RocketPos, Audience>()
+            .register_required_components::<ActiveGrenade, Audience>()
+            .register_required_components::<FirePatch, Audience>()
             .add_visibility_filter::<Audience>()
             .add_systems(PostUpdate, refresh.after(ServerSystems::IncrementTick).before(ServerSystems::Send)
                 .run_if(resource_changed::<ServerTick>));
@@ -94,21 +98,70 @@ fn refresh(
     info: Query<&MatchInfo>,
     players: Query<(Entity, &Sim, &PlayerState, &NetTransform, Option<&Squad>, Option<&Audience>)>,
     seats: Query<Option<&Seat>, With<ConnectedClient>>,
+    rockets: Query<(Entity,&sotd_shared::power::RocketPos,&Audience)>,
+    grenades: Query<(Entity, &ActiveGrenade, &Audience)>,
+    fires: Query<(Entity, &FirePatch, &Audience)>,
+    cloaked: Query<(), With<utility::Cloaked>>,
     mut commands: Commands,
 ) {
     let lobby = info.single().is_ok_and(|m| matches!(m.phase, MatchPhase::Lobby { .. } | MatchPhase::Drafting));
     let eyes: Vec<_> = players.iter().filter_map(|(_, sim, state, net, squad, _)| eye(sim, *state, squad, net.pos)).collect();
+    for (entity,pos,prev) in &rockets {
+        let squads = sight_mask(&map, &eyes, pos.0, 0);
+        if squads != prev.squads {
+            commands.entity(entity).insert(Audience { squads, ..Default::default() });
+        }
+    }
+    // Projectiles grant no owner/squad bypass: their local position, not the
+    // thrower's identity or visibility, determines which squads can see them.
+    for (entity, pos, prev) in grenades.iter().map(|(e, g, a)| (e, g.pos, a))
+        .chain(fires.iter().map(|(e, f, a)| (e, f.pos, a)))
+    {
+        let squads = sight_mask(&map, &eyes, throwable_sight_position(pos), 0);
+        if squads != prev.squads {
+            commands.entity(entity).insert(Audience { squads, ..Default::default() });
+        }
+    }
     for (entity, sim, state, net, squad, prev) in &players {
         let seat = Seat::for_player(sim, squad);
         if let Ok(old) = seats.get(sim.client_entity) && old != Some(&seat) {
             commands.entity(sim.client_entity).insert(seat);
         }
         let squads = if sim.in_match && !lobby {
-            sight_mask(&map, &eyes, net.pos + Vec3::Y * EYE_HEIGHT, bit(squad.map(|s| s.0)))
+            let own = bit(squad.map(|s| s.0));
+            if cloaked.contains(entity) { own } else { sight_mask(&map, &eyes, net.pos + Vec3::Y * EYE_HEIGHT, own) }
         } else { 0 };
         let audience = Audience { owner: sim.client_entity, lobby: lobby && !sim.in_match && *state == PlayerState::Lobby, squads };
         if prev != Some(&audience) {
             commands.entity(entity).insert(audience);
+        }
+    }
+}
+
+// Fire patches are anchored at y=0. Test just above the floor rather than
+// treating the ground plane at the endpoint as an occluding wall.
+fn throwable_sight_position(pos: Vec3) -> Vec3 {
+    Vec3::new(pos.x, pos.y.max(0.05), pos.z)
+}
+
+/// Precise world FX are not private hit feedback. Scope them independently of
+/// who took flash/damage, and never grant a distant thrower automatic sight.
+pub(super) fn send_detonation(world: &mut World, effect: GrenadeDetonated) {
+    if !world.resource::<ServerCfg>().mode.esports() {
+        world.commands().server_trigger(ToClients { targets: SendTargets::All, message: effect });
+        return;
+    }
+    let mut eyes = Vec::new();
+    let mut clients = Vec::new();
+    let mut players = world.query::<(&Sim, &PlayerState, Option<&Squad>, &NetTransform)>();
+    for (sim, state, squad, net) in players.iter(world) {
+        eyes.extend(eye(sim, *state, squad, net.pos));
+        clients.push((sim.client_entity, Seat::for_player(sim, squad)));
+    }
+    let squads = sight_mask(world.resource::<WorldMap>(), &eyes, throwable_sight_position(effect.pos), 0);
+    for (client, seat) in clients {
+        if seat == Seat::Caster || matches!(seat, Seat::Competitor(team) if team & squads != 0) {
+            world.commands().server_trigger(ToClients { targets: SendTargets::Single(ClientId::Client(client)), message: effect });
         }
     }
 }
@@ -133,7 +186,9 @@ pub(super) fn send_shot(world: &mut World, shooter_squad: Option<u8>, hits: &[(E
     // Don't disclose a hidden hit via the end of a penetrating/multi-pellet shot.
     for &(target, _, _) in hits {
         if let Some(net) = world.get::<NetTransform>(target) {
-            squads &= sight_mask(map, &eyes, net.pos + Vec3::Y * EYE_HEIGHT, bit(world.get::<Squad>(target).map(|s| s.0)));
+            let own = bit(world.get::<Squad>(target).map(|s| s.0));
+            squads &= if world.get::<utility::Cloaked>(target).is_some() { own }
+                else { sight_mask(map, &eyes, net.pos + Vec3::Y * EYE_HEIGHT, own) };
         } else {
             squads = 0;
         }
@@ -183,6 +238,170 @@ mod tests {
         ids
     }
 
+    #[derive(Resource, Default)]
+    struct Detonations(Vec<GrenadeDetonated>);
+
+    fn throwable_server(mode: GameMode) -> App {
+        let mut server = base();
+        server.add_plugins(plugin(mode))
+            .insert_resource(ServerCfg { port: 0, mode, min_players: 2,
+                private: false, seed: 0, lobby_countdown: 0., zone_speed: 1., relay_unlock_at: 0. })
+            .insert_resource(WorldMap::from_obstacles(0, vec![Obstacle {
+                shape: Shape::Box { center: Vec3::new(5., 2., 0.), half: Vec3::new(1., 2., 2.) },
+                kind: ObstacleKind::Crate, biome: Biome::Loop,
+            }], vec![]));
+        server.world_mut().spawn(MatchInfo { phase: MatchPhase::InProgress, alive: 3, total: 3, seed: 0 });
+        server
+    }
+
+    fn throwable_client() -> App {
+        let mut client = base();
+        client.init_resource::<Detonations>()
+            .add_observer(|ev: On<GrenadeDetonated>, mut seen: ResMut<Detonations>| seen.0.push(*ev));
+        client
+    }
+
+    fn throwable_counts(client: &mut App) -> (usize, usize) {
+        let w = client.world_mut();
+        (w.query::<&ActiveGrenade>().iter(w).count(), w.query::<&FirePatch>().iter(w).count())
+    }
+
+    fn effect(pos: Vec3) -> GrenadeDetonated {
+        GrenadeDetonated { kind: sotd_shared::throwables::ThrowableKind::Flashbang,
+            pos, radius: 11., throw_dir: Vec2::X }
+    }
+
+    #[test]
+    fn throwable_replication_and_precise_fx_follow_local_squad_los_not_hidden_owner() {
+        use sotd_shared::throwables::ThrowableKind;
+        let mut server = throwable_server(GameMode::Esports);
+        let mut client = throwable_client();
+        server.finish();
+        client.finish();
+        server.connect_client(&mut client);
+        let connection = **client.world().resource::<TestClientEntity>();
+        let hidden = Vec3::new(10., 0.14, 0.);
+        let local = Vec3::new(0., 0.14, 1.);
+        let w = server.world_mut();
+        let me = spawn(w, connection, 1, Some(0), 0., 0.);
+        let other = w.spawn_empty().id();
+        let mate = spawn(w, other, 2, Some(0), -200., 0.);
+        let other = w.spawn_empty().id();
+        let enemy = spawn(w, other, 3, Some(1), 10., 0.);
+        let grenade = w.spawn(ActiveGrenade {
+            kind: ThrowableKind::Frag, pos: hidden, vel: Vec3::ZERO,
+            throw_dir: Vec2::X, fuse: 1.,
+        }).id();
+        w.entity_mut(enemy).insert(utility::Cloaked(20.));
+        let fire = w.spawn(FirePatch { pos: hidden.with_y(0.), radius: 2., remaining: 5., dps: 10. }).id();
+        assert!(w.get::<Audience>(grenade).is_some());
+        assert!(w.get::<Audience>(fire).is_some()); // fail closed from spawn, before refresh
+
+        assert_eq!(receive(&mut server, &mut client), [1, 2]);
+        assert_eq!(throwable_counts(&mut client), (0, 0));
+        send_detonation(server.world_mut(), effect(hidden));
+        receive(&mut server, &mut client);
+        assert!(client.world().resource::<Detonations>().0.is_empty());
+
+        // A visible projectile/fire patch must remain useful even when its owner
+        // is hidden behind a wall AND cloaked. Its wire payload contains no owner.
+        server.world_mut().get_mut::<ActiveGrenade>(grenade).unwrap().pos = local;
+        server.world_mut().get_mut::<FirePatch>(fire).unwrap().pos = local.with_y(0.);
+        assert_eq!(receive(&mut server, &mut client), [1, 2]);
+        assert_eq!(throwable_counts(&mut client), (1, 1));
+        let w = client.world_mut();
+        let grenade_wire = serde_json::to_value(w.query::<&ActiveGrenade>().single(w).unwrap()).unwrap();
+        let fire_wire = serde_json::to_value(w.query::<&FirePatch>().single(w).unwrap()).unwrap();
+        let mut grenade_keys: Vec<_> = grenade_wire.as_object().unwrap().keys().map(String::as_str).collect();
+        grenade_keys.sort_unstable();
+        assert_eq!(grenade_keys, ["fuse", "kind", "pos", "throw_dir", "vel"]);
+        let mut fire_keys: Vec<_> = fire_wire.as_object().unwrap().keys().map(String::as_str).collect();
+        fire_keys.sort_unstable();
+        assert_eq!(fire_keys, ["dps", "pos", "radius", "remaining"]);
+        send_detonation(server.world_mut(), effect(local));
+        receive(&mut server, &mut client);
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 1);
+
+        // Returning behind cover removes both entities; a live teammate's eyes
+        // can authorize them (and the FX) for the whole squad, not the thrower.
+        server.world_mut().get_mut::<ActiveGrenade>(grenade).unwrap().pos = hidden;
+        server.world_mut().get_mut::<FirePatch>(fire).unwrap().pos = hidden.with_y(0.);
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (0, 0));
+        server.world_mut().get_mut::<NetTransform>(mate).unwrap().pos = Vec3::new(10., 0., 5.);
+        assert_eq!(receive(&mut server, &mut client), [1, 2]); // cloak still hides enemy identity
+        assert_eq!(throwable_counts(&mut client), (1, 1));
+        send_detonation(server.world_mut(), effect(hidden));
+        receive(&mut server, &mut client);
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 2);
+        server.world_mut().entity_mut(mate).insert(PlayerState::Dead);
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (0, 0));
+
+        let distant = Vec3::new(-250., 0.14, 0.);
+        server.world_mut().get_mut::<ActiveGrenade>(grenade).unwrap().pos = distant;
+        server.world_mut().get_mut::<FirePatch>(fire).unwrap().pos = distant.with_y(0.);
+        send_detonation(server.world_mut(), effect(distant));
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (0, 0)); // clear but outside sight range
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 2);
+
+        // A future squad assignment isn't a viewing entitlement, even for a
+        // projectile in local LOS. Event routing rechecks roles at send time.
+        server.world_mut().get_mut::<ActiveGrenade>(grenade).unwrap().pos = local;
+        server.world_mut().get_mut::<FirePatch>(fire).unwrap().pos = local.with_y(0.);
+        server.world_mut().get_mut::<Sim>(me).unwrap().in_match = false;
+        send_detonation(server.world_mut(), effect(local));
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (0, 0));
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 2);
+        server.world_mut().get_mut::<ActiveGrenade>(grenade).unwrap().pos = hidden;
+        server.world_mut().get_mut::<FirePatch>(fire).unwrap().pos = hidden.with_y(0.);
+
+        // Authorized caster sees all, including the hidden/cloaked thrower.
+        {
+            let mut sim = server.world_mut().get_mut::<Sim>(me).unwrap();
+            sim.in_match = false;
+            sim.join_index = None;
+        }
+        assert_eq!(receive(&mut server, &mut client), [1, 2, 3]);
+        assert_eq!(throwable_counts(&mut client), (1, 1));
+        send_detonation(server.world_mut(), effect(hidden));
+        receive(&mut server, &mut client);
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 3);
+        server.world_mut().get_mut::<Sim>(me).unwrap().joined = false;
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (0, 0));
+        send_detonation(server.world_mut(), effect(hidden));
+        receive(&mut server, &mut client);
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 3);
+    }
+
+    #[test]
+    fn standard_throwables_have_no_audience_filter_and_fx_still_broadcast() {
+        let mut server = throwable_server(GameMode::Classic);
+        let mut client = throwable_client();
+        server.finish();
+        client.finish();
+        server.connect_client(&mut client);
+        // No admitted player/seat at all: standard mode retains global replication.
+        let w = server.world_mut();
+        let hidden = Vec3::new(250., 0.14, 0.);
+        let grenade = w.spawn(ActiveGrenade {
+            kind: sotd_shared::throwables::ThrowableKind::Frag, pos: hidden,
+            vel: Vec3::ZERO, throw_dir: Vec2::X, fuse: 1.,
+        }).id();
+        let fire = w.spawn(FirePatch { pos: hidden.with_y(0.), radius: 2., remaining: 5., dps: 10. }).id();
+        assert!(w.get::<Audience>(grenade).is_none());
+        assert!(w.get::<Audience>(fire).is_none());
+        receive(&mut server, &mut client);
+        assert_eq!(throwable_counts(&mut client), (1, 1));
+        send_detonation(server.world_mut(), effect(hidden));
+        receive(&mut server, &mut client);
+        assert_eq!(client.world().resource::<Detonations>().0.len(), 1);
+        assert_eq!(client.world().resource::<Detonations>().0[0].pos, hidden);
+    }
+
     #[test]
     fn real_replication_despawns_hidden_enemies_and_rechecks_roles_each_round() {
         let mut server = base();
@@ -212,6 +431,11 @@ mod tests {
         server.world_mut().despawn(incomplete);
         server.world_mut().get_mut::<NetTransform>(mate).unwrap().pos = Vec3::new(10., 0., 5.);
         assert_eq!(receive(&mut server, &mut client), [1, 2, 3]); // seen by my teammate
+        server.world_mut().entity_mut(enemy).insert(utility::Cloaked(8.));
+        server.world_mut().entity_mut(mate).insert(utility::Cloaked(8.));
+        assert_eq!(receive(&mut server, &mut client), [1, 2]); // own squad sees smoke; enemy eyes cannot
+        utility::break_cloak(server.world_mut(), enemy);
+        assert_eq!(receive(&mut server, &mut client), [1, 2, 3]);
         server.world_mut().entity_mut(mate).insert(PlayerState::Dead);
         assert_eq!(receive(&mut server, &mut client), [1, 2]);
         // Disappearing from replication was not death: authoritative match/squad aggregates
@@ -229,7 +453,9 @@ mod tests {
         server.world_mut().get_mut::<Sim>(me).unwrap().in_match = false;
         assert_eq!(receive(&mut server, &mut client), [1]); // future squad isn't entitled
         server.world_mut().get_mut::<Sim>(me).unwrap().join_index = None;
+        server.world_mut().entity_mut(enemy).insert(utility::Cloaked(8.));
         assert_eq!(receive(&mut server, &mut client), [1, 2, 3]); // admitted watch-only
+        utility::break_cloak(server.world_mut(), enemy);
         send_shot(server.world_mut(), Some(0), &[], shot);
         receive(&mut server, &mut client);
         assert_eq!(client.world().resource::<Shots>().0, 2);

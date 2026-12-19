@@ -5,6 +5,7 @@
 .devin/
 design/
 **/*.log
+**/review-*.jsonl
 .DS_Store
 Dockerfile.*
 .dockerignore

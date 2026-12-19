@@ -1,4 +1,4 @@
-//! Deterministic esports hitscan rules for the five base weapons.
+//! Deterministic esports hitscan profiles for base weapons and the fixed Crownfall kits.
 
 use crate::weapons::WeaponKind;
 use bevy::math::Vec3;
@@ -29,6 +29,9 @@ pub fn base_profile(weapon: WeaponKind) -> Option<Profile> {
         WeaponKind::Rifle => (Burst, 1.5, 70., 150., 0.75),
         WeaponKind::Shotgun => (Buckshot, 1., 12., 30., 0.25),
         WeaponKind::Sniper => (Straight, 1.5, 250., 300., 0.90),
+        WeaponKind::TacticalDmr => (Straight, 1.75, 100., 170., 0.80),
+        WeaponKind::CompoundBow => (Straight, 2., 0., 150., 1.),
+        WeaponKind::IncendiaryHeavy => (Straight, 1., 0., 80., 1.),
         _ => return None,
     };
     Some(Profile {
@@ -90,6 +93,22 @@ mod tests {
     use super::*;
     use crate::rng::SplitMix64;
     use WeaponKind::*;
+
+    #[test]
+    fn crown_kit_exact_damage_boundaries() {
+        let dmr = base_profile(TacticalDmr).unwrap();
+        assert_eq!(TacticalDmr.esports_stats().fire_interval, 0.38);
+        for (distance, factor) in [(0., 1.), (100., 1.), (135., 0.9), (170., 0.8), (200., 0.8)] {
+            assert!((dmr.damage(34., distance, false) - 34. * factor).abs() < 0.00001);
+            assert!((dmr.damage(34., distance, true) - 34. * factor * 1.75).abs() < 0.00001);
+        }
+        let bow = base_profile(CompoundBow).unwrap();
+        assert_eq!(bow.damage(45., 150., false), 45.);
+        assert_eq!(bow.damage(45., 150., true), 90.);
+        for ordinal in 0..32 {
+            assert_eq!(bow.direction(Vec3::X, 0., ordinal, 0), Vec3::X);
+        }
+    }
 
     #[test]
     fn damage_curves_and_headshots() {

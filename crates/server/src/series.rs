@@ -1,6 +1,6 @@
 //! Series history stays on the server; only the compact cumulative table is replicated.
 use super::*;
-use sotd_shared::draft_series::{RoundResult, SeriesStanding, SeriesTable};
+use sotd_shared::draft_series::{FINALS_MAX_GAMES, FINALS_MIN_GAMES, RoundResult, SeriesStanding, SeriesTable};
 
 #[derive(Resource, Default)]
 pub struct Tournament {
@@ -10,11 +10,20 @@ pub struct Tournament {
 }
 
 pub fn start(world: &mut World, squads: &[u8]) {
-    let length = env_var("SOTD_SERIES_LENGTH", 1u32).max(1);
+    let finals = env_var("SOTD_SERIES_FINALS", 0u8) == 1;
+    start_with_rules(world, squads, env_var("SOTD_SERIES_LENGTH", 1u32), finals);
+}
+
+fn start_with_rules(world: &mut World, squads: &[u8], requested: u32, finals: bool) {
+    let length = if finals {
+        requested.clamp(FINALS_MIN_GAMES, FINALS_MAX_GAMES)
+    } else {
+        requested.max(1)
+    };
     if length > 1 {
         world.spawn(SeriesTable {
             length,
-            finals: env_var("SOTD_SERIES_FINALS", 0u8) == 1,
+            finals,
             played: 0,
             standings: squads
                 .iter()
@@ -125,6 +134,85 @@ pub fn clear(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finals_caps_do_not_change_ordinary_series_lengths() {
+        for (request, finals, expected) in [
+            (1, false, None),
+            (2, false, Some(2)),
+            (12, false, Some(12)),
+            (1, true, Some(6)),
+            (5, true, Some(6)),
+            (8, true, Some(8)),
+            (11, true, Some(10)),
+        ] {
+            let mut w = World::new();
+            start_with_rules(&mut w, &[0], request, finals);
+            let table = w.query::<&SeriesTable>().single(&w).ok();
+            assert_eq!(table.map(|t| (t.length, t.finals)), expected.map(|n| (n, finals)));
+        }
+    }
+
+    #[test]
+    fn declared_arena_launches_and_schedule_restarts_with_new_series() {
+        use sotd_shared::draft_series::{DraftBoard, series_arena};
+        let seed = 42;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin, RepliconPlugins, ProtocolPlugin));
+        app.finish();
+        app.cleanup();
+        let w = app.world_mut();
+        w.insert_resource(ServerCfg {
+            port: 0,
+            min_players: 1,
+            lobby_countdown: 0.,
+            zone_speed: 1.,
+            relay_unlock_at: 0.,
+            seed,
+            mode: GameMode::Esports,
+            private: false,
+        });
+        w.init_resource::<Tournament>();
+        w.init_resource::<MatchState>();
+        w.init_resource::<EsportsRuntime>();
+        w.init_resource::<DamageLedger>();
+        w.init_resource::<SimClock>();
+        w.insert_resource(WorldMap::generate(seed));
+        w.insert_resource(ServerRng(SplitMix64::new(seed)));
+        let mut sim = Sim::pending(Entity::PLACEHOLDER);
+        sim.joined = true;
+        sim.join_index = Some(0);
+        w.spawn((
+            sim,
+            Player { client_id: 1, is_bot: false, name: "entrant".into() },
+            PlayerState::Lobby,
+            Health(MAX_HP),
+            Loadout::default(),
+            NetTransform::default(),
+        ));
+        for series_idx in 0..2 {
+            start_with_rules(w, &[0], 2, false);
+            for played in 0..2 {
+                draft::begin(w);
+                let mut board = w.query::<&mut DraftBoard>().single_mut(w).unwrap();
+                assert_eq!(board.current(), Some(0)); // Declaration is present before the pick.
+                assert_eq!(board.round, u64::from(series_idx * 2 + played + 1));
+                let declared = board.final_arena;
+                assert_eq!(declared, series_arena(seed, played));
+                board.gates[0] = Some(0);
+                draft::tick(w);
+                let info = w.query::<&EsportsInfo>().single(w).unwrap();
+                assert_eq!(info.final_arena_name, declared.display_name());
+                assert_eq!(w.resource::<EsportsRuntime>().final_arena, Some(declared));
+                finish(w, None, None);
+                if played == 0 {
+                    reset_to_lobby(w);
+                } else {
+                    ended_tick(w, None, 0.);
+                }
+            }
+        }
+    }
 
     #[test]
     fn disconnected_depositor_and_team_beacon_are_objectives_not_eliminations() {

@@ -19,8 +19,25 @@ pub const HEADSHOT_MULT: f32 = 2.0;
 pub const EYE_HEIGHT: f32 = 1.6;
 pub const MUZZLE_HEIGHT: f32 = 1.5;
 
-pub const WALK_SPEED: f32 = 5.0;
-pub const SPRINT_SPEED: f32 = 8.0;
+pub const WALK_SPEED: f32 = 5.8;
+pub const SPRINT_SPEED: f32 = 11.5;
+/// Horizontal acceleration toward the wish velocity on ground (m/s^2). Responsive:
+/// full sprint speed in ~0.12 s.
+pub const GROUND_ACCEL: f32 = 100.0;
+/// Horizontal deceleration on ground when there is no move input (m/s^2).
+pub const GROUND_DECEL: f32 = 80.0;
+/// Horizontal acceleration while airborne (m/s^2). Air never bleeds speed, only steers.
+pub const AIR_ACCEL: f32 = 25.0;
+/// Horizontal speed a slide boosts to on initiation (above sprint).
+pub const SLIDE_BOOST_SPEED: f32 = 15.5;
+/// Maximum slide duration (s); usually ends earlier once friction decays speed to sprint.
+pub const SLIDE_DURATION: f32 = 0.9;
+/// Cooldown after a slide ends before another can start (s). Spam prevention.
+pub const SLIDE_COOLDOWN: f32 = 1.0;
+/// Speed bleed while sliding (m/s^2).
+pub const SLIDE_FRICTION: f32 = 5.5;
+/// Maximum steering rate while sliding (rad/s) — limited compared to normal movement.
+pub const SLIDE_STEER_RATE: f32 = 1.6;
 pub const JUMP_VELOCITY: f32 = 6.0;
 pub const GRAVITY: f32 = 20.0;
 pub const DROP_HEIGHT: f32 = 60.0;

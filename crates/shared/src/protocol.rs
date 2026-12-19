@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::movement::PlayerInput;
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0005;
+pub const PROTOCOL_ID: u64 = 0x507D_0007;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -36,6 +36,12 @@ pub struct NetTransform {
     pub pitch: f32,
     pub vel_y: f32,
     pub grounded: bool,
+    /// Horizontal velocity (deterministic movement model; client reconciliation).
+    pub vel_xz: Vec2,
+    /// Time left in the active slide, 0 = not sliding (client reconciliation).
+    pub slide_left: f32,
+    /// Slide cooldown remaining (client reconciliation).
+    pub slide_cd: f32,
     /// Last `PlayerInput::seq` the server applied for this player (client reconciliation).
     pub ack_seq: u32,
 }
@@ -49,8 +55,31 @@ pub enum PlayerState {
     Lobby,
     Dropping,
     Alive,
+    Downed,
     Dead,
     Spectating,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Downed {
+    pub hp: f32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Deref, DerefMut)]
+pub struct RevivesUsed(pub u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerChannelKind {
+    Revive,
+    Medkit,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerChannel {
+    pub kind: PlayerChannelKind,
+    pub progress: f32,
+    pub total: f32,
+    pub target_client_id: Option<u64>,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -136,7 +165,7 @@ pub enum RelayCoreState {
 }
 
 /// One stealable competitive objective. `home_pos` is the biome vault; `pos` is the current
-/// ground position when not carried. Channel fields let clients show extraction/deposit progress.
+/// ground position when not carried and only the latest public ping while carried.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Replicated)]
 pub struct RelayCore {
@@ -149,6 +178,12 @@ pub struct RelayCore {
     pub channel: f32,
     pub channel_total: f32,
     pub channel_squad: Option<u8>,
+}
+
+impl RelayCore {
+    pub fn attachment_pos(carrier_pos: Vec3) -> Vec3 {
+        carrier_pos + Vec3::Y * 0.9
+    }
 }
 
 /// Deposit location near Crown Spire. Four ports make end-game rotations less binary.
@@ -248,8 +283,16 @@ pub struct HitMarker {
 pub enum KillCause {
     Weapon(WeaponKind),
     Zone,
+    BleedOut,
     Left,
     Predator,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KillFeedKind {
+    #[default]
+    Elimination,
+    Downed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +313,7 @@ pub struct KillFeed {
     pub killer: Option<String>,
     pub victim: String,
     pub cause: KillCause,
+    pub kind: KillFeedKind,
 }
 
 #[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
@@ -308,6 +352,9 @@ impl Plugin for ProtocolPlugin {
             .replicate::<NetTransform>()
             .replicate::<Health>()
             .replicate::<PlayerState>()
+            .replicate::<Downed>()
+            .replicate::<RevivesUsed>()
+            .replicate::<PlayerChannel>()
             .replicate::<Loadout>()
             .replicate::<Kills>()
             .replicate::<Shield>()
@@ -338,5 +385,10 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<crate::pressure::ExposurePing>(Channel::Ordered)
             .add_server_event::<crate::pressure::NoiseBatch>(Channel::Unreliable)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
+        crate::utility::register(app);
+        crate::throwables::register(app);
+        app.replicate::<crate::power::PowerPad>()
+            .replicate::<crate::power::RocketPos>()
+            .add_server_event::<crate::power::PadNotice>(Channel::Ordered);
     }
 }

@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use sotd_shared::consts::MAX_HP;
-use sotd_shared::protocol::{LootKind, MatchPhase};
+use sotd_shared::protocol::{LootKind, MatchPhase, PlayerState};
 use sotd_shared::esports::ESPORTS_ZONE_PHASES;
 use sotd_shared::zone::{ZONE_PHASES, storm_pulse_hp};
 
@@ -16,10 +16,8 @@ const BAR_W: f32 = 260.0;
 const CARD_W: f32 = 336.0;
 
 pub(super) fn build(app: &mut App) {
-    app.add_systems(Startup, (spawn_vignettes, spawn_health, spawn_weapons, spawn_top, spawn_prompt)).add_systems(
-        Update,
-        (update_vignettes, update_health, update_weapons, update_top, update_prompt).in_set(HudSet::Update),
-    );
+    app.add_systems(Startup, (spawn_vignettes, spawn_health, spawn_weapons, spawn_top, spawn_prompt, spawn_downed_hud))
+        .add_systems(Update, (update_vignettes, update_health, update_weapons, update_top, update_prompt, update_downed_hud).in_set(HudSet::Update));
 }
 
 // ---------- Vignettes ----------
@@ -325,8 +323,8 @@ fn update_weapons(
         }
     }
     for (slot, mut text, mut color) in &mut ammo {
-        if lo.slots[slot.0].is_some() {
-            set_text(&mut text, format!("{} / {}", lo.mags[slot.0], lo.reserve));
+        if let Some(w) = lo.slots[slot.0] {
+            set_text(&mut text, if w.limited() { format!("{} · LIMITED",lo.mags[slot.0]) } else { format!("{} / {}", lo.mags[slot.0], lo.reserve) });
             let c = ammo_color(slot.0);
             set_color(&mut color, if slot.0 == active { c } else { c.with_alpha(0.55) });
         } else {
@@ -342,7 +340,7 @@ fn update_weapons(
             let dots = ".".repeat(1 + (time.elapsed_secs() * 3.0) as usize % 3);
             set_text(&mut text, format!("RELOADING{dots:<3}"));
             set_color(&mut color, ACCENT);
-        } else if empty_mag && lo.reserve > 0 {
+        } else if empty_mag && lo.reserve > 0 && !lo.slots[active].is_some_and(|w|w.limited()) {
             set_text(&mut text, "[R] RELOAD");
             set_color(&mut color, RED);
         } else if empty_mag {
@@ -469,6 +467,12 @@ fn update_top(
 struct PromptRoot;
 #[derive(Component)]
 struct PromptText;
+#[derive(Component)]
+struct PromptKey;
+#[derive(Component)]
+struct PromptProgress;
+#[derive(Component)]
+struct PromptProgressTrack;
 
 fn spawn_prompt(mut commands: Commands) {
     commands.spawn(layer("HUD prompt", 12)).with_children(|l| {
@@ -484,22 +488,33 @@ fn spawn_prompt(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_children(|row| {
-            row.spawn(panel(Node { padding: UiRect::axes(px(12), px(7)), column_gap: px(10), align_items: AlignItems::Center, ..default() }))
-                .with_children(|p| {
-                    p.spawn((
-                        Node {
-                            padding: UiRect::axes(px(7), px(1)),
-                            border: UiRect::all(px(1)),
-                            border_radius: BorderRadius::all(px(4)),
-                            ..default()
-                        },
-                        BorderColor::all(ACCENT),
-                        BackgroundColor(ACCENT.with_alpha(0.15)),
-                    ))
-                    .with_children(|k| {
-                        k.spawn(label("E", 16.0, ACCENT));
+            row.spawn(panel(Node { padding: UiRect::axes(px(12), px(7)), flex_direction: FlexDirection::Column, row_gap: px(5), ..default() }))
+                .with_children(|panel| {
+                    panel.spawn(Node { column_gap: px(10), align_items: AlignItems::Center, ..default() }).with_children(|p| {
+                        p.spawn((
+                            Node {
+                                padding: UiRect::axes(px(7), px(1)),
+                                border: UiRect::all(px(1)),
+                                border_radius: BorderRadius::all(px(4)),
+                                ..default()
+                            },
+                            BorderColor::all(ACCENT),
+                            BackgroundColor(ACCENT.with_alpha(0.15)),
+                        ))
+                        .with_children(|k| {
+                            k.spawn((PromptKey, label("E", 16.0, ACCENT)));
+                        });
+                        p.spawn((PromptText, label("", 17.0, WHITE)));
                     });
-                    p.spawn((PromptText, label("", 17.0, WHITE)));
+                    panel.spawn((
+                        PromptProgressTrack,
+                        Node { width: px(190), height: px(4), ..default() },
+                        BackgroundColor(WHITE.with_alpha(0.12)),
+                        Visibility::Hidden,
+                    ))
+                        .with_children(|bar| {
+                            bar.spawn((PromptProgress, Node { width: percent(0), height: percent(100), ..default() }, BackgroundColor(ACCENT), Visibility::Hidden));
+                        });
                 });
         });
     });
@@ -510,18 +525,88 @@ fn update_prompt(
     loot: Res<NearbyLoot>,
     mut root: Query<&mut Visibility, With<PromptRoot>>,
     mut text: Query<&mut Text, With<PromptText>>,
+    mut key: Query<&mut Text, (With<PromptKey>, Without<PromptText>)>,
+    mut progress: Query<(&mut Node, &mut Visibility), With<PromptProgress>>,
+    mut progress_track: Query<&mut Visibility, (With<PromptProgressTrack>, Without<PromptProgress>)>,
 ) {
-    let kind = loot.0.filter(|_| ctx.playing()).map(|(_, k)| k);
+    let channel = ctx.channel.filter(|(_, _, total)| ctx.playing() && *total > 0.0);
+    let revive = ctx.can_revive && channel.is_none();
+    let loot_kind = loot.0.filter(|_| ctx.playing() && channel.is_none() && !revive).map(|(_, k)| k);
+    let visible = ctx.playing() && (channel.is_some() || revive || loot_kind.is_some());
     for mut vis in &mut root {
-        set_visible(&mut vis, kind.is_some());
+        set_visible(&mut vis, visible);
     }
-    let Some(kind) = kind else { return };
-    let s = match kind {
-        LootKind::Weapon(w, rounds) => format!("Pick up {} ({rounds})", w.name()),
-        LootKind::Ammo(n) => format!("Ammo +{n}"),
-        LootKind::Medkit => "Medkit".to_string(),
+    let (key_text, prompt, channel_fraction) = if let Some((is_revive, progress, total)) = channel {
+        let fraction = (progress / total).clamp(0.0, 1.0);
+        let channel_name = if is_revive { "REVIVING" } else { "HEALING" };
+        (channel_name, format!("{:.0}%", fraction * 100.0), Some(fraction))
+    } else if revive {
+        ("HOLD E", "— REVIVE (4s)".to_string(), None)
+    } else if let Some(kind) = loot_kind {
+        let prompt = match kind {
+            LootKind::Weapon(w, rounds) => format!("Pick up {} ({rounds})", w.name()),
+            LootKind::Ammo(n) => format!("Ammo +{n}"),
+            LootKind::Medkit => "Medkit".to_string(),
+        };
+        ("E", prompt, None)
+    } else {
+        ("E", String::new(), None)
     };
+    for mut t in &mut key {
+        set_text(&mut t, key_text);
+    }
     for mut t in &mut text {
-        set_text(&mut t, &s);
+        set_text(&mut t, prompt.as_str());
+    }
+    for mut vis in &mut progress_track {
+        set_visible(&mut vis, channel_fraction.is_some());
+    }
+    for (mut node, mut vis) in &mut progress {
+        let Some(fraction) = channel_fraction else {
+            set_visible(&mut vis, false);
+            continue;
+        };
+        node.width = percent(fraction * 100.0);
+        set_visible(&mut vis, true);
+    }
+}
+
+// ---------- Downed state ----------
+
+#[derive(Component)]
+struct DownedHudRoot;
+#[derive(Component)]
+struct DownedHudText;
+
+fn spawn_downed_hud(mut commands: Commands) {
+    commands.spawn(layer("HUD downed state", 13)).with_children(|layer| {
+        layer.spawn((
+            DownedHudRoot,
+            panel(Node {
+                position_type: PositionType::Absolute,
+                top: percent(68),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                padding: UiRect::axes(px(14), px(8)),
+                ..default()
+            }),
+            Visibility::Hidden,
+        )).with_children(|root| {
+            root.spawn((DownedHudText, label("DOWNED", 20.0, RED)));
+        });
+    });
+}
+
+fn update_downed_hud(ctx: Res<HudCtx>, mut root: Query<&mut Visibility, With<DownedHudRoot>>, mut text: Query<&mut Text, With<DownedHudText>>) {
+    let is_downed = ctx.has_local && ctx.state == PlayerState::Downed && ctx.downed_hp.is_some();
+    for mut vis in &mut root {
+        set_visible(&mut vis, is_downed);
+    }
+    if !is_downed {
+        return;
+    }
+    let seconds = (ctx.downed_hp.unwrap_or_default().max(0.0) / 5.0).ceil() as u32;
+    for mut t in &mut text {
+        set_text(&mut t, format!("DOWNED — bleed out in {seconds}s"));
     }
 }

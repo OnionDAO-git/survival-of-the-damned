@@ -1,5 +1,20 @@
 // Procedural WebAudio sound engine for Survival of the Damned.
 // Zero external dependencies; lazy-initialized on first user gesture via unlock().
+// Hardened with per-source onended disconnect cleanup, soft active-voice cap,
+// per-event cooldown guards, and click-free exponential/linear gain envelopes.
+
+const MIN_EXP_VALUE = 0.0001;
+const SOFT_VOICE_CAP = 18;
+const HARD_VOICE_CAP = 28;
+
+const EVENT_COOLDOWNS = {
+  footstep: 0.095,
+  dash: 0.08,
+  throw: 0.06,
+  explosion: 0.055,
+  pickup: 0.05,
+  hit: 0.045,
+};
 
 const BIOME_FOOTSTEP_PROFILES = {
   loop: {
@@ -110,6 +125,28 @@ function randRange(min, max) {
   return min + Math.random() * (max - min);
 }
 
+function safeExp(value) {
+  return Number.isFinite(value) && value > MIN_EXP_VALUE ? value : MIN_EXP_VALUE;
+}
+
+function safeDisconnect(node) {
+  if (!node || typeof node.disconnect !== 'function') return;
+  try {
+    node.disconnect();
+  } catch (_) {
+    // Already disconnected or unsupported.
+  }
+}
+
+function safeStop(source) {
+  if (!source || typeof source.stop !== 'function') return;
+  try {
+    source.stop();
+  } catch (_) {
+    // Already stopped or never started.
+  }
+}
+
 function createWhiteNoiseBuffer(ctx, durationSeconds) {
   const sampleRate = ctx.sampleRate || 44100;
   const length = Math.max(1, Math.floor(sampleRate * durationSeconds));
@@ -158,25 +195,44 @@ export function createAudioEngine() {
   let pinkNoiseBuffer = null;
   let muted = false;
   let stepParity = 0;
+  let activeVoices = 0;
+  let maxFreq = 18000;
+
+  const lastTriggerTime = {
+    footstep: -1,
+    dash: -1,
+    throw: -1,
+    explosion: -1,
+    pickup: -1,
+    hit: -1,
+  };
+
+  function safeFreq(freq) {
+    const val = Number.isFinite(freq) ? freq : 440;
+    return clamp(val, 20, maxFreq);
+  }
 
   function ensureContext() {
     if (ctx) return ctx;
-    if (typeof window === 'undefined') return null;
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const AudioCtx =
+      (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext)) ||
+      (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext));
     if (!AudioCtx) return null;
 
     try {
       ctx = new AudioCtx();
+      maxFreq = Math.min(18000, Math.max(4000, (ctx.sampleRate || 44100) * 0.45));
+
       masterGain = ctx.createGain();
       masterGain.gain.value = muted ? 0 : 1;
 
       if (typeof ctx.createDynamicsCompressor === 'function') {
         limiter = ctx.createDynamicsCompressor();
-        limiter.threshold.value = -8;
-        limiter.knee.value = 12;
-        limiter.ratio.value = 6;
-        limiter.attack.value = 0.003;
+        limiter.threshold.value = -10;
+        limiter.knee.value = 14;
+        limiter.ratio.value = 8;
+        limiter.attack.value = 0.002;
         limiter.release.value = 0.12;
         masterGain.connect(limiter);
         limiter.connect(ctx.destination);
@@ -199,42 +255,148 @@ export function createAudioEngine() {
     return Boolean(ctx && masterGain && !muted && ctx.state === 'running');
   }
 
-  function scheduleCleanup(nodes, primarySource, durationSeconds) {
-    let cleaned = false;
+  // Soft active-voice cap + per-event cooldown guard.
+  // Returns gain multiplier in (0, 1] when allowed, or 0 when throttled/dropped.
+  // priority: 0 = footstep, 1 = dash/throw/hit, 2 = explosion/pickup
+  function acquireVoiceBudget(kind, now, priority = 1) {
+    const cooldown = EVENT_COOLDOWNS[kind] || 0;
+    const prev = lastTriggerTime[kind];
+    if (prev >= 0 && now >= prev && now - prev < cooldown) {
+      return 0;
+    }
+
+    if (priority === 0 && activeVoices >= SOFT_VOICE_CAP + 4) {
+      return 0;
+    }
+    if (priority <= 1 && activeVoices >= HARD_VOICE_CAP) {
+      return 0;
+    }
+    if (activeVoices >= HARD_VOICE_CAP + 4) {
+      return 0;
+    }
+
+    lastTriggerTime[kind] = now;
+
+    if (activeVoices <= SOFT_VOICE_CAP) {
+      return 1;
+    }
+    const over = activeVoices - SOFT_VOICE_CAP;
+    const span = Math.max(1, HARD_VOICE_CAP - SOFT_VOICE_CAP + 4);
+    return clamp(1 - (over / span) * 0.62, 0.38, 1);
+  }
+
+  // Apply click-free ADSR-like one-shot envelope ending cleanly at 0 before stop().
+  function applyOneShotEnvelope(gainParam, start, attackSec, peakGain, releaseEnd) {
+    const safePeak = safeExp(peakGain);
+    const attackEnd = Math.max(start + 0.002, Math.min(start + attackSec, releaseEnd - 0.004));
+    const decayEnd = Math.max(attackEnd + 0.004, releaseEnd);
+    gainParam.setValueAtTime(MIN_EXP_VALUE, start);
+    gainParam.linearRampToValueAtTime(safePeak, attackEnd);
+    gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, decayEnd);
+    gainParam.linearRampToValueAtTime(0, decayEnd + 0.004);
+    return decayEnd + 0.008;
+  }
+
+  // Tracks every source + downstream node chain for a single SFX event so that:
+  // 1) Each OscillatorNode / AudioBufferSourceNode disconnects itself and its
+  //    downstream BiquadFilterNode / GainNode immediately on its own onended.
+  // 2) Shared buses (e.g. stepBus) disconnect once all feeding sources end.
+  // 3) Fallback timer guarantees zero memory/voice leaks even if onended never fires.
+  // 4) abort() cleans up all partially built nodes if an error occurs mid-setup.
+  function createVoiceSession(sharedNodes = []) {
+    const branches = [];
+    const shared = sharedNodes.slice();
+    let pendingSources = 0;
+    let sharedCleaned = false;
     let fallbackTimer = null;
 
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
+    function cleanupShared() {
+      if (sharedCleaned) return;
+      sharedCleaned = true;
       if (fallbackTimer !== null) {
         clearTimeout(fallbackTimer);
         fallbackTimer = null;
       }
-      if (primarySource) {
-        try {
-          primarySource.onended = null;
-        } catch (_) {
-          // Ignore cleanup errors on stopped nodes.
-        }
+      for (let i = 0; i < shared.length; i++) {
+        safeDisconnect(shared[i]);
       }
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-        if (!node) continue;
-        try {
-          node.disconnect();
-        } catch (_) {
-          // Already disconnected or unsupported.
-        }
-      }
-      nodes.length = 0;
-    };
-
-    if (primarySource) {
-      primarySource.onended = cleanup;
+      shared.length = 0;
     }
 
-    const timeoutMs = Math.ceil((durationSeconds + 0.15) * 1000);
-    fallbackTimer = setTimeout(cleanup, timeoutMs);
+    function finalizeBranch(branch) {
+      if (branch.cleaned) return;
+      branch.cleaned = true;
+      if (branch.source) {
+        try {
+          branch.source.onended = null;
+        } catch (_) {
+          // Ignore on already-released nodes.
+        }
+        safeDisconnect(branch.source);
+      }
+      for (let i = 0; i < branch.nodes.length; i++) {
+        safeDisconnect(branch.nodes[i]);
+      }
+      branch.nodes.length = 0;
+      if (branch.counted) {
+        branch.counted = false;
+        activeVoices = Math.max(0, activeVoices - 1);
+      }
+      pendingSources = Math.max(0, pendingSources - 1);
+      if (pendingSources === 0) {
+        cleanupShared();
+      }
+    }
+
+    function registerSource(source, branchNodes) {
+      const branch = {
+        source,
+        nodes: branchNodes,
+        cleaned: false,
+        counted: true,
+      };
+      branches.push(branch);
+      pendingSources += 1;
+      activeVoices += 1;
+      source.onended = () => finalizeBranch(branch);
+      return branch;
+    }
+
+    function armFallback(maxDurationSeconds) {
+      if (pendingSources === 0) {
+        cleanupShared();
+        return;
+      }
+      const timeoutMs = Math.max(80, Math.ceil((maxDurationSeconds + 0.18) * 1000));
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        for (let i = 0; i < branches.length; i++) {
+          finalizeBranch(branches[i]);
+        }
+        cleanupShared();
+      }, timeoutMs);
+      if (fallbackTimer && typeof fallbackTimer.unref === 'function') {
+        fallbackTimer.unref();
+      }
+    }
+
+    function abort() {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      for (let i = 0; i < branches.length; i++) {
+        safeStop(branches[i].source);
+        finalizeBranch(branches[i]);
+      }
+      cleanupShared();
+    }
+
+    return {
+      registerSource,
+      armFallback,
+      abort,
+    };
   }
 
   function createNoiseSource(usePink) {
@@ -268,8 +430,10 @@ export function createAudioEngine() {
     if (ctx && masterGain) {
       try {
         const now = ctx.currentTime;
+        const current = clamp(masterGain.gain.value, 0, 1);
         masterGain.gain.cancelScheduledValues(now);
-        masterGain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.015);
+        masterGain.gain.setValueAtTime(current, now);
+        masterGain.gain.linearRampToValueAtTime(muted ? 0 : 1, now + 0.025);
       } catch (_) {
         masterGain.gain.value = muted ? 0 : 1;
       }
@@ -280,11 +444,19 @@ export function createAudioEngine() {
     return muted;
   }
 
+  function getActiveVoiceCount() {
+    return activeVoices;
+  }
+
   function playFootstep(biome = 'loop', isSprinting = false) {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
+      const gainScale = acquireVoiceBudget('footstep', now, 0);
+      if (gainScale <= 0) return;
+
       const key = String(biome || 'loop').toLowerCase();
       const profile = BIOME_FOOTSTEP_PROFILES[key] || BIOME_FOOTSTEP_PROFILES.loop;
       const sprinting = Boolean(isSprinting);
@@ -293,33 +465,30 @@ export function createAudioEngine() {
       stepParity = 1 - stepParity;
       const parityFactor = stepParity === 0 ? 0.97 : 1.03;
 
-      // Sprinting: shorter, tighter burst (35-43ms), higher bandpass cutoff, lighter gain.
-      // Walking: soft crisp burst (40-54ms), subtle low thump, gain strictly <= 0.06.
+      // Sprinting: shorter, tighter burst (35-44ms), higher bandpass cutoff, lighter gain.
+      // Walking: soft crisp burst (40-55ms), subtle low thump, gain strictly <= 0.06.
       const baseDur = sprinting ? profile.duration * 0.8 : profile.duration;
       const duration = clamp(baseDur * randRange(0.94, 1.06), 0.035, sprinting ? 0.044 : 0.055);
 
-      const peakGain = sprinting
-        ? randRange(0.032, 0.042) // Strictly <= 0.045
-        : randRange(0.042, 0.055); // Strictly <= 0.060
+      const peakGain = (sprinting ? randRange(0.032, 0.042) : randRange(0.042, 0.055)) * gainScale;
 
       const pitchJitter = sprinting
         ? randRange(0.92, 1.1) * parityFactor
         : randRange(0.95, 1.05) * parityFactor;
 
       const cutoffMultiplier = sprinting ? 1.22 : 1.0;
-      const filterFreq = clamp(profile.filterFreq * cutoffMultiplier * pitchJitter, 420, 6800);
+      const filterFreq = safeFreq(clamp(profile.filterFreq * cutoffMultiplier * pitchJitter, 420, 6800));
 
       // Reduce low-end thump further when sprinting so rapid steps never thud.
       const thumpWeight = sprinting ? profile.thumpWeight * 0.52 : profile.thumpWeight;
       const noiseWeight = clamp(1 - thumpWeight, 0.65, 0.94);
 
-      const nodes = [];
-
       // Dedicated step bus guarantees combined output never exceeds the target peak gain.
       const stepBus = ctx.createGain();
-      stepBus.gain.setValueAtTime(peakGain, now);
+      stepBus.gain.setValueAtTime(safeExp(peakGain), now);
       stepBus.connect(masterGain);
-      nodes.push(stepBus);
+
+      session = createVoiceSession([stepBus]);
 
       // Layer 1: Gentle bandpass-filtered short noise burst (35-55ms).
       const { src: noiseSrc, offset } = createNoiseSource(profile.usePink);
@@ -329,160 +498,281 @@ export function createAudioEngine() {
       bandpass.Q.setValueAtTime(sprinting ? profile.filterQ * 1.08 : profile.filterQ, now);
 
       const noiseGain = ctx.createGain();
-      const attack = sprinting ? 0.0035 : 0.005;
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.linearRampToValueAtTime(noiseWeight, now + attack);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      const noiseStop = applyOneShotEnvelope(
+        noiseGain.gain,
+        now,
+        sprinting ? 0.0035 : 0.005,
+        noiseWeight,
+        now + duration
+      );
 
       noiseSrc.connect(bandpass);
       bandpass.connect(noiseGain);
       noiseGain.connect(stepBus);
-      nodes.push(noiseSrc, bandpass, noiseGain);
+      session.registerSource(noiseSrc, [bandpass, noiseGain]);
 
-      // Layer 2: Very soft low-end thump.
-      const thumpOsc = ctx.createOscillator();
-      thumpOsc.type = 'sine';
-      const thumpDur = Math.min(duration * 0.85, sprinting ? 0.032 : 0.044);
-      const thumpStart = profile.thumpStart * (sprinting ? 1.12 : 1.0) * pitchJitter;
-      const thumpEnd = profile.thumpEnd * (sprinting ? 1.08 : 1.0);
-      thumpOsc.frequency.setValueAtTime(thumpStart, now);
-      thumpOsc.frequency.exponentialRampToValueAtTime(Math.max(35, thumpEnd), now + thumpDur);
+      // Layer 2: Very soft low-end thump (skipped under heavy voice pressure to save CPU).
+      let thumpOsc = null;
+      let thumpStop = noiseStop;
+      if (activeVoices < SOFT_VOICE_CAP) {
+        thumpOsc = ctx.createOscillator();
+        thumpOsc.type = 'sine';
+        const thumpDur = Math.min(duration * 0.85, sprinting ? 0.032 : 0.044);
+        const thumpStart = safeFreq(profile.thumpStart * (sprinting ? 1.12 : 1.0) * pitchJitter);
+        const thumpEnd = safeFreq(Math.max(35, profile.thumpEnd * (sprinting ? 1.08 : 1.0)));
+        thumpOsc.frequency.setValueAtTime(thumpStart, now);
+        thumpOsc.frequency.exponentialRampToValueAtTime(thumpEnd, now + thumpDur);
 
-      const thumpGain = ctx.createGain();
-      thumpGain.gain.setValueAtTime(0.0001, now);
-      thumpGain.gain.linearRampToValueAtTime(thumpWeight, now + 0.004);
-      thumpGain.gain.exponentialRampToValueAtTime(0.0001, now + thumpDur);
+        const thumpGain = ctx.createGain();
+        thumpStop = applyOneShotEnvelope(thumpGain.gain, now, 0.004, thumpWeight, now + thumpDur);
 
-      thumpOsc.connect(thumpGain);
-      thumpGain.connect(stepBus);
-      nodes.push(thumpOsc, thumpGain);
+        thumpOsc.connect(thumpGain);
+        thumpGain.connect(stepBus);
+        session.registerSource(thumpOsc, [thumpGain]);
+      }
 
-      const endTime = now + duration + 0.01;
-      scheduleCleanup(nodes, noiseSrc, duration + 0.02);
+      session.armFallback(Math.max(noiseStop, thumpStop) - now);
       noiseSrc.start(now, offset);
-      noiseSrc.stop(endTime);
-      thumpOsc.start(now);
-      thumpOsc.stop(now + thumpDur + 0.008);
+      noiseSrc.stop(noiseStop);
+      if (thumpOsc) {
+        thumpOsc.start(now);
+        thumpOsc.stop(thumpStop);
+      }
     } catch (_) {
-      // Never throw from audio playback.
+      if (session) session.abort();
     }
   }
 
   function playDash() {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
+      const gainScale = acquireVoiceBudget('dash', now, 1);
+      if (gainScale <= 0) return;
+
       const duration = 0.21;
-      const nodes = [];
+      session = createVoiceSession();
 
       // Layer 1: Aerodynamic swept bandpass noise whoosh.
       const { src: noiseSrc, offset } = createNoiseSource(true);
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
       filter.Q.setValueAtTime(1.55, now);
-      filter.frequency.setValueAtTime(380, now);
-      filter.frequency.exponentialRampToValueAtTime(1750, now + 0.055);
-      filter.frequency.exponentialRampToValueAtTime(620, now + duration);
+      filter.frequency.setValueAtTime(safeFreq(380), now);
+      filter.frequency.exponentialRampToValueAtTime(safeFreq(1750), now + 0.055);
+      filter.frequency.exponentialRampToValueAtTime(safeFreq(620), now + duration);
 
       const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.linearRampToValueAtTime(0.15, now + 0.024);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      const noiseStop = applyOneShotEnvelope(
+        noiseGain.gain,
+        now,
+        0.024,
+        0.15 * gainScale,
+        now + duration
+      );
 
       noiseSrc.connect(filter);
       filter.connect(noiseGain);
       noiseGain.connect(masterGain);
-      nodes.push(noiseSrc, filter, noiseGain);
+      session.registerSource(noiseSrc, [filter, noiseGain]);
 
       // Layer 2: Subtle kinetic pitch glide.
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       const oscDur = 0.13;
-      osc.frequency.setValueAtTime(240, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.045);
-      osc.frequency.exponentialRampToValueAtTime(170, now + oscDur);
+      osc.frequency.setValueAtTime(safeFreq(240), now);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq(520), now + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq(170), now + oscDur);
 
       const oscGain = ctx.createGain();
-      oscGain.gain.setValueAtTime(0.0001, now);
-      oscGain.gain.linearRampToValueAtTime(0.05, now + 0.015);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + oscDur);
+      const oscStop = applyOneShotEnvelope(
+        oscGain.gain,
+        now,
+        0.015,
+        0.05 * gainScale,
+        now + oscDur
+      );
 
       osc.connect(oscGain);
       oscGain.connect(masterGain);
-      nodes.push(osc, oscGain);
+      session.registerSource(osc, [oscGain]);
 
-      const endTime = now + duration + 0.015;
-      scheduleCleanup(nodes, noiseSrc, duration + 0.02);
+      session.armFallback(Math.max(noiseStop, oscStop) - now);
       noiseSrc.start(now, offset);
-      noiseSrc.stop(endTime);
+      noiseSrc.stop(noiseStop);
       osc.start(now);
-      osc.stop(now + oscDur + 0.01);
+      osc.stop(oscStop);
     } catch (_) {
-      // Safe no-op on audio error.
+      if (session) session.abort();
     }
   }
 
   function playThrow() {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
+      const gainScale = acquireVoiceBudget('throw', now, 1);
+      if (gainScale <= 0) return;
+
       const duration = 0.115;
-      const nodes = [];
+      session = createVoiceSession();
 
       // Layer 1: Crisp whip-air release burst.
       const { src: noiseSrc, offset } = createNoiseSource(false);
       const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
       filter.Q.setValueAtTime(2.1, now);
-      filter.frequency.setValueAtTime(880 * randRange(0.94, 1.06), now);
-      filter.frequency.exponentialRampToValueAtTime(2650, now + duration * 0.85);
+      filter.frequency.setValueAtTime(safeFreq(880 * randRange(0.94, 1.06)), now);
+      filter.frequency.exponentialRampToValueAtTime(safeFreq(2650), now + duration * 0.85);
 
       const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.linearRampToValueAtTime(0.11, now + 0.014);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      const noiseStop = applyOneShotEnvelope(
+        noiseGain.gain,
+        now,
+        0.014,
+        0.11 * gainScale,
+        now + duration
+      );
 
       noiseSrc.connect(filter);
       filter.connect(noiseGain);
       noiseGain.connect(masterGain);
-      nodes.push(noiseSrc, filter, noiseGain);
+      session.registerSource(noiseSrc, [filter, noiseGain]);
 
       // Layer 2: Short tactile flick transient.
       const osc = ctx.createOscillator();
       osc.type = 'triangle';
       const oscDur = 0.075;
-      osc.frequency.setValueAtTime(410 * randRange(0.95, 1.05), now);
-      osc.frequency.exponentialRampToValueAtTime(165, now + oscDur);
+      osc.frequency.setValueAtTime(safeFreq(410 * randRange(0.95, 1.05)), now);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq(165), now + oscDur);
 
       const oscGain = ctx.createGain();
-      oscGain.gain.setValueAtTime(0.0001, now);
-      oscGain.gain.linearRampToValueAtTime(0.06, now + 0.008);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + oscDur);
+      const oscStop = applyOneShotEnvelope(
+        oscGain.gain,
+        now,
+        0.008,
+        0.06 * gainScale,
+        now + oscDur
+      );
 
       osc.connect(oscGain);
       oscGain.connect(masterGain);
-      nodes.push(osc, oscGain);
+      session.registerSource(osc, [oscGain]);
 
-      const endTime = now + duration + 0.01;
-      scheduleCleanup(nodes, noiseSrc, duration + 0.02);
+      session.armFallback(Math.max(noiseStop, oscStop) - now);
       noiseSrc.start(now, offset);
-      noiseSrc.stop(endTime);
+      noiseSrc.stop(noiseStop);
       osc.start(now);
-      osc.stop(now + oscDur + 0.01);
+      osc.stop(oscStop);
     } catch (_) {
-      // Safe no-op on audio error.
+      if (session) session.abort();
     }
   }
 
   function playExplosion(type = 'frag') {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
-      const kind = String(type || 'frag').toLowerCase();
-      const nodes = [];
+      const gainScale = acquireVoiceBudget('explosion', now, 2);
+      if (gainScale <= 0) return;
+
+      // Support numeric intensity arguments (e.g. mob death calls from pve-combat.js).
+      let kind = 'frag';
+      let levelScale = gainScale;
+      if (typeof type === 'number' && Number.isFinite(type)) {
+        kind = type < 0.75 ? 'small' : 'frag';
+        levelScale *= clamp(type, 0.35, 1.15);
+      } else {
+        kind = String(type || 'frag').toLowerCase();
+      }
+
+      const underPressure = activeVoices >= SOFT_VOICE_CAP;
+      session = createVoiceSession();
+
+      if (kind === 'flashbang' || kind === 'flash' || kind === 'stun') {
+        const duration = 0.28;
+
+        // Sharp concussive air snap.
+        const { src: noiseSrc, offset } = createNoiseSource(false);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.setValueAtTime(1.3, now);
+        bp.frequency.setValueAtTime(safeFreq(3800), now);
+        bp.frequency.exponentialRampToValueAtTime(safeFreq(950), now + duration);
+
+        const noiseGain = ctx.createGain();
+        const noiseStop = applyOneShotEnvelope(
+          noiseGain.gain,
+          now,
+          0.004,
+          0.19 * levelScale,
+          now + duration
+        );
+
+        noiseSrc.connect(bp);
+        bp.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        session.registerSource(noiseSrc, [bp, noiseGain]);
+
+        // Tight pressure punch.
+        const pop = ctx.createOscillator();
+        pop.type = 'sine';
+        pop.frequency.setValueAtTime(safeFreq(220), now);
+        pop.frequency.exponentialRampToValueAtTime(safeFreq(52), now + 0.14);
+
+        const popGain = ctx.createGain();
+        const popStop = applyOneShotEnvelope(
+          popGain.gain,
+          now,
+          0.003,
+          0.18 * levelScale,
+          now + 0.14
+        );
+
+        pop.connect(popGain);
+        popGain.connect(masterGain);
+        session.registerSource(pop, [popGain]);
+
+        // Subtle high shimmer (gentle, non-piercing flash cue).
+        let ring = null;
+        let ringStop = noiseStop;
+        if (!underPressure) {
+          ring = ctx.createOscillator();
+          ring.type = 'sine';
+          ring.frequency.setValueAtTime(safeFreq(2450), now);
+          ring.frequency.exponentialRampToValueAtTime(safeFreq(1850), now + 0.24);
+
+          const ringGain = ctx.createGain();
+          ringStop = applyOneShotEnvelope(
+            ringGain.gain,
+            now,
+            0.006,
+            0.032 * levelScale,
+            now + 0.24
+          );
+
+          ring.connect(ringGain);
+          ringGain.connect(masterGain);
+          session.registerSource(ring, [ringGain]);
+        }
+
+        session.armFallback(Math.max(noiseStop, popStop, ringStop) - now);
+        noiseSrc.start(now, offset);
+        noiseSrc.stop(noiseStop);
+        pop.start(now);
+        pop.stop(popStop);
+        if (ring) {
+          ring.start(now);
+          ring.stop(ringStop);
+        }
+        return;
+      }
 
       if (kind === 'emp' || kind === 'electric' || kind === 'shock') {
         const duration = 0.36;
@@ -490,107 +780,139 @@ export function createAudioEngine() {
         // Resonant electric zap sweep.
         const osc = ctx.createOscillator();
         osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(860, now);
-        osc.frequency.exponentialRampToValueAtTime(58, now + duration * 0.9);
+        osc.frequency.setValueAtTime(safeFreq(860), now);
+        osc.frequency.exponentialRampToValueAtTime(safeFreq(58), now + duration * 0.9);
 
         const oscFilter = ctx.createBiquadFilter();
         oscFilter.type = 'lowpass';
         oscFilter.Q.setValueAtTime(4.5, now);
-        oscFilter.frequency.setValueAtTime(2800, now);
-        oscFilter.frequency.exponentialRampToValueAtTime(220, now + duration);
+        oscFilter.frequency.setValueAtTime(safeFreq(2800), now);
+        oscFilter.frequency.exponentialRampToValueAtTime(safeFreq(220), now + duration);
 
         const oscGain = ctx.createGain();
-        oscGain.gain.setValueAtTime(0.0001, now);
-        oscGain.gain.linearRampToValueAtTime(0.16, now + 0.008);
-        oscGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        const oscStop = applyOneShotEnvelope(
+          oscGain.gain,
+          now,
+          0.008,
+          0.16 * levelScale,
+          now + duration
+        );
 
         osc.connect(oscFilter);
         oscFilter.connect(oscGain);
         oscGain.connect(masterGain);
-        nodes.push(osc, oscFilter, oscGain);
+        session.registerSource(osc, [oscFilter, oscGain]);
 
         // High-frequency crackle burst.
         const { src: noiseSrc, offset } = createNoiseSource(false);
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.Q.setValueAtTime(3.2, now);
-        bp.frequency.setValueAtTime(3400, now);
-        bp.frequency.exponentialRampToValueAtTime(520, now + duration);
+        bp.frequency.setValueAtTime(safeFreq(3400), now);
+        bp.frequency.exponentialRampToValueAtTime(safeFreq(520), now + duration);
 
         const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.0001, now);
-        noiseGain.gain.linearRampToValueAtTime(0.14, now + 0.01);
-        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        const noiseStop = applyOneShotEnvelope(
+          noiseGain.gain,
+          now,
+          0.01,
+          0.14 * levelScale,
+          now + duration
+        );
 
         noiseSrc.connect(bp);
         bp.connect(noiseGain);
         noiseGain.connect(masterGain);
-        nodes.push(noiseSrc, bp, noiseGain);
+        session.registerSource(noiseSrc, [bp, noiseGain]);
 
-        scheduleCleanup(nodes, noiseSrc, duration + 0.03);
+        session.armFallback(Math.max(oscStop, noiseStop) - now);
         osc.start(now);
-        osc.stop(now + duration + 0.01);
+        osc.stop(oscStop);
         noiseSrc.start(now, offset);
-        noiseSrc.stop(now + duration + 0.015);
+        noiseSrc.stop(noiseStop);
         return;
       }
 
       if (kind === 'frost' || kind === 'cryo' || kind === 'ice') {
         const duration = 0.34;
+        let maxStop = now + duration;
 
         // Crystalline highpass burst.
         const { src: noiseSrc, offset } = createNoiseSource(false);
         const hp = ctx.createBiquadFilter();
         hp.type = 'bandpass';
         hp.Q.setValueAtTime(1.4, now);
-        hp.frequency.setValueAtTime(3600, now);
-        hp.frequency.exponentialRampToValueAtTime(1150, now + duration);
+        hp.frequency.setValueAtTime(safeFreq(3600), now);
+        hp.frequency.exponentialRampToValueAtTime(safeFreq(1150), now + duration);
 
         const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.0001, now);
-        noiseGain.gain.linearRampToValueAtTime(0.16, now + 0.006);
-        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        const noiseStop = applyOneShotEnvelope(
+          noiseGain.gain,
+          now,
+          0.006,
+          0.16 * levelScale,
+          now + duration
+        );
+        if (noiseStop > maxStop) maxStop = noiseStop;
 
         noiseSrc.connect(hp);
         hp.connect(noiseGain);
         noiseGain.connect(masterGain);
-        nodes.push(noiseSrc, hp, noiseGain);
+        session.registerSource(noiseSrc, [hp, noiseGain]);
 
-        // Shimmering ice-shard harmonics.
-        const freqs = [1920, 2860, 3980];
+        // Shimmering ice-shard harmonics (each tracked independently on its own onended).
+        const freqs = underPressure ? [1920] : [1920, 2860, 3980];
+        const scheduledChimes = [];
         for (let i = 0; i < freqs.length; i++) {
           const chime = ctx.createOscillator();
           chime.type = 'sine';
-          chime.frequency.setValueAtTime(freqs[i] * randRange(0.97, 1.03), now);
+          chime.frequency.setValueAtTime(safeFreq(freqs[i] * randRange(0.97, 1.03)), now);
+
           const chimeGain = ctx.createGain();
-          chimeGain.gain.setValueAtTime(0.0001, now);
-          chimeGain.gain.linearRampToValueAtTime(0.045 / (i + 1), now + 0.005);
-          chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18 + i * 0.04);
+          const chimeStop = applyOneShotEnvelope(
+            chimeGain.gain,
+            now,
+            0.005,
+            (0.045 / (i + 1)) * levelScale,
+            now + 0.18 + i * 0.04
+          );
+          if (chimeStop > maxStop) maxStop = chimeStop;
+
           chime.connect(chimeGain);
           chimeGain.connect(masterGain);
-          chime.start(now);
-          chime.stop(now + 0.28 + i * 0.04);
-          nodes.push(chime, chimeGain);
+          session.registerSource(chime, [chimeGain]);
+          scheduledChimes.push({ osc: chime, stopAt: chimeStop });
         }
 
         // Tight sub thump.
         const sub = ctx.createOscillator();
         sub.type = 'sine';
-        sub.frequency.setValueAtTime(110, now);
-        sub.frequency.exponentialRampToValueAtTime(38, now + 0.18);
+        sub.frequency.setValueAtTime(safeFreq(110), now);
+        sub.frequency.exponentialRampToValueAtTime(safeFreq(38), now + 0.18);
+
         const subGain = ctx.createGain();
-        subGain.gain.setValueAtTime(0.0001, now);
-        subGain.gain.linearRampToValueAtTime(0.16, now + 0.005);
-        subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+        const subStop = applyOneShotEnvelope(
+          subGain.gain,
+          now,
+          0.005,
+          0.16 * levelScale,
+          now + 0.18
+        );
+        if (subStop > maxStop) maxStop = subStop;
+
         sub.connect(subGain);
         subGain.connect(masterGain);
-        sub.start(now);
-        sub.stop(now + 0.19);
-        nodes.push(sub, subGain);
+        session.registerSource(sub, [subGain]);
 
-        scheduleCleanup(nodes, noiseSrc, duration + 0.03);
+        session.armFallback(maxStop - now);
         noiseSrc.start(now, offset);
-        noiseSrc.stop(now + duration + 0.015);
+        noiseSrc.stop(noiseStop);
+        sub.start(now);
+        sub.stop(subStop);
+        for (let i = 0; i < scheduledChimes.length; i++) {
+          scheduledChimes[i].osc.start(now);
+          scheduledChimes[i].osc.stop(scheduledChimes[i].stopAt);
+        }
         return;
       }
 
@@ -602,37 +924,47 @@ export function createAudioEngine() {
         const filter = ctx.createBiquadFilter();
         filter.type = 'bandpass';
         filter.Q.setValueAtTime(0.9, now);
-        filter.frequency.setValueAtTime(920, now);
-        filter.frequency.exponentialRampToValueAtTime(240, now + duration);
+        filter.frequency.setValueAtTime(safeFreq(920), now);
+        filter.frequency.exponentialRampToValueAtTime(safeFreq(240), now + duration);
 
         const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.0001, now);
-        noiseGain.gain.linearRampToValueAtTime(0.22, now + 0.035);
-        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        const noiseStop = applyOneShotEnvelope(
+          noiseGain.gain,
+          now,
+          0.035,
+          0.22 * levelScale,
+          now + duration
+        );
 
         noiseSrc.connect(filter);
         filter.connect(noiseGain);
         noiseGain.connect(masterGain);
-        nodes.push(noiseSrc, filter, noiseGain);
+        session.registerSource(noiseSrc, [filter, noiseGain]);
 
         // Warm sub bloom.
         const sub = ctx.createOscillator();
         sub.type = 'sine';
-        sub.frequency.setValueAtTime(95, now);
-        sub.frequency.exponentialRampToValueAtTime(34, now + 0.3);
+        sub.frequency.setValueAtTime(safeFreq(95), now);
+        sub.frequency.exponentialRampToValueAtTime(safeFreq(34), now + 0.3);
+
         const subGain = ctx.createGain();
-        subGain.gain.setValueAtTime(0.0001, now);
-        subGain.gain.linearRampToValueAtTime(0.18, now + 0.015);
-        subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+        const subStop = applyOneShotEnvelope(
+          subGain.gain,
+          now,
+          0.015,
+          0.18 * levelScale,
+          now + 0.3
+        );
+
         sub.connect(subGain);
         subGain.connect(masterGain);
-        sub.start(now);
-        sub.stop(now + 0.32);
-        nodes.push(sub, subGain);
+        session.registerSource(sub, [subGain]);
 
-        scheduleCleanup(nodes, noiseSrc, duration + 0.03);
+        session.armFallback(Math.max(noiseStop, subStop) - now);
         noiseSrc.start(now, offset);
-        noiseSrc.stop(now + duration + 0.015);
+        noiseSrc.stop(noiseStop);
+        sub.start(now);
+        sub.stop(subStop);
         return;
       }
 
@@ -644,205 +976,239 @@ export function createAudioEngine() {
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.Q.setValueAtTime(1.2, now);
-        bp.frequency.setValueAtTime(1850, now);
-        bp.frequency.exponentialRampToValueAtTime(640, now + duration);
+        bp.frequency.setValueAtTime(safeFreq(1850), now);
+        bp.frequency.exponentialRampToValueAtTime(safeFreq(640), now + duration);
 
         const noiseGain = ctx.createGain();
-        noiseGain.gain.setValueAtTime(0.0001, now);
-        noiseGain.gain.linearRampToValueAtTime(0.15, now + 0.02);
-        noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+        const noiseStop = applyOneShotEnvelope(
+          noiseGain.gain,
+          now,
+          0.02,
+          0.15 * levelScale,
+          now + duration
+        );
 
         noiseSrc.connect(bp);
         bp.connect(noiseGain);
         noiseGain.connect(masterGain);
-        nodes.push(noiseSrc, bp, noiseGain);
+        session.registerSource(noiseSrc, [bp, noiseGain]);
 
         // Canister pop.
         const pop = ctx.createOscillator();
         pop.type = 'triangle';
-        pop.frequency.setValueAtTime(190, now);
-        pop.frequency.exponentialRampToValueAtTime(55, now + 0.09);
+        pop.frequency.setValueAtTime(safeFreq(190), now);
+        pop.frequency.exponentialRampToValueAtTime(safeFreq(55), now + 0.09);
+
         const popGain = ctx.createGain();
-        popGain.gain.setValueAtTime(0.0001, now);
-        popGain.gain.linearRampToValueAtTime(0.13, now + 0.004);
-        popGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+        const popStop = applyOneShotEnvelope(
+          popGain.gain,
+          now,
+          0.004,
+          0.13 * levelScale,
+          now + 0.09
+        );
+
         pop.connect(popGain);
         popGain.connect(masterGain);
-        pop.start(now);
-        pop.stop(now + 0.1);
-        nodes.push(pop, popGain);
+        session.registerSource(pop, [popGain]);
 
-        scheduleCleanup(nodes, noiseSrc, duration + 0.03);
+        session.armFallback(Math.max(noiseStop, popStop) - now);
         noiseSrc.start(now, offset);
-        noiseSrc.stop(now + duration + 0.015);
+        noiseSrc.stop(noiseStop);
+        pop.start(now);
+        pop.stop(popStop);
         return;
       }
 
       // Default / 'frag' / 'grenade' / 'small'
       const isSmall = kind === 'small' || kind === 'mini';
       const duration = isSmall ? 0.28 : 0.44;
-      const bodyGainLevel = isSmall ? 0.17 : 0.24;
-      const subGainLevel = isSmall ? 0.18 : 0.26;
+      const bodyGainLevel = (isSmall ? 0.17 : 0.24) * levelScale;
+      const subGainLevel = (isSmall ? 0.18 : 0.26) * levelScale;
 
       // Sub-bass punch drop.
       const sub = ctx.createOscillator();
       sub.type = 'sine';
       const subDur = isSmall ? 0.2 : 0.34;
-      sub.frequency.setValueAtTime(isSmall ? 130 : 115, now);
-      sub.frequency.exponentialRampToValueAtTime(28, now + subDur);
+      sub.frequency.setValueAtTime(safeFreq(isSmall ? 130 : 115), now);
+      sub.frequency.exponentialRampToValueAtTime(safeFreq(28), now + subDur);
 
       const subGain = ctx.createGain();
-      subGain.gain.setValueAtTime(0.0001, now);
-      subGain.gain.linearRampToValueAtTime(subGainLevel, now + 0.006);
-      subGain.gain.exponentialRampToValueAtTime(0.0001, now + subDur);
+      const subStop = applyOneShotEnvelope(subGain.gain, now, 0.006, subGainLevel, now + subDur);
 
       sub.connect(subGain);
       subGain.connect(masterGain);
-      nodes.push(sub, subGain);
+      session.registerSource(sub, [subGain]);
 
       // Swept lowpass noise roar.
       const { src: noiseSrc, offset } = createNoiseSource(true);
       const lowpass = ctx.createBiquadFilter();
       lowpass.type = 'lowpass';
       lowpass.Q.setValueAtTime(0.85, now);
-      lowpass.frequency.setValueAtTime(isSmall ? 1600 : 1350, now);
-      lowpass.frequency.exponentialRampToValueAtTime(160, now + duration);
+      lowpass.frequency.setValueAtTime(safeFreq(isSmall ? 1600 : 1350), now);
+      lowpass.frequency.exponentialRampToValueAtTime(safeFreq(160), now + duration);
 
       const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.linearRampToValueAtTime(bodyGainLevel, now + 0.008);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      const noiseStop = applyOneShotEnvelope(
+        noiseGain.gain,
+        now,
+        0.008,
+        bodyGainLevel,
+        now + duration
+      );
 
       noiseSrc.connect(lowpass);
       lowpass.connect(noiseGain);
       noiseGain.connect(masterGain);
-      nodes.push(noiseSrc, lowpass, noiseGain);
+      session.registerSource(noiseSrc, [lowpass, noiseGain]);
 
-      // Brief crisp crack transient.
-      const { src: crackSrc, offset: crackOffset } = createNoiseSource(false);
-      const crackFilter = ctx.createBiquadFilter();
-      crackFilter.type = 'bandpass';
-      crackFilter.Q.setValueAtTime(1.5, now);
-      crackFilter.frequency.setValueAtTime(2400, now);
+      // Brief crisp crack transient (skipped under high voice pressure).
+      let crackSrc = null;
+      let crackOffset = 0;
+      let crackStop = noiseStop;
+      if (!underPressure) {
+        const crackNoise = createNoiseSource(false);
+        crackSrc = crackNoise.src;
+        crackOffset = crackNoise.offset;
 
-      const crackGain = ctx.createGain();
-      crackGain.gain.setValueAtTime(0.0001, now);
-      crackGain.gain.linearRampToValueAtTime(isSmall ? 0.1 : 0.14, now + 0.003);
-      crackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.048);
+        const crackFilter = ctx.createBiquadFilter();
+        crackFilter.type = 'bandpass';
+        crackFilter.Q.setValueAtTime(1.5, now);
+        crackFilter.frequency.setValueAtTime(safeFreq(2400), now);
 
-      crackSrc.connect(crackFilter);
-      crackFilter.connect(crackGain);
-      crackGain.connect(masterGain);
-      nodes.push(crackSrc, crackFilter, crackGain);
+        const crackGain = ctx.createGain();
+        crackStop = applyOneShotEnvelope(
+          crackGain.gain,
+          now,
+          0.003,
+          (isSmall ? 0.1 : 0.14) * levelScale,
+          now + 0.048
+        );
 
-      scheduleCleanup(nodes, noiseSrc, duration + 0.03);
+        crackSrc.connect(crackFilter);
+        crackFilter.connect(crackGain);
+        crackGain.connect(masterGain);
+        session.registerSource(crackSrc, [crackFilter, crackGain]);
+      }
+
+      session.armFallback(Math.max(subStop, noiseStop, crackStop) - now);
       sub.start(now);
-      sub.stop(now + subDur + 0.015);
-      crackSrc.start(now, crackOffset);
-      crackSrc.stop(now + 0.055);
+      sub.stop(subStop);
       noiseSrc.start(now, offset);
-      noiseSrc.stop(now + duration + 0.015);
+      noiseSrc.stop(noiseStop);
+      if (crackSrc) {
+        crackSrc.start(now, crackOffset);
+        crackSrc.stop(crackStop);
+      }
     } catch (_) {
-      // Safe no-op on audio error.
+      if (session) session.abort();
     }
   }
 
   function playPickup(rarity = 'common') {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
+      const gainScale = acquireVoiceBudget('pickup', now, 2);
+      if (gainScale <= 0) return;
+
       const key = String(rarity || 'common').toLowerCase();
       const spec = RARITY_CHIMES[key] || RARITY_CHIMES.common;
-      const nodes = [];
+      const underPressure = activeVoices >= SOFT_VOICE_CAP;
 
+      session = createVoiceSession();
       const scheduledVoices = [];
-      let lastOsc = null;
-      let totalDuration = 0;
+      let maxStop = now;
 
       for (let i = 0; i < spec.notes.length; i++) {
         const start = now + i * spec.step;
         const noteDur = spec.decay + (i === spec.notes.length - 1 ? 0.06 : 0);
         const end = start + noteDur;
-        if (end - now > totalDuration) {
-          totalDuration = end - now;
-        }
 
         const osc = ctx.createOscillator();
         osc.type = spec.type;
-        osc.frequency.setValueAtTime(spec.notes[i], start);
+        osc.frequency.setValueAtTime(safeFreq(spec.notes[i]), start);
 
         const gain = ctx.createGain();
-        const noteGain = spec.gain * (0.85 + 0.15 * (i / Math.max(1, spec.notes.length - 1)));
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.linearRampToValueAtTime(noteGain, start + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, end);
+        const noteGain =
+          spec.gain *
+          (0.85 + 0.15 * (i / Math.max(1, spec.notes.length - 1))) *
+          gainScale;
+        const stopAt = applyOneShotEnvelope(gain.gain, start, 0.008, noteGain, end);
+        if (stopAt > maxStop) maxStop = stopAt;
 
         osc.connect(gain);
         gain.connect(masterGain);
+        session.registerSource(osc, [gain]);
+        scheduledVoices.push({ osc, start, stopAt });
 
-        nodes.push(osc, gain);
-        scheduledVoices.push({ osc, start, stopAt: end + 0.01 });
-        lastOsc = osc;
-
-        // Add subtle octave bell shimmer on rare+ pickups.
-        if (spec.shimmer && i === spec.notes.length - 1) {
+        // Add subtle octave bell shimmer on rare+ pickups (skip under heavy voice load).
+        if (!underPressure && spec.shimmer && i === spec.notes.length - 1) {
           const overtone = ctx.createOscillator();
           overtone.type = 'sine';
-          overtone.frequency.setValueAtTime(spec.notes[i] * 2, start);
+          overtone.frequency.setValueAtTime(safeFreq(spec.notes[i] * 2), start);
 
           const overtoneGain = ctx.createGain();
-          const overtoneEnd = end + 0.08;
-          if (overtoneEnd - now > totalDuration) {
-            totalDuration = overtoneEnd - now;
-          }
-          overtoneGain.gain.setValueAtTime(0.0001, start);
-          overtoneGain.gain.linearRampToValueAtTime(noteGain * 0.28, start + 0.012);
-          overtoneGain.gain.exponentialRampToValueAtTime(0.0001, overtoneEnd);
+          const overtoneStop = applyOneShotEnvelope(
+            overtoneGain.gain,
+            start,
+            0.012,
+            noteGain * 0.28,
+            end + 0.08
+          );
+          if (overtoneStop > maxStop) maxStop = overtoneStop;
 
           overtone.connect(overtoneGain);
           overtoneGain.connect(masterGain);
-
-          nodes.push(overtone, overtoneGain);
-          scheduledVoices.push({ osc: overtone, start, stopAt: overtoneEnd + 0.01 });
-          lastOsc = overtone;
+          session.registerSource(overtone, [overtoneGain]);
+          scheduledVoices.push({ osc: overtone, start, stopAt: overtoneStop });
         }
       }
 
-      scheduleCleanup(nodes, lastOsc, totalDuration + 0.03);
+      session.armFallback(maxStop - now);
       for (let i = 0; i < scheduledVoices.length; i++) {
         const v = scheduledVoices[i];
         v.osc.start(v.start);
         v.osc.stop(v.stopAt);
       }
     } catch (_) {
-      // Safe no-op on audio error.
+      if (session) session.abort();
     }
   }
 
-  function playHit() {
+  function playHit(intensity = 1) {
     if (!isReady()) return;
 
+    let session = null;
     try {
       const now = ctx.currentTime;
-      const nodes = [];
+      const gainScale = acquireVoiceBudget('hit', now, 1);
+      if (gainScale <= 0) return;
+
+      const scale =
+        gainScale *
+        (typeof intensity === 'number' && Number.isFinite(intensity)
+          ? clamp(intensity, 0.35, 1.35)
+          : 1);
+
       const pitch = randRange(0.92, 1.08);
+      session = createVoiceSession();
 
       // Layer 1: Tight low-mid impact thud.
       const thudDur = 0.088;
       const osc = ctx.createOscillator();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(175 * pitch, now);
-      osc.frequency.exponentialRampToValueAtTime(50, now + thudDur);
+      osc.frequency.setValueAtTime(safeFreq(175 * pitch), now);
+      osc.frequency.exponentialRampToValueAtTime(safeFreq(50), now + thudDur);
 
       const oscGain = ctx.createGain();
-      oscGain.gain.setValueAtTime(0.0001, now);
-      oscGain.gain.linearRampToValueAtTime(0.16, now + 0.004);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + thudDur);
+      const oscStop = applyOneShotEnvelope(oscGain.gain, now, 0.004, 0.16 * scale, now + thudDur);
 
       osc.connect(oscGain);
       oscGain.connect(masterGain);
-      nodes.push(osc, oscGain);
+      session.registerSource(osc, [oscGain]);
 
       // Layer 2: Crisp contact slap burst.
       const slapDur = 0.048;
@@ -850,25 +1216,29 @@ export function createAudioEngine() {
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
       bp.Q.setValueAtTime(1.4, now);
-      bp.frequency.setValueAtTime(1650 * pitch, now);
+      bp.frequency.setValueAtTime(safeFreq(1650 * pitch), now);
 
       const noiseGain = ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.linearRampToValueAtTime(0.1, now + 0.003);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + slapDur);
+      const noiseStop = applyOneShotEnvelope(
+        noiseGain.gain,
+        now,
+        0.003,
+        0.1 * scale,
+        now + slapDur
+      );
 
       noiseSrc.connect(bp);
       bp.connect(noiseGain);
       noiseGain.connect(masterGain);
-      nodes.push(noiseSrc, bp, noiseGain);
+      session.registerSource(noiseSrc, [bp, noiseGain]);
 
-      scheduleCleanup(nodes, osc, thudDur + 0.02);
+      session.armFallback(Math.max(oscStop, noiseStop) - now);
       noiseSrc.start(now, offset);
-      noiseSrc.stop(now + slapDur + 0.01);
+      noiseSrc.stop(noiseStop);
       osc.start(now);
-      osc.stop(now + thudDur + 0.01);
+      osc.stop(oscStop);
     } catch (_) {
-      // Safe no-op on audio error.
+      if (session) session.abort();
     }
   }
 
@@ -882,5 +1252,6 @@ export function createAudioEngine() {
     playExplosion,
     playPickup,
     playHit,
+    getActiveVoiceCount,
   };
 }

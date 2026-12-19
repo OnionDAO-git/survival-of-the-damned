@@ -18,12 +18,15 @@ mod feed;
 mod lobby;
 mod minimap;
 mod pressure;
+mod power;
+mod utility;
 mod overlays;
 mod status;
+mod throwables_hud;
 
 use bevy::prelude::*;
-use sotd_shared::consts::MAX_HP;
-use sotd_shared::protocol::{EsportsInfo, Health, Kills, Loadout, MatchInfo, MatchPhase, NetTransform, Player, PlayerState, ZoneInfo};
+use sotd_shared::consts::{MAX_HP, PICKUP_RANGE};
+use sotd_shared::protocol::{Downed, EsportsInfo, Health, Kills, Loadout, MatchInfo, MatchPhase, NetTransform, Player, PlayerChannel, PlayerChannelKind, PlayerState, Squad, ZoneInfo};
 
 use crate::common::{ClientConfig, LocalPlayer, SpectateTarget};
 
@@ -54,6 +57,10 @@ pub(crate) struct HudCtx {
     pub name: String,
     pub state: PlayerState,
     pub hp: f32,
+    pub downed_hp: Option<f32>,
+    pub channel: Option<(bool, f32, f32)>,
+    pub can_revive: bool,
+    pub squad: Option<u8>,
     pub loadout: Loadout,
     pub kills: u16,
     pub pos: Vec3,
@@ -111,7 +118,7 @@ pub(crate) struct BroadcastRoster {
 }
 
 pub(crate) fn broadcast_alive(state: PlayerState) -> bool {
-    matches!(state, PlayerState::Alive | PlayerState::Dropping)
+    matches!(state, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)
 }
 
 /// Deterministic, high-contrast player color used for broadcast chips and minimap dots.
@@ -139,6 +146,9 @@ impl Plugin for HudPlugin {
         feed::build(app);
         minimap::build(app);
         pressure::build(app);
+        power::build(app);
+        utility::build(app);
+        throwables_hud::build(app);
         overlays::build(app);
         if app.world().get_resource::<ClientConfig>().is_some_and(|config| config.broadcast) {
             app.init_resource::<BroadcastRoster>().add_systems(
@@ -172,21 +182,37 @@ fn gather_ctx(
     config: Res<ClientConfig>,
     spectate: Res<SpectateTarget>,
     local: Query<
-        (Entity, &Player, Option<&Health>, Option<&PlayerState>, Option<&Loadout>, Option<&Kills>, Option<&Transform>),
+        (
+            Entity,
+            &Player,
+            Option<&Health>,
+            Option<&PlayerState>,
+            Option<&Downed>,
+            Option<&PlayerChannel>,
+            Option<&Squad>,
+            Option<&Loadout>,
+            Option<&Kills>,
+            Option<&Transform>,
+        ),
         With<LocalPlayer>,
     >,
-    players: Query<(&Player, Option<&Transform>)>,
+    players: Query<(&Player, Option<&Transform>, Option<&Squad>, Option<&PlayerState>, Option<&Downed>)>,
     match_info: Query<&MatchInfo>,
     zone: Query<&ZoneInfo>,
     esports: Query<&EsportsInfo>,
 ) {
     let mut c = HudCtx::default();
-    if let Some((entity, player, health, state, loadout, kills, transform)) = local.iter().next() {
+    let mut local_client_id = None;
+    if let Some((entity, player, health, state, downed, channel, squad, loadout, kills, transform)) = local.iter().next() {
         c.has_local = true;
         c.local = Some(entity);
+        local_client_id = Some(player.client_id);
         c.name = player.name.clone();
         c.state = state.copied().unwrap_or_default();
         c.hp = health.map_or(MAX_HP, |h| h.0);
+        c.downed_hp = downed.map(|d| d.hp);
+        c.channel = channel.map(|channel| (matches!(&channel.kind, PlayerChannelKind::Revive), channel.progress, channel.total));
+        c.squad = squad.map(|s| s.0);
         c.loadout = loadout.copied().unwrap_or_default();
         c.kills = kills.map_or(0, |k| k.0);
         if let Some(t) = transform {
@@ -201,12 +227,21 @@ fn gather_ctx(
     }
     let target = if config.broadcast { spectate.0 } else { spectate.0.filter(|e| Some(*e) != c.local) };
     if let Some(target) = target
-        && let Ok((player, transform)) = players.get(target)
+        && let Ok((player, transform, _, _, _)) = players.get(target)
     {
         c.spectating_name = Some(player.name.clone());
         if let Some(t) = transform {
             c.view_pos = Some((t.translation, yaw_of(t)));
         }
+    }
+    if c.state == PlayerState::Alive && c.channel.is_none() {
+        c.can_revive = players.iter().any(|(player, transform, squad, state, downed)| {
+            Some(player.client_id) != local_client_id
+                && squad.is_some_and(|squad| Some(squad.0) == c.squad)
+                && state.is_some_and(|state| *state == PlayerState::Downed)
+                && downed.is_some()
+                && transform.is_some_and(|t| t.translation.distance(c.pos) <= PICKUP_RANGE + 0.5)
+        });
     }
     if let Some(info) = match_info.iter().next() {
         c.phase = Some(info.phase.clone());

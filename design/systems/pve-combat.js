@@ -6,7 +6,8 @@ export function createPveCombatSystem(
   scene,
   terrainHeight,
   vfxEngine = null,
-  audioEngine = null
+  audioEngine = null,
+  options = null
 ) {
   const sampleY = typeof terrainHeight === 'function' ? terrainHeight : () => 0.9;
 
@@ -15,9 +16,9 @@ export function createPveCombatSystem(
   // ---------------------------------------------------------------------------
   const SAFE_ZONE_RADIUS = 22.6; // Strictly outside Chicago Loop + Moat (r > 22.5)
   const ISLAND_MAX_RADIUS = 53.5;
-  const AGGRO_RANGE = 14.0;
-  const LEASH_RANGE = 21.0;
-  const RESPAWN_SECONDS = 15.0;
+  const AGGRO_RANGE = 16.0;
+  const LEASH_RANGE = 24.0;
+  const RESPAWN_SECONDS = 12.5;
   const HIT_FLASH_DURATION = 0.22;
   const KNOCKBACK_DAMPING = 7.5;
   const GRAVITY = 26.0;
@@ -30,8 +31,22 @@ export function createPveCombatSystem(
   const LUNGE_TOTAL_DURATION =
     LUNGE_WINDUP_DURATION + LUNGE_ACTIVE_DURATION + LUNGE_RECOVER_DURATION;
 
+  // Ranged/tactical mob grenade throw parameters
+  const MOB_THROW_MIN_RANGE = 10.0;
+  const MOB_THROW_MAX_RANGE = 26.0;
+  const MOB_THROW_COOLDOWN_MIN = 8.0;
+  const MOB_THROW_COOLDOWN_MAX = 14.0;
+  const MOB_THROW_WINDUP_DURATION = 0.55;
+  const GLOBAL_MOB_THROW_SPACING = 1.2;
+
   function clamp(v, lo, hi) {
     return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function computeAoEFalloff(dist, radius) {
+    if (!(radius > 0) || !Number.isFinite(dist)) return 0;
+    const d = Math.max(0, dist);
+    return d >= radius ? 0 : (Math.pow(1 - d / radius, 1.35) * 0.85 + 0.15);
   }
 
   function smoothstep(edge0, edge1, x) {
@@ -58,7 +73,47 @@ export function createPveCombatSystem(
   const mobs = [];
   const attachedAuras = [];
   let totalKills = 0;
+  let totalEnemyThrows = 0;
   let nearestMobDist = Infinity;
+  let globalThrowSpacingTimer = 0;
+
+  let linkedThrowables = null;
+  let onMobThrowCallback = null;
+
+  function parseThrowHook(input) {
+    if (!input) return { onMobThrow: null, throwablesSystem: null };
+    if (typeof input === 'function') {
+      return { onMobThrow: input, throwablesSystem: null };
+    }
+    if (typeof input === 'object') {
+      if (typeof input.throwEnemyGrenade === 'function') {
+        return { onMobThrow: null, throwablesSystem: input };
+      }
+      return {
+        onMobThrow: typeof input.onMobThrow === 'function' ? input.onMobThrow : null,
+        throwablesSystem:
+          input.throwablesSystem && typeof input.throwablesSystem.throwEnemyGrenade === 'function'
+            ? input.throwablesSystem
+            : null
+      };
+    }
+    return { onMobThrow: null, throwablesSystem: null };
+  }
+
+  function setThrowablesSystem(sys) {
+    linkedThrowables =
+      sys && typeof sys.throwEnemyGrenade === 'function' ? sys : null;
+  }
+
+  function setOnMobThrow(cb) {
+    onMobThrowCallback = typeof cb === 'function' ? cb : null;
+  }
+
+  if (options) {
+    const parsed = parseThrowHook(options);
+    if (parsed.throwablesSystem) linkedThrowables = parsed.throwablesSystem;
+    if (parsed.onMobThrow) onMobThrowCallback = parsed.onMobThrow;
+  }
 
   // Reusable scratch vectors to avoid per-frame allocations
   const _tmpPos = new THREE.Vector3();
@@ -1235,6 +1290,10 @@ export function createPveCombatSystem(
       bankScale: 0.8,
       lungeHop: 3.8,
       lungeImpulse: 6.6,
+      canThrowGrenades: true,
+      throwTypes: ['flashbang', 'frag'],
+      throwCooldownRange: [11.0, 14.0],
+      throwTelegraphColor: 0x38bdf8,
       build: buildYetiMesh
     },
     sand_ninja: {
@@ -1248,6 +1307,10 @@ export function createPveCombatSystem(
       bankScale: 1.35,
       lungeHop: 5.4,
       lungeImpulse: 9.2,
+      canThrowGrenades: true,
+      throwTypes: ['frag', 'flashbang', 'molotov'],
+      throwCooldownRange: [8.0, 12.0],
+      throwTelegraphColor: 0xf59e0b,
       build: buildSandNinjaMesh
     },
     dune_stalker: {
@@ -1287,39 +1350,51 @@ export function createPveCombatSystem(
       bankScale: 1.15,
       lungeHop: 4.8,
       lungeImpulse: 8.2,
+      canThrowGrenades: true,
+      throwTypes: ['molotov', 'frag'],
+      throwCooldownRange: [8.5, 13.5],
+      throwTelegraphColor: 0x84cc16,
       build: buildGlowingGhoulMesh
     }
   };
 
-  // Exact 16-mob roster:
-  // Forest (West): 2 Raptors + 2 Sabretooths
-  // Snow (North): 2 Polar Bears + 2 Yetis
-  // Desert (South): 3 Sand Ninjas + 1 Dune Stalker
-  // Wasteland (East): 2 Zombies + 2 Glowing Ghouls
+  // Expanded 24-mob roster (6 active creatures per outer biome for strong frontier presence):
+  // Forest (West): 3 Raptors + 3 Sabretooths
+  // Snow (North): 3 Polar Bears + 3 Yetis
+  // Desert (South): 4 Sand Ninjas (tactical throwers) + 2 Dune Stalkers
+  // Wasteland (East): 3 Zombies + 3 Glowing Ghouls (tactical throwers)
   const SPAWN_ROSTER = [
     // Forest / Wildlands (West)
     { type: 'raptor', biome: 'forest', x: -31, z: -8, patrolR: 4.8 },
     { type: 'raptor', biome: 'forest', x: -37, z: 6, patrolR: 5.2 },
+    { type: 'raptor', biome: 'forest', x: -26, z: -13, patrolR: 4.4 },
     { type: 'sabretooth', biome: 'forest', x: -29, z: 10, patrolR: 4.6 },
     { type: 'sabretooth', biome: 'forest', x: -42, z: -4, patrolR: 5.0 },
+    { type: 'sabretooth', biome: 'forest', x: -46, z: 9, patrolR: 5.0 },
 
     // Snow / Whiteout (North)
     { type: 'polar_bear', biome: 'snow', x: -9, z: -31, patrolR: 4.5 },
     { type: 'polar_bear', biome: 'snow', x: 10, z: -34, patrolR: 4.5 },
+    { type: 'polar_bear', biome: 'snow', x: -15, z: -42, patrolR: 4.8 },
     { type: 'yeti', biome: 'snow', x: -4, z: -41, patrolR: 5.0 },
     { type: 'yeti', biome: 'snow', x: 8, z: -42, patrolR: 4.8 },
+    { type: 'yeti', biome: 'snow', x: 17, z: -28, patrolR: 4.6 },
 
     // Sunscorch Desert (South)
     { type: 'sand_ninja', biome: 'desert', x: -10, z: 31, patrolR: 5.2 },
     { type: 'sand_ninja', biome: 'desert', x: 11, z: 32, patrolR: 5.2 },
     { type: 'sand_ninja', biome: 'desert', x: 2, z: 42, patrolR: 5.5 },
+    { type: 'sand_ninja', biome: 'desert', x: -16, z: 37, patrolR: 5.0 },
     { type: 'dune_stalker', biome: 'desert', x: -6, z: 40, patrolR: 5.0 },
+    { type: 'dune_stalker', biome: 'desert', x: 8, z: 45, patrolR: 4.8 },
 
     // Radioactive Wasteland (East)
     { type: 'zombie', biome: 'wasteland', x: 30, z: -8, patrolR: 4.2 },
     { type: 'zombie', biome: 'wasteland', x: 34, z: 9, patrolR: 4.5 },
+    { type: 'zombie', biome: 'wasteland', x: 28, z: 3, patrolR: 4.2 },
     { type: 'glowing_ghoul', biome: 'wasteland', x: 40, z: -10, patrolR: 4.8 },
-    { type: 'glowing_ghoul', biome: 'wasteland', x: 43, z: 6, patrolR: 4.8 }
+    { type: 'glowing_ghoul', biome: 'wasteland', x: 43, z: 6, patrolR: 4.8 },
+    { type: 'glowing_ghoul', biome: 'wasteland', x: 46, z: -2, patrolR: 5.0 }
   ];
 
   // Shared subtle dark ground shadow disc (never red — red is strictly human-only)
@@ -1396,6 +1471,24 @@ export function createPveCombatSystem(
       smoothSpeedRatio: 0,
       animPhase: i * 0.9,
 
+      // Tactical grenade throwing & crowd-control status state
+      canThrowGrenades: Boolean(spec.canThrowGrenades),
+      throwTypes: spec.throwTypes || null,
+      throwCooldownRange: spec.throwCooldownRange || [
+        MOB_THROW_COOLDOWN_MIN,
+        MOB_THROW_COOLDOWN_MAX
+      ],
+      throwTelegraphColor: spec.throwTelegraphColor || 0xf59e0b,
+      throwCooldown: spec.canThrowGrenades ? 2.2 + (i % 4) * 1.1 : Infinity,
+      throwWindupTimer: 0,
+      pendingThrowType: null,
+      throwTargetX: 0,
+      throwTargetZ: 0,
+      stunTimer: 0,
+      slowTimer: 0,
+      slowFactor: 1.0,
+      emissiveDirty: false,
+
       // Procedural combat & locomotion animation state
       aggroAnimTimer: 0,
       lungeTimer: 0,
@@ -1435,22 +1528,36 @@ export function createPveCombatSystem(
   // ---------------------------------------------------------------------------
   // 5. COMBAT: DAMAGE, KNOCKBACK, HIT-FLASH, EXPLOSION & PULSE ATTACKS
   // ---------------------------------------------------------------------------
-  function damageMob(mob, amount, knockX, knockZ, knockUp = 4.5, hitColor = 0xf97316) {
+  function damageMob(
+    mob,
+    amount,
+    knockX,
+    knockZ,
+    knockUp = 4.5,
+    hitColor = 0xf97316,
+    isBurnTick = false
+  ) {
     if (!mob.alive) return false;
     const dmg = Math.max(0, Number(amount) || 0);
     if (dmg <= 0) return false;
 
     const wasAggro = mob.aggro;
     mob.hp = Math.max(0, mob.hp - dmg);
-    mob.hitFlash = HIT_FLASH_DURATION;
+    mob.hitFlash = isBurnTick
+      ? Math.max(mob.hitFlash, HIT_FLASH_DURATION * 0.62)
+      : HIT_FLASH_DURATION;
     mob.aggro = true;
     mob.vx += knockX;
     mob.vz += knockZ;
-    mob.vy = Math.max(mob.vy, knockUp);
+    if (knockUp > 0) {
+      mob.vy = Math.max(mob.vy, knockUp);
+    }
 
     // Damped spring hit-recoil tilt + scale squash in the mob's local heading frame
     const knockMag = Math.hypot(knockX, knockZ);
-    const hitStrength = clamp(0.65 + dmg / 52, 0.6, 1.65);
+    const hitStrength = isBurnTick
+      ? clamp(0.28 + dmg / 65, 0.25, 0.65)
+      : clamp(0.65 + dmg / 52, 0.6, 1.65);
     const sinY = Math.sin(mob.yaw);
     const cosY = Math.cos(mob.yaw);
     const kx = knockMag > 0.001 ? knockX / knockMag : -sinY;
@@ -1458,24 +1565,31 @@ export function createPveCombatSystem(
     const localForward = kx * sinY + kz * cosY;
     const localLeft = kx * cosY - kz * sinY;
 
-    mob.recoilPitch += localForward * 0.18 * hitStrength;
-    mob.recoilPitchVel += localForward * 6.8 * hitStrength;
-    mob.recoilRoll += -localLeft * 0.18 * hitStrength;
-    mob.recoilRollVel += -localLeft * 6.8 * hitStrength;
-    mob.squash -= 0.14 * hitStrength;
-    mob.squashVel -= 5.8 * hitStrength;
+    if (!isBurnTick) {
+      mob.recoilPitch += localForward * 0.18 * hitStrength;
+      mob.recoilPitchVel += localForward * 6.8 * hitStrength;
+      mob.recoilRoll += -localLeft * 0.18 * hitStrength;
+      mob.recoilRollVel += -localLeft * 6.8 * hitStrength;
+    }
+    mob.squash -= (isBurnTick ? 0.06 : 0.14) * hitStrength;
+    mob.squashVel -= (isBurnTick ? 2.4 : 5.8) * hitStrength;
 
     if (!wasAggro && mob.hp > 0) {
       mob.aggroAnimTimer = Math.max(mob.aggroAnimTimer, 0.24);
     }
 
-    emitBurst(mob.x, mob.y + 1.15, mob.z, hitColor, 14);
+    emitBurst(mob.x, mob.y + 1.15, mob.z, hitColor, isBurnTick ? 7 : 14);
 
     if (mob.hp <= 0) {
       mob.alive = false;
       mob.aggro = false;
       mob.lungeTimer = 0;
       mob.aggroAnimTimer = 0;
+      mob.throwWindupTimer = 0;
+      mob.pendingThrowType = null;
+      mob.stunTimer = 0;
+      mob.slowTimer = 0;
+      mob.slowFactor = 1.0;
       mob.respawnTimer = RESPAWN_SECONDS;
       mob.dying = true;
       mob.deathTimer = 0;
@@ -1493,19 +1607,43 @@ export function createPveCombatSystem(
     }
 
     mob.hpBar.redraw(mob.hp, mob.maxHp, mob.aggro);
-    playSfx('hit', 0.85);
+    playSfx('hit', isBurnTick ? 0.45 : 0.85);
     return false;
   }
 
   function applyExplosion(exp) {
     if (!exp) return { hits: 0, kills: 0 };
-    const posSource = exp.position || exp.pos || exp.origin || exp;
-    if (!readXZ(posSource, _tmpPos)) return { hits: 0, kills: 0 };
+    if ((exp.isEnemy || exp.source === 'enemy') && !exp.friendlyFire) {
+      return { hits: 0, kills: 0 };
+    }
 
-    const radius = Math.max(0.5, Number(exp.radius ?? exp.blastRadius ?? 6.5));
-    const maxDamage = Math.max(1, Number(exp.damage ?? exp.maxDamage ?? 68));
-    const force = Math.max(0, Number(exp.knockback ?? exp.force ?? 14.5));
-    const color = exp.color !== undefined ? exp.color : 0xf97316;
+    const isBurnTick = Boolean(exp.isBurnTick || (exp.type && exp.type.isBurnTick));
+    const fireNodes =
+      Array.isArray(exp.fireNodes) && exp.fireNodes.length > 0 ? exp.fireNodes : null;
+    const posSource = exp.position || exp.pos || exp.origin || exp;
+    const hasOrigin = readXZ(posSource, _tmpPos);
+    if (!fireNodes && !hasOrigin) return { hits: 0, kills: 0 };
+
+    const radius = fireNodes
+      ? Math.max(0.5, Number(exp.nodeRadius ?? exp.burnRadius ?? exp.radius ?? 3.2))
+      : Math.max(0.5, Number(exp.radius ?? exp.blastRadius ?? 6.5));
+    const maxDamage = Math.max(0, Number(exp.damage ?? exp.maxDamage ?? 68));
+    const force = isBurnTick
+      ? Math.max(0, Number(exp.knockback ?? 0))
+      : Math.max(0, Number(exp.knockback ?? exp.force ?? 14.5));
+    const color =
+      exp.color !== undefined
+        ? exp.color
+        : exp.type && exp.type.colorHex !== undefined
+          ? exp.type.colorHex
+          : 0xf97316;
+
+    const slowDuration = !isBurnTick && exp.type ? Math.max(0, Number(exp.type.slowDuration) || 0) : 0;
+    const slowFactor =
+      !isBurnTick && exp.type && Number.isFinite(exp.type.slowFactor)
+        ? clamp(exp.type.slowFactor, 0.1, 1.0)
+        : 1.0;
+    const stunDuration = !isBurnTick && exp.type ? Math.max(0, Number(exp.type.stunDuration) || 0) : 0;
 
     let hits = 0;
     let kills = 0;
@@ -1514,20 +1652,56 @@ export function createPveCombatSystem(
       const mob = mobs[i];
       if (!mob.alive) continue;
 
-      const dx = mob.x - _tmpPos.x;
-      const dz = mob.z - _tmpPos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > radius) continue;
+      let dist = Infinity;
+      let dx = 0;
+      let dz = 0;
 
-      const falloff = 1 - dist / radius;
-      const dmg = maxDamage * (0.35 + 0.65 * falloff);
+      if (fireNodes) {
+        for (let n = 0; n < fireNodes.length; n++) {
+          const node = fireNodes[n];
+          if (!node) continue;
+          const nx0 = Array.isArray(node) ? Number(node[0]) || 0 : Number(node.x) || 0;
+          const nz0 = Array.isArray(node) ? Number(node[2]) || 0 : Number(node.z) || 0;
+          const ndx = mob.x - nx0;
+          const ndz = mob.z - nz0;
+          const nd = Math.hypot(ndx, ndz);
+          if (nd < dist) {
+            dist = nd;
+            dx = ndx;
+            dz = ndz;
+          }
+        }
+      } else {
+        dx = mob.x - _tmpPos.x;
+        dz = mob.z - _tmpPos.z;
+        dist = Math.hypot(dx, dz);
+      }
+
+      // Smooth distance-scaled AoE falloff (exact curve for both direct blasts & Molotov fire-wall ticks)
+      const falloff = computeAoEFalloff(dist, radius);
+      if (falloff <= 0) continue;
+
+      const dmg = maxDamage * falloff;
       const inv = dist > 0.001 ? 1 / dist : 1;
       const nx = dist > 0.001 ? dx * inv : Math.cos(mob.id);
       const nz = dist > 0.001 ? dz * inv : Math.sin(mob.id);
-      const impulse = force * (0.45 + 0.55 * falloff);
+      const impulse = isBurnTick ? 0 : force * falloff;
+      const knockUp = isBurnTick ? 0 : (force > 0 ? 2.2 + falloff * 5.8 : 0);
+
+      if (slowDuration > 0 && slowFactor < 1.0) {
+        mob.slowTimer = Math.max(mob.slowTimer, slowDuration * (0.4 + 0.6 * falloff));
+        mob.slowFactor = Math.min(mob.slowFactor, slowFactor);
+      }
+      if (stunDuration > 0) {
+        mob.stunTimer = Math.max(mob.stunTimer, stunDuration * (0.35 + 0.65 * falloff));
+        mob.throwWindupTimer = 0;
+        mob.pendingThrowType = null;
+      }
 
       hits += 1;
-      if (damageMob(mob, dmg, nx * impulse, nz * impulse, 5.5 + falloff * 3.5, color)) {
+      if (
+        damageMob(mob, dmg, nx * impulse, nz * impulse, knockUp, color, isBurnTick)
+      ) {
         kills += 1;
       }
     }
@@ -1594,6 +1768,13 @@ export function createPveCombatSystem(
     mob.lungeTimer = 0;
     mob.lungeCooldown = 1.2;
     mob.lungeLaunched = false;
+    mob.throwWindupTimer = 0;
+    mob.pendingThrowType = null;
+    mob.throwCooldown = mob.canThrowGrenades ? 3.0 + Math.random() * 3.0 : Infinity;
+    mob.stunTimer = 0;
+    mob.slowTimer = 0;
+    mob.slowFactor = 1.0;
+    mob.emissiveDirty = false;
     mob.recoilPitch = 0;
     mob.recoilPitchVel = 0;
     mob.recoilRoll = 0;
@@ -1632,9 +1813,18 @@ export function createPveCombatSystem(
     emitRunePulse(mob.x, mob.y + 0.1, mob.z, mob.deathColor, 2.2);
   }
 
-  function update(dt, t, playerPos) {
+  function update(dt, t, playerPos, mobThrowHook = null) {
     const safeDt = Math.min(Math.max(Number(dt) || 0, 0), 0.1);
     const time = Number(t) || 0;
+
+    if (globalThrowSpacingTimer > 0) {
+      globalThrowSpacingTimer = Math.max(0, globalThrowSpacingTimer - safeDt);
+    }
+
+    const frameHook = parseThrowHook(mobThrowHook);
+    const activeOnMobThrow = frameHook.onMobThrow || onMobThrowCallback;
+    const activeThrowables = frameHook.throwablesSystem || linkedThrowables;
+    const hasThrowHook = Boolean(activeOnMobThrow || activeThrowables);
 
     // 1. Animate all Red Human Player Auras
     updateHumanAuras(time);
@@ -1646,7 +1836,7 @@ export function createPveCombatSystem(
 
     let minDist = Infinity;
 
-    // 2. Update all 16 PvE Mobs
+    // 2. Update all active PvE Mobs
     for (let i = 0; i < mobs.length; i++) {
       const mob = mobs[i];
 
@@ -1747,11 +1937,119 @@ export function createPveCombatSystem(
         mob.lungeCooldown = Math.max(mob.lungeCooldown, 0.7);
       }
 
+      // Crowd-control status timers (Flashbang stun & slow)
+      if (mob.stunTimer > 0) {
+        mob.stunTimer = Math.max(0, mob.stunTimer - safeDt);
+      }
+      if (mob.slowTimer > 0) {
+        mob.slowTimer = Math.max(0, mob.slowTimer - safeDt);
+        if (mob.slowTimer <= 0) {
+          mob.slowFactor = 1.0;
+        }
+      }
+
+      // Tactical mob grenade throw cooldown & telegraphed windup (10–26m standoff range)
+      if (mob.canThrowGrenades && mob.throwCooldown > 0) {
+        mob.throwCooldown = Math.max(0, mob.throwCooldown - safeDt);
+      }
+
+      let throwSquash = 0;
+      let throwPitch = 0;
+      let throwPose = 0;
+      let throwWindupSlow = 1.0;
+
+      if (
+        mob.canThrowGrenades &&
+        hasThrowHook &&
+        hasPlayer &&
+        !playerInSafeZone &&
+        mob.stunTimer <= 0 &&
+        mob.lungeTimer <= 0 &&
+        mob.throwWindupTimer <= 0 &&
+        mob.throwCooldown <= 0 &&
+        globalThrowSpacingTimer <= 0 &&
+        distToPlayer >= MOB_THROW_MIN_RANGE &&
+        distToPlayer <= MOB_THROW_MAX_RANGE
+      ) {
+        const pool =
+          Array.isArray(mob.throwTypes) && mob.throwTypes.length > 0
+            ? mob.throwTypes
+            : ['frag'];
+        mob.pendingThrowType = pool[Math.floor(Math.random() * pool.length)];
+        mob.throwWindupTimer = MOB_THROW_WINDUP_DURATION;
+        mob.throwTargetX = px;
+        mob.throwTargetZ = pz;
+        globalThrowSpacingTimer = GLOBAL_MOB_THROW_SPACING;
+        emitRunePulse(mob.x, mob.y + 0.12, mob.z, mob.throwTelegraphColor, 2.2);
+        emitBurst(mob.x, mob.y + 1.65, mob.z, mob.throwTelegraphColor, 10);
+      }
+
+      if (mob.throwWindupTimer > 0) {
+        if (!hasPlayer || playerInSafeZone || mob.stunTimer > 0) {
+          mob.throwWindupTimer = 0;
+          mob.pendingThrowType = null;
+        } else {
+          const elapsed = MOB_THROW_WINDUP_DURATION - mob.throwWindupTimer;
+          mob.throwWindupTimer = Math.max(0, mob.throwWindupTimer - safeDt);
+          const windupFrac = clamp(elapsed / MOB_THROW_WINDUP_DURATION, 0, 1);
+
+          // Track target during first half of windup, then lock aim so observant players can dodge
+          if (windupFrac < 0.52) {
+            mob.throwTargetX = px;
+            mob.throwTargetZ = pz;
+          }
+
+          throwWindupSlow = 0.14;
+          const coil = Math.sin(windupFrac * Math.PI * 0.5);
+          throwSquash = -0.18 * coil;
+          throwPitch = -0.22 * coil;
+          throwPose = -0.88 * coil;
+
+          if (mob.throwWindupTimer <= 0) {
+            const typeId = mob.pendingThrowType || 'frag';
+            mob.pendingThrowType = null;
+
+            const spreadAngle = (Math.random() - 0.5) * 0.14;
+            const rawDx = mob.throwTargetX - mob.x;
+            const rawDz = mob.throwTargetZ - mob.z;
+            const cosS = Math.cos(spreadAngle);
+            const sinS = Math.sin(spreadAngle);
+            const aimDx = rawDx * cosS - rawDz * sinS;
+            const aimDz = rawDx * sinS + rawDz * cosS;
+
+            const origin = new THREE.Vector3(mob.x, mob.y + 1.55, mob.z);
+            const dir = new THREE.Vector3(aimDx, 0, aimDz);
+
+            let cbResult;
+            if (activeOnMobThrow) {
+              try {
+                cbResult = activeOnMobThrow(origin, dir, typeId, mob);
+              } catch (_) {}
+            }
+            if (activeThrowables && cbResult !== false) {
+              try {
+                activeThrowables.throwEnemyGrenade(origin, dir, typeId);
+              } catch (_) {}
+            }
+
+            totalEnemyThrows += 1;
+            emitBurst(origin.x, origin.y, origin.z, mob.throwTelegraphColor, 10);
+
+            const [minCd, maxCd] = mob.throwCooldownRange;
+            mob.throwCooldown = minCd + Math.random() * Math.max(0, maxCd - minCd);
+            throwPitch = 0.24;
+            throwPose = 0.85;
+          }
+        }
+      }
+
       // Lunge cooldown & combat leap trigger when chasing within strike range
       mob.lungeCooldown = Math.max(0, mob.lungeCooldown - safeDt);
       if (
         mob.aggro &&
         hasPlayer &&
+        mob.stunTimer <= 0 &&
+        mob.throwWindupTimer <= 0 &&
         mob.lungeTimer <= 0 &&
         mob.lungeCooldown <= 0 &&
         mob.hopY <= 0.02 &&
@@ -1831,13 +2129,21 @@ export function createPveCombatSystem(
       if (mob.aggro && hasPlayer) {
         targetX = px;
         targetZ = pz;
-        moveSpeed = mob.chaseSpeed * lungeWindupSlow;
+        moveSpeed = mob.chaseSpeed * lungeWindupSlow * throwWindupSlow;
       } else {
         // Smooth circular/elliptical biome patrol loop
         const angularSpeed = (mob.patrolSpeed / Math.max(2.0, mob.patrolR)) * 0.65;
-        mob.patrolAngle += angularSpeed * safeDt * mob.patrolDir;
+        mob.patrolAngle += angularSpeed * safeDt * mob.patrolDir * (mob.stunTimer > 0 ? 0.1 : throwWindupSlow);
         targetX = mob.homeX + Math.cos(mob.patrolAngle) * mob.patrolR;
         targetZ = mob.homeZ + Math.sin(mob.patrolAngle) * mob.patrolR * 0.82;
+        moveSpeed = mob.patrolSpeed * throwWindupSlow;
+      }
+
+      if (mob.slowTimer > 0) {
+        moveSpeed *= mob.slowFactor;
+      }
+      if (mob.stunTimer > 0) {
+        moveSpeed *= 0.08;
       }
 
       const dx = targetX - mob.x;
@@ -1861,6 +2167,16 @@ export function createPveCombatSystem(
         // Face player while in melee range
         desiredYaw = Math.atan2(dx, dz);
         hasDesiredYaw = true;
+      }
+
+      // Always face player cleanly while telegraphing a grenade throw
+      if (mob.throwWindupTimer > 0 && hasPlayer) {
+        const aimDx = px - mob.x;
+        const aimDz = pz - mob.z;
+        if (Math.hypot(aimDx, aimDz) > 0.01) {
+          desiredYaw = Math.atan2(aimDx, aimDz);
+          hasDesiredYaw = true;
+        }
       }
 
       // Smooth yaw turning with shortest-angle exponential damping
@@ -1929,9 +2245,9 @@ export function createPveCombatSystem(
       // Damped spring integration for hit-recoil tilt & squash
       stepMobSprings(mob, safeDt);
 
-      // Advance speed-matched gait cycle & run species limb/lunge animation
+      // Advance speed-matched gait cycle & run species limb/lunge/throw animation
       mob.animPhase += safeDt * (1.8 + mob.smoothSpeedRatio * 8.8);
-      mob.animate(mob.animPhase, mob.smoothSpeedRatio, lungePose);
+      mob.animate(mob.animPhase, mob.smoothSpeedRatio, lungePose || throwPose);
 
       // Speed-matched gait bobbing + subtle idle breathing
       const gaitBobY =
@@ -1956,16 +2272,17 @@ export function createPveCombatSystem(
         }
       }
 
-      // Combine volume-preserving squash-and-stretch (aggro + lunge + hit recoil)
-      const totalSquash = clamp(mob.squash + aggroSquash + lungeSquash, -0.38, 0.38);
+      // Combine volume-preserving squash-and-stretch (aggro + lunge + throw windup + hit recoil)
+      const totalSquash = clamp(mob.squash + aggroSquash + lungeSquash + throwSquash, -0.38, 0.38);
       const scaleY = clamp(1 + totalSquash, 0.62, 1.38);
       const scaleXZ = 1 / Math.sqrt(scaleY);
+      const stunSway = mob.stunTimer > 0 ? Math.sin(time * 14 + mob.id) * 0.16 : 0;
 
       mob.meshRoot.position.y = gaitBobY + respawnYOffset;
       mob.meshRoot.rotation.y = mob.yaw;
       mob.meshRoot.rotation.x =
-        mob.forwardLean + stridePitch + aggroPitch + lungePitch + mob.recoilPitch;
-      mob.meshRoot.rotation.z = mob.bankAngle + mob.recoilRoll;
+        mob.forwardLean + stridePitch + aggroPitch + lungePitch + throwPitch + mob.recoilPitch;
+      mob.meshRoot.rotation.z = mob.bankAngle + mob.recoilRoll + stunSway;
       mob.meshRoot.scale.set(
         scaleXZ * respawnScale,
         scaleY * respawnScale,
@@ -1976,19 +2293,47 @@ export function createPveCombatSystem(
       const hopShadowScale = 1 / (1 + mob.hopY * 0.28);
       mob.shadow.scale.setScalar(hopShadowScale * respawnScale);
 
-      // Hit-flash emissive decay
+      // Hit-flash / throw-windup telegraph / flashbang-stun emissive feedback
       if (mob.hitFlash > 0) {
         mob.hitFlash = Math.max(0, mob.hitFlash - safeDt);
         const flashFactor = mob.hitFlash / HIT_FLASH_DURATION;
-        for (let m = 0; m < mob.flashMaterials.length; m++) {
-          const fm = mob.flashMaterials[m];
-          if (flashFactor > 0.001) {
+        if (flashFactor > 0.001) {
+          mob.emissiveDirty = true;
+          for (let m = 0; m < mob.flashMaterials.length; m++) {
+            const fm = mob.flashMaterials[m];
             fm.mat.emissive.setHex(0xffffff);
             fm.mat.emissiveIntensity = 1.65 * flashFactor;
-          } else {
+          }
+        } else if (mob.throwWindupTimer <= 0 && mob.stunTimer <= 0) {
+          mob.emissiveDirty = false;
+          for (let m = 0; m < mob.flashMaterials.length; m++) {
+            const fm = mob.flashMaterials[m];
             fm.mat.emissive.copy(fm.baseEmissive);
             fm.mat.emissiveIntensity = fm.baseEmissiveIntensity;
           }
+        }
+      } else if (mob.throwWindupTimer > 0) {
+        const pulse = 0.55 + 0.45 * Math.sin(time * 28);
+        mob.emissiveDirty = true;
+        for (let m = 0; m < mob.flashMaterials.length; m++) {
+          const fm = mob.flashMaterials[m];
+          fm.mat.emissive.setHex(mob.throwTelegraphColor);
+          fm.mat.emissiveIntensity = Math.max(fm.baseEmissiveIntensity, 0.75 + pulse * 0.85);
+        }
+      } else if (mob.stunTimer > 0) {
+        const flash = 0.5 + 0.5 * Math.sin(time * 18);
+        mob.emissiveDirty = true;
+        for (let m = 0; m < mob.flashMaterials.length; m++) {
+          const fm = mob.flashMaterials[m];
+          fm.mat.emissive.setHex(0xe0f2fe);
+          fm.mat.emissiveIntensity = Math.max(fm.baseEmissiveIntensity, 0.4 + flash * 0.55);
+        }
+      } else if (mob.emissiveDirty) {
+        mob.emissiveDirty = false;
+        for (let m = 0; m < mob.flashMaterials.length; m++) {
+          const fm = mob.flashMaterials[m];
+          fm.mat.emissive.copy(fm.baseEmissive);
+          fm.mat.emissiveIntensity = fm.baseEmissiveIntensity;
         }
       }
 
@@ -2001,12 +2346,19 @@ export function createPveCombatSystem(
 
   function getStats() {
     let activeMobs = 0;
+    let aggroCount = 0;
     for (let i = 0; i < mobs.length; i++) {
-      if (mobs[i].alive) activeMobs += 1;
+      if (mobs[i].alive) {
+        activeMobs += 1;
+        if (mobs[i].aggro) aggroCount += 1;
+      }
     }
     return {
       kills: totalKills,
       activeMobs,
+      totalMobs: mobs.length,
+      aggroCount,
+      enemyThrows: totalEnemyThrows,
       nearestMobDist
     };
   }
@@ -2015,6 +2367,9 @@ export function createPveCombatSystem(
     attachHumanAura,
     applyExplosion,
     applyPulseAttack,
+    setThrowablesSystem,
+    setOnMobThrow,
+    computeFalloff: computeAoEFalloff,
     getStats,
     update
   };

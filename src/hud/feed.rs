@@ -1,14 +1,16 @@
 //! Kill feed (top-right): last 5 entries, each fading out after a few seconds.
 
 use bevy::prelude::*;
-use sotd_shared::protocol::{KillCause, KillFeed};
+use sotd_shared::protocol::{KillCause, KillFeed, KillFeedKind};
 
-use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, WHITE, ZONE, font, layer};
+use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, RED, WHITE, ZONE, font, layer};
 use crate::common::ClientConfig;
 
 const MAX_ENTRIES: usize = 5;
 const LIFETIME: f32 = 6.0;
 const FADE: f32 = 1.0;
+/// Sub-1/255 alpha epsilon to skip imperceptible color component mutations during fade.
+const ALPHA_EPS: f32 = 0.003;
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(Startup, spawn).add_systems(Update, fade_entries.in_set(HudSet::Update)).add_observer(on_kill_feed);
@@ -61,30 +63,6 @@ fn on_kill_feed(
     let is_me = |n: &str| n == ctx.name || n == config.name;
     let involved = is_me(&ev.victim) || ev.killer.as_deref().is_some_and(is_me);
     let name_color = |n: &str| if is_me(n) { ACCENT } else { WHITE };
-
-    let mut parts: Vec<(String, Color)> = Vec::new();
-    match ev.cause {
-        KillCause::Weapon(w) => {
-            if let Some(killer) = &ev.killer {
-                parts.push((killer.clone(), name_color(killer)));
-            }
-            parts.push((format!("[{}]", w.name()), DIM));
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-        }
-        KillCause::Zone => {
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("was consumed by the Shattering".into(), ZONE));
-        }
-        KillCause::Left => {
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("left".into(), DIM));
-        }
-        KillCause::Predator => {
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("was taken by an eclipse predator".into(), ZONE));
-        }
-    }
-
     let bg = if involved { Color::srgba(0.05, 0.16, 0.22, 0.82) } else { PANEL };
     let border = if involved { ACCENT.with_alpha(0.7) } else { PANEL_EDGE };
     let row = commands
@@ -103,8 +81,63 @@ fn on_kill_feed(
             BorderColor::all(border),
         ))
         .with_children(|r| {
-            for (s, c) in parts {
-                r.spawn((Text::new(s), font(15.0), TextColor(c), FeedPart(c)));
+            let spawn_part = |r: &mut ChildSpawnerCommands, text: Text, c: Color| {
+                r.spawn((text, font(15.0), TextColor(c), FeedPart(c)));
+            };
+            match (ev.kind, ev.cause) {
+                (KillFeedKind::Downed, KillCause::Weapon(w)) => {
+                    if let Some(killer) = &ev.killer {
+                        spawn_part(r, Text::new(killer), name_color(killer));
+                        spawn_part(r, Text::new(format!("[{}]", w.name())), DIM);
+                        spawn_part(r, Text::new("downed"), RED);
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    } else {
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                        spawn_part(r, Text::new(format!("was downed by [{}]", w.name())), RED);
+                    }
+                }
+                (KillFeedKind::Downed, KillCause::Zone) => {
+                    spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    spawn_part(r, Text::new("was downed by the Shattering"), ZONE);
+                }
+                (KillFeedKind::Downed, _) => {
+                    spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    spawn_part(r, Text::new("was downed"), RED);
+                }
+                (KillFeedKind::Elimination, KillCause::Weapon(w)) => {
+                    if let Some(killer) = &ev.killer {
+                        spawn_part(r, Text::new(killer), name_color(killer));
+                        spawn_part(r, Text::new(format!("[{}]", w.name())), DIM);
+                        spawn_part(r, Text::new("eliminated"), DIM);
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    } else {
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                        spawn_part(r, Text::new(format!("was eliminated by [{}]", w.name())), DIM);
+                    }
+                }
+                (KillFeedKind::Elimination, KillCause::Zone) => {
+                    spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    spawn_part(r, Text::new("was eliminated by the Shattering"), ZONE);
+                }
+                (KillFeedKind::Elimination, KillCause::BleedOut) => {
+                    if let Some(killer) = &ev.killer {
+                        spawn_part(r, Text::new(killer), name_color(killer));
+                        spawn_part(r, Text::new("eliminated"), DIM);
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                        spawn_part(r, Text::new("(bled out)"), DIM);
+                    } else {
+                        spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                        spawn_part(r, Text::new("bled out"), RED);
+                    }
+                }
+                (KillFeedKind::Elimination, KillCause::Left) => {
+                    spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    spawn_part(r, Text::new("left"), DIM);
+                }
+                (_, KillCause::Predator) => {
+                    spawn_part(r, Text::new(&ev.victim), name_color(&ev.victim));
+                    spawn_part(r, Text::new("was taken by an eclipse predator"), ZONE);
+                }
             }
         })
         .id();
@@ -117,24 +150,150 @@ fn fade_entries(
     mut entries: Query<(Entity, &mut FeedEntry, &FeedPart, &mut BackgroundColor, &mut BorderColor, &Children)>,
     mut texts: Query<(&FeedPart, &mut TextColor), Without<FeedEntry>>,
 ) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 {
+        return;
+    }
+    let fade_start = LIFETIME - FADE;
     for (entity, mut entry, part, mut bg, mut border, children) in &mut entries {
-        entry.age += time.delta_secs();
+        entry.age += dt;
         if entry.age >= LIFETIME {
             commands.entity(entity).despawn();
             continue;
         }
-        let fade_start = LIFETIME - FADE;
         if entry.age < fade_start {
             continue;
         }
-        let a = 1.0 - (entry.age - fade_start) / FADE;
-        bg.0 = part.0.with_alpha(part.0.alpha() * a);
+        let a = (1.0 - (entry.age - fade_start) / FADE).clamp(0.0, 1.0);
+        let bg_alpha = part.0.alpha() * a;
+        if (bg.0.alpha() - bg_alpha).abs() > ALPHA_EPS {
+            bg.0 = part.0.with_alpha(bg_alpha);
+        }
         let b = border.left;
-        *border = BorderColor::all(b.with_alpha(b.alpha().min(a)));
+        let border_alpha = b.alpha().min(a);
+        if (b.alpha() - border_alpha).abs() > ALPHA_EPS {
+            *border = BorderColor::all(b.with_alpha(border_alpha));
+        }
         for &child in children {
             if let Ok((p, mut color)) = texts.get_mut(child) {
-                color.0 = p.0.with_alpha(p.0.alpha() * a);
+                let text_alpha = p.0.alpha() * a;
+                if (color.0.alpha() - text_alpha).abs() > ALPHA_EPS {
+                    color.0 = p.0.with_alpha(text_alpha);
+                }
             }
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use sotd_shared::weapons::WeaponKind;
+
+    fn feed_test_app() -> App {
+        let mut app = App::new();
+        app.insert_resource(ClientConfig {
+            server_url: String::new(),
+            menu: false,
+            private_match: false,
+            room_claim: None,
+            name: "Hero".into(),
+            client_id: 1,
+            offline: false,
+            spectate: false,
+            broadcast: false,
+        })
+        .insert_resource(Time::<()>::default())
+        .init_resource::<HudCtx>()
+        .add_systems(Startup, spawn)
+        .add_systems(Update, fade_entries)
+        .add_observer(on_kill_feed);
+        app
+    }
+
+    fn assert_unchanged<T: Component>(world: &World, entity: Entity, before: bevy::ecs::change_detection::Tick) {
+        let ticks = world.entity(entity).get_change_ticks::<T>().expect("component missing");
+        assert!(
+            !ticks.is_changed(before, world.read_change_tick()),
+            "component {} unexpectedly marked changed",
+            std::any::type_name::<T>(),
+        );
+    }
+
+    fn assert_changed<T: Component>(world: &World, entity: Entity, before: bevy::ecs::change_detection::Tick) {
+        let ticks = world.entity(entity).get_change_ticks::<T>().expect("component missing");
+        assert!(
+            ticks.is_changed(before, world.read_change_tick()),
+            "component {} expected to be marked changed",
+            std::any::type_name::<T>(),
+        );
+    }
+
+    #[test]
+    fn fade_entries_skips_pre_fade_and_border_plateau_mutations_and_despawns() {
+        let mut app = feed_test_app();
+        app.update();
+
+        app.world_mut().trigger(KillFeed {
+            killer: Some("Alpha".into()),
+            victim: "Beta".into(),
+            cause: KillCause::Weapon(WeaponKind::Pistol),
+            kind: KillFeedKind::Elimination,
+        });
+        app.update();
+
+        let (entry_e, children): (Entity, Vec<Entity>) = {
+            let mut q = app.world_mut().query_filtered::<(Entity, &Children), With<FeedEntry>>();
+            let (e, ch) = q.single(app.world()).unwrap();
+            (e, ch.iter().collect())
+        };
+        assert_eq!(children.len(), 4);
+        assert_eq!(app.world().entity(children[0]).get::<Text>().unwrap().as_str(), "Alpha");
+        assert_eq!(app.world().entity(children[2]).get::<Text>().unwrap().as_str(), "eliminated");
+        assert_eq!(app.world().entity(children[3]).get::<Text>().unwrap().as_str(), "Beta");
+
+        // Advance 2.0s (well before fade_start = 5.0s): no color components should mutate.
+        let before_pre = app.world().read_change_tick();
+        app.world_mut().resource_mut::<Time<()>>().advance_by(Duration::from_secs_f32(2.0));
+        app.update();
+        assert_unchanged::<BackgroundColor>(app.world(), entry_e, before_pre);
+        assert_unchanged::<BorderColor>(app.world(), entry_e, before_pre);
+        for &c in &children {
+            assert_unchanged::<TextColor>(app.world(), c, before_pre);
+        }
+
+        // Advance to age = 5.3s (a = 0.7): bg and text fade, but PANEL_EDGE border (alpha 0.08 < 0.7) must NOT mutate!
+        let before_fade = app.world().read_change_tick();
+        app.world_mut().resource_mut::<Time<()>>().advance_by(Duration::from_secs_f32(3.3));
+        app.update();
+        assert_changed::<BackgroundColor>(app.world(), entry_e, before_fade);
+        assert_unchanged::<BorderColor>(app.world(), entry_e, before_fade);
+        for &c in &children {
+            assert_changed::<TextColor>(app.world(), c, before_fade);
+        }
+
+        // Zero-dt tick during fade: no mutations!
+        let before_zero = app.world().read_change_tick();
+        app.world_mut().resource_mut::<Time<()>>().advance_by(Duration::ZERO);
+        app.update();
+        assert_unchanged::<BackgroundColor>(app.world(), entry_e, before_zero);
+        assert_unchanged::<BorderColor>(app.world(), entry_e, before_zero);
+        for &c in &children {
+            assert_unchanged::<TextColor>(app.world(), c, before_zero);
+        }
+
+        // Advance to age = 5.95s (a = 0.05 < 0.08): border NOW fades!
+        let before_tail = app.world().read_change_tick();
+        app.world_mut().resource_mut::<Time<()>>().advance_by(Duration::from_secs_f32(0.65));
+        app.update();
+        assert_changed::<BorderColor>(app.world(), entry_e, before_tail);
+
+        // Advance past LIFETIME: entry despawns cleanly.
+        app.world_mut().resource_mut::<Time<()>>().advance_by(Duration::from_secs_f32(0.1));
+        app.update();
+        assert!(app.world().get_entity(entry_e).is_err());
     }
 }
