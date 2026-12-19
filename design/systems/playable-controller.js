@@ -62,7 +62,6 @@ export function createPlayableController(
 
   let pulseCooldown = 0;
   let pulseFlash = 0;
-  let walkCycle = 0;
 
   let charAnimFn = null;
   const respawnTimers = new Map();
@@ -437,7 +436,6 @@ export function createPlayableController(
     const inputVec = computeInputVector();
     if (inputVec.lengthSq() > 0.001) {
       dashDir.copy(inputVec).normalize();
-      player.yaw = Math.atan2(dashDir.x, dashDir.z);
     } else {
       dashDir.set(Math.sin(player.yaw), 0, Math.cos(player.yaw)).normalize();
     }
@@ -670,11 +668,21 @@ export function createPlayableController(
 
     if (!enabled) return;
 
+    // Shortest-angle exponential damping helper for organic character turning
+    function dampYaw(current, target, rate) {
+      let diff = (target - current) % (Math.PI * 2);
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      else if (diff < -Math.PI) diff += Math.PI * 2;
+      return current + diff * (1 - Math.exp(-rate * stepDt));
+    }
+
     // Movement & Kinetic Dash
     let isMoving = false;
     if (dashTimer > 0) {
       dashTimer = Math.max(0, dashTimer - stepDt);
       movePlayerBy(dashDir.x * DASH_SPEED * stepDt, dashDir.z * DASH_SPEED * stepDt);
+      const dashYaw = Math.atan2(dashDir.x, dashDir.z);
+      player.yaw = dampYaw(player.yaw, dashYaw, 18);
       player.speed = DASH_SPEED;
       isMoving = true;
 
@@ -688,11 +696,7 @@ export function createPlayableController(
       if (inputVec.lengthSq() > 0.001) {
         movePlayerBy(inputVec.x * MOVE_SPEED * stepDt, inputVec.z * MOVE_SPEED * stepDt);
         const targetYaw = Math.atan2(inputVec.x, inputVec.z);
-        // Smooth shortest-arc yaw turn
-        let diff = targetYaw - player.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        player.yaw += diff * Math.min(1, stepDt * 14);
+        player.yaw = dampYaw(player.yaw, targetYaw, 10.5);
         player.speed = MOVE_SPEED;
         isMoving = true;
       } else {
@@ -704,15 +708,7 @@ export function createPlayableController(
     player.y = computePlayerY(player.x, player.z);
     syncPlayerTransform();
 
-    // Subtle walk bob, dash lean, and optional character factory animation
-    if (isMoving) {
-      walkCycle += stepDt * (dashTimer > 0 ? 18 : 11);
-      charHolder.position.y = Math.abs(Math.sin(walkCycle)) * (dashTimer > 0 ? 0.2 : 0.14);
-      charHolder.rotation.x = dashTimer > 0 ? 0.24 : 0.06;
-    } else {
-      charHolder.position.y = Math.sin(time * 2.4) * 0.03;
-      charHolder.rotation.x *= Math.max(0, 1 - stepDt * 10);
-    }
+    // Procedural bounce, lean, and limb motion are owned by fluid-animator.js
 
     if (charAnimFn) {
       try {

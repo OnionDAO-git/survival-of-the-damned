@@ -21,6 +21,30 @@ export function createPveCombatSystem(
   const HIT_FLASH_DURATION = 0.22;
   const KNOCKBACK_DAMPING = 7.5;
   const GRAVITY = 26.0;
+  const DEATH_COLLAPSE_DURATION = 0.72;
+  const RESPAWN_FADE_DURATION = 0.85;
+  const AGGRO_ANTICIPATION_DURATION = 0.42;
+  const LUNGE_WINDUP_DURATION = 0.16;
+  const LUNGE_ACTIVE_DURATION = 0.28;
+  const LUNGE_RECOVER_DURATION = 0.14;
+  const LUNGE_TOTAL_DURATION =
+    LUNGE_WINDUP_DURATION + LUNGE_ACTIVE_DURATION + LUNGE_RECOVER_DURATION;
+
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function smoothstep(edge0, edge1, x) {
+    const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function shortestAngleDiff(from, to) {
+    let diff = (to - from) % (Math.PI * 2);
+    if (diff > Math.PI) diff -= Math.PI * 2;
+    if (diff < -Math.PI) diff += Math.PI * 2;
+    return diff;
+  }
 
   // ---------------------------------------------------------------------------
   // ROOT GROUP & STATE
@@ -122,6 +146,64 @@ export function createPveCombatSystem(
       }
     });
     return list;
+  }
+
+  function collectFadeMaterials(group) {
+    const seen = new Set();
+    const list = [];
+    group.traverse((child) => {
+      if (child.isMesh && child.material && !seen.has(child.material)) {
+        seen.add(child.material);
+        list.push({
+          mat: child.material,
+          baseTransparent: Boolean(child.material.transparent),
+          baseOpacity: child.material.opacity !== undefined ? child.material.opacity : 1.0
+        });
+      }
+    });
+    return list;
+  }
+
+  function setMobOpacity(mob, alpha) {
+    const a = clamp(alpha, 0, 1);
+    if (Math.abs(mob.lastOpacity - a) < 0.002) return;
+    mob.lastOpacity = a;
+    const needsTransparent = a < 0.995;
+    for (let m = 0; m < mob.fadeMaterials.length; m++) {
+      const entry = mob.fadeMaterials[m];
+      const mat = entry.mat;
+      const targetTransparent = needsTransparent ? true : entry.baseTransparent;
+      if (mat.transparent !== targetTransparent) {
+        mat.transparent = targetTransparent;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = entry.baseOpacity * a;
+    }
+  }
+
+  function stepMobSprings(mob, dt) {
+    const steps = dt > 0.033 ? 2 : 1;
+    const h = dt / steps;
+    const kTilt = 140.0;
+    const cTilt = 13.5;
+    const kSquash = 185.0;
+    const cSquash = 15.0;
+    for (let s = 0; s < steps; s++) {
+      const accP = -kTilt * mob.recoilPitch - cTilt * mob.recoilPitchVel;
+      mob.recoilPitchVel += accP * h;
+      mob.recoilPitch += mob.recoilPitchVel * h;
+
+      const accR = -kTilt * mob.recoilRoll - cTilt * mob.recoilRollVel;
+      mob.recoilRollVel += accR * h;
+      mob.recoilRoll += mob.recoilRollVel * h;
+
+      const accS = -kSquash * mob.squash - cSquash * mob.squashVel;
+      mob.squashVel += accS * h;
+      mob.squash += mob.squashVel * h;
+    }
+    mob.recoilPitch = clamp(mob.recoilPitch, -0.85, 0.85);
+    mob.recoilRoll = clamp(mob.recoilRoll, -0.85, 0.85);
+    mob.squash = clamp(mob.squash, -0.42, 0.42);
   }
 
   function enforceSafeBounds(mob) {
@@ -524,13 +606,17 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.35,
-      animate(phase, speedRatio) {
-        const amp = 0.35 + speedRatio * 0.45;
-        legL.rotation.x = Math.sin(phase) * amp;
-        legR.rotation.x = -Math.sin(phase) * amp;
-        tailPivot.rotation.y = Math.sin(phase * 0.8) * 0.28;
-        headPivot.rotation.x = Math.sin(phase * 2) * 0.07;
-        rig.position.y = Math.abs(Math.sin(phase)) * 0.12 * (0.4 + speedRatio);
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.12 + speedRatio * 0.68;
+        const lunge = clamp(lungeAmount, -1, 1);
+        legL.rotation.x = Math.sin(phase) * amp - lunge * 0.25;
+        legR.rotation.x = -Math.sin(phase) * amp - lunge * 0.25;
+        tailPivot.rotation.y = Math.sin(phase * 0.8) * (0.14 + speedRatio * 0.22);
+        tailPivot.rotation.x = -lunge * 0.24;
+        headPivot.rotation.x = Math.sin(phase * 2) * 0.06 * (0.2 + speedRatio) + lunge * 0.26;
+        armL.rotation.x = 0.6 - lunge * 0.55;
+        armR.rotation.x = 0.6 - lunge * 0.55;
+        rig.position.y = 0;
       }
     };
   }
@@ -610,14 +696,16 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.1,
-      animate(phase, speedRatio) {
-        const amp = 0.32 + speedRatio * 0.45;
-        fl.rotation.x = Math.sin(phase) * amp;
-        br.rotation.x = Math.sin(phase) * amp;
-        fr.rotation.x = -Math.sin(phase) * amp;
-        bl.rotation.x = -Math.sin(phase) * amp;
-        tail.rotation.y = Math.sin(phase * 1.1) * 0.35;
-        rig.position.y = Math.abs(Math.sin(phase)) * 0.08 * (0.4 + speedRatio);
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.1 + speedRatio * 0.66;
+        const lunge = clamp(lungeAmount, -1, 1);
+        fl.rotation.x = Math.sin(phase) * amp - lunge * 0.52;
+        fr.rotation.x = -Math.sin(phase) * amp - lunge * 0.52;
+        bl.rotation.x = -Math.sin(phase) * amp + lunge * 0.36;
+        br.rotation.x = Math.sin(phase) * amp + lunge * 0.36;
+        head.rotation.x = lunge * 0.22;
+        tail.rotation.y = Math.sin(phase * 1.1) * (0.16 + speedRatio * 0.24);
+        rig.position.y = 0;
       }
     };
   }
@@ -685,14 +773,16 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.35,
-      animate(phase, speedRatio) {
-        const amp = 0.26 + speedRatio * 0.34;
-        fl.rotation.x = Math.sin(phase) * amp;
-        br.rotation.x = Math.sin(phase) * amp;
-        fr.rotation.x = -Math.sin(phase) * amp;
-        bl.rotation.x = -Math.sin(phase) * amp;
-        head.rotation.y = Math.sin(phase * 0.5) * 0.14;
-        rig.rotation.z = Math.sin(phase) * 0.04;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.08 + speedRatio * 0.5;
+        const lunge = clamp(lungeAmount, -1, 1);
+        fl.rotation.x = Math.sin(phase) * amp - lunge * 0.45;
+        fr.rotation.x = -Math.sin(phase) * amp - lunge * 0.45;
+        bl.rotation.x = -Math.sin(phase) * amp + lunge * 0.24;
+        br.rotation.x = Math.sin(phase) * amp + lunge * 0.24;
+        head.rotation.y = Math.sin(phase * 0.5) * (0.08 + speedRatio * 0.08);
+        head.rotation.x = lunge * 0.16;
+        rig.rotation.z = Math.sin(phase) * (0.015 + speedRatio * 0.035);
       }
     };
   }
@@ -765,13 +855,15 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 3.15,
-      animate(phase, speedRatio) {
-        const amp = 0.28 + speedRatio * 0.4;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.1 + speedRatio * 0.56;
+        const lunge = clamp(lungeAmount, -1, 1);
+        const armSwing = amp + 0.12;
         legL.rotation.x = Math.sin(phase) * amp;
         legR.rotation.x = -Math.sin(phase) * amp;
-        armL.rotation.x = -Math.sin(phase) * (amp + 0.15);
-        armR.rotation.x = Math.sin(phase) * (amp + 0.15);
-        rig.rotation.z = Math.sin(phase) * 0.05;
+        armL.rotation.x = -Math.sin(phase) * armSwing - lunge * 0.72;
+        armR.rotation.x = Math.sin(phase) * armSwing - lunge * 0.72;
+        rig.rotation.z = Math.sin(phase) * (0.015 + speedRatio * 0.045);
       }
     };
   }
@@ -841,13 +933,14 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.55,
-      animate(phase, speedRatio) {
-        const amp = 0.4 + speedRatio * 0.55;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.14 + speedRatio * 0.78;
+        const lunge = clamp(lungeAmount, -1, 1);
         legL.rotation.x = Math.sin(phase) * amp;
         legR.rotation.x = -Math.sin(phase) * amp;
-        armL.rotation.x = -0.45 + Math.sin(phase) * 0.38;
-        armR.rotation.x = -0.45 - Math.sin(phase) * 0.38;
-        rig.position.y = Math.abs(Math.sin(phase)) * 0.1 * (0.4 + speedRatio);
+        armL.rotation.x = -0.35 + Math.sin(phase) * (0.14 + speedRatio * 0.32) - lunge * 0.78;
+        armR.rotation.x = -0.35 - Math.sin(phase) * (0.14 + speedRatio * 0.32) - lunge * 0.78;
+        rig.position.y = 0;
       }
     };
   }
@@ -934,16 +1027,17 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.55,
-      animate(phase, speedRatio) {
-        const amp = 0.25 + speedRatio * 0.35;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.08 + speedRatio * 0.5;
+        const lunge = clamp(lungeAmount, -1, 1);
         for (let i = 0; i < legs.length; i++) {
           const item = legs[i];
           const offset = (item.idx + (item.side > 0 ? 0 : 1)) * Math.PI * 0.65;
           item.leg.rotation.y = Math.sin(phase * 1.4 + offset) * amp;
         }
-        pincerL.rotation.y = Math.sin(phase * 0.9) * 0.2;
-        pincerR.rotation.y = -Math.sin(phase * 0.9) * 0.2;
-        tailPivot.rotation.x = Math.sin(phase * 0.8) * 0.14;
+        pincerL.rotation.y = Math.sin(phase * 0.9) * (0.1 + speedRatio * 0.16) - lunge * 0.34;
+        pincerR.rotation.y = -Math.sin(phase * 0.9) * (0.1 + speedRatio * 0.16) + lunge * 0.34;
+        tailPivot.rotation.x = Math.sin(phase * 0.8) * (0.08 + speedRatio * 0.1) + lunge * 0.42;
       }
     };
   }
@@ -1000,13 +1094,14 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.45,
-      animate(phase, speedRatio) {
-        const amp = 0.28 + speedRatio * 0.36;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.1 + speedRatio * 0.52;
+        const lunge = clamp(lungeAmount, -1, 1);
         legL.rotation.x = Math.sin(phase) * amp;
         legR.rotation.x = -Math.sin(phase) * amp;
-        armL.rotation.x = Math.sin(phase * 0.7) * 0.16;
-        armR.rotation.x = -Math.sin(phase * 0.7) * 0.16;
-        rig.rotation.z = Math.sin(phase) * 0.09;
+        armL.rotation.x = Math.sin(phase * 0.7) * (0.08 + speedRatio * 0.14) - lunge * 0.42;
+        armR.rotation.x = -Math.sin(phase * 0.7) * (0.08 + speedRatio * 0.14) - lunge * 0.42;
+        rig.rotation.z = Math.sin(phase) * (0.025 + speedRatio * 0.075);
       }
     };
   }
@@ -1074,13 +1169,14 @@ export function createPveCombatSystem(
       root: g,
       rig,
       barHeight: 2.55,
-      animate(phase, speedRatio) {
-        const amp = 0.36 + speedRatio * 0.48;
+      animate(phase, speedRatio, lungeAmount = 0) {
+        const amp = 0.12 + speedRatio * 0.7;
+        const lunge = clamp(lungeAmount, -1, 1);
         legL.rotation.x = Math.sin(phase) * amp;
         legR.rotation.x = -Math.sin(phase) * amp;
-        armL.rotation.x = Math.sin(phase) * 0.32;
-        armR.rotation.x = -Math.sin(phase) * 0.32;
-        rig.position.y = Math.abs(Math.sin(phase)) * 0.1 * (0.4 + speedRatio);
+        armL.rotation.x = Math.sin(phase) * (0.12 + speedRatio * 0.28) - lunge * 0.65;
+        armR.rotation.x = -Math.sin(phase) * (0.12 + speedRatio * 0.28) - lunge * 0.65;
+        rig.position.y = 0;
       }
     };
   }
@@ -1095,6 +1191,11 @@ export function createPveCombatSystem(
       patrolSpeed: 3.1,
       chaseSpeed: 6.4,
       deathColor: 0x22c55e,
+      gaitBob: 0.14,
+      chaseLean: 0.28,
+      bankScale: 1.25,
+      lungeHop: 5.2,
+      lungeImpulse: 8.8,
       build: buildRaptorMesh
     },
     sabretooth: {
@@ -1103,6 +1204,11 @@ export function createPveCombatSystem(
       patrolSpeed: 3.0,
       chaseSpeed: 6.2,
       deathColor: 0xf59e0b,
+      gaitBob: 0.11,
+      chaseLean: 0.24,
+      bankScale: 1.2,
+      lungeHop: 5.0,
+      lungeImpulse: 8.5,
       build: buildSabretoothMesh
     },
     polar_bear: {
@@ -1111,6 +1217,11 @@ export function createPveCombatSystem(
       patrolSpeed: 2.2,
       chaseSpeed: 4.8,
       deathColor: 0x93c5fd,
+      gaitBob: 0.08,
+      chaseLean: 0.17,
+      bankScale: 0.85,
+      lungeHop: 3.4,
+      lungeImpulse: 6.2,
       build: buildPolarBearMesh
     },
     yeti: {
@@ -1119,6 +1230,11 @@ export function createPveCombatSystem(
       patrolSpeed: 2.1,
       chaseSpeed: 4.6,
       deathColor: 0x38bdf8,
+      gaitBob: 0.1,
+      chaseLean: 0.19,
+      bankScale: 0.8,
+      lungeHop: 3.8,
+      lungeImpulse: 6.6,
       build: buildYetiMesh
     },
     sand_ninja: {
@@ -1127,6 +1243,11 @@ export function createPveCombatSystem(
       patrolSpeed: 3.4,
       chaseSpeed: 6.8,
       deathColor: 0xfbbf24,
+      gaitBob: 0.12,
+      chaseLean: 0.3,
+      bankScale: 1.35,
+      lungeHop: 5.4,
+      lungeImpulse: 9.2,
       build: buildSandNinjaMesh
     },
     dune_stalker: {
@@ -1135,6 +1256,11 @@ export function createPveCombatSystem(
       patrolSpeed: 2.5,
       chaseSpeed: 5.4,
       deathColor: 0xf97316,
+      gaitBob: 0.07,
+      chaseLean: 0.15,
+      bankScale: 0.9,
+      lungeHop: 3.6,
+      lungeImpulse: 7.0,
       build: buildDuneStalkerMesh
     },
     zombie: {
@@ -1143,6 +1269,11 @@ export function createPveCombatSystem(
       patrolSpeed: 1.9,
       chaseSpeed: 4.3,
       deathColor: 0x84cc16,
+      gaitBob: 0.07,
+      chaseLean: 0.21,
+      bankScale: 0.75,
+      lungeHop: 3.0,
+      lungeImpulse: 5.4,
       build: buildZombieMesh
     },
     glowing_ghoul: {
@@ -1151,6 +1282,11 @@ export function createPveCombatSystem(
       patrolSpeed: 2.6,
       chaseSpeed: 5.7,
       deathColor: 0x4ade80,
+      gaitBob: 0.12,
+      chaseLean: 0.26,
+      bankScale: 1.15,
+      lungeHop: 4.8,
+      lungeImpulse: 8.2,
       build: buildGlowingGhoulMesh
     }
   };
@@ -1203,6 +1339,7 @@ export function createPveCombatSystem(
 
     const container = new THREE.Group();
     container.name = `pve-mob-${entry.type}-${i}`;
+    built.root.rotation.order = 'YXZ';
     container.add(built.root);
 
     const shadow = new THREE.Mesh(shadowGeo, shadowMat);
@@ -1224,9 +1361,18 @@ export function createPveCombatSystem(
       deathColor: spec.deathColor,
       container,
       meshRoot: built.root,
+      shadow,
       animate: built.animate,
       hpBar,
       flashMaterials: collectFlashMaterials(built.root),
+      fadeMaterials: collectFadeMaterials(built.root),
+      lastOpacity: 1.0,
+
+      gaitBob: spec.gaitBob,
+      chaseLean: spec.chaseLean,
+      bankScale: spec.bankScale,
+      lungeHop: spec.lungeHop,
+      lungeImpulse: spec.lungeImpulse,
 
       homeX: entry.x,
       homeZ: entry.z,
@@ -1244,7 +1390,33 @@ export function createPveCombatSystem(
       vx: 0,
       vz: 0,
       yaw: 0,
+      yawVel: 0,
+      bankAngle: 0,
+      forwardLean: 0,
+      smoothSpeedRatio: 0,
       animPhase: i * 0.9,
+
+      // Procedural combat & locomotion animation state
+      aggroAnimTimer: 0,
+      lungeTimer: 0,
+      lungeCooldown: 0.8 + (i % 4) * 0.35,
+      lungeLaunched: false,
+
+      // Damped spring hit-recoil & squash state
+      recoilPitch: 0,
+      recoilPitchVel: 0,
+      recoilRoll: 0,
+      recoilRollVel: 0,
+      squash: 0,
+      squashVel: 0,
+
+      // Death collapse & respawn fade-in state
+      dying: false,
+      deathTimer: 0,
+      deathFallDir: i % 2 === 0 ? 1 : -1,
+      deathStartPitch: 0,
+      deathStartRoll: 0,
+      respawnFade: RESPAWN_FADE_DURATION,
 
       maxHp: spec.maxHp,
       hp: spec.maxHp,
@@ -1268,6 +1440,7 @@ export function createPveCombatSystem(
     const dmg = Math.max(0, Number(amount) || 0);
     if (dmg <= 0) return false;
 
+    const wasAggro = mob.aggro;
     mob.hp = Math.max(0, mob.hp - dmg);
     mob.hitFlash = HIT_FLASH_DURATION;
     mob.aggro = true;
@@ -1275,13 +1448,41 @@ export function createPveCombatSystem(
     mob.vz += knockZ;
     mob.vy = Math.max(mob.vy, knockUp);
 
+    // Damped spring hit-recoil tilt + scale squash in the mob's local heading frame
+    const knockMag = Math.hypot(knockX, knockZ);
+    const hitStrength = clamp(0.65 + dmg / 52, 0.6, 1.65);
+    const sinY = Math.sin(mob.yaw);
+    const cosY = Math.cos(mob.yaw);
+    const kx = knockMag > 0.001 ? knockX / knockMag : -sinY;
+    const kz = knockMag > 0.001 ? knockZ / knockMag : -cosY;
+    const localForward = kx * sinY + kz * cosY;
+    const localLeft = kx * cosY - kz * sinY;
+
+    mob.recoilPitch += localForward * 0.18 * hitStrength;
+    mob.recoilPitchVel += localForward * 6.8 * hitStrength;
+    mob.recoilRoll += -localLeft * 0.18 * hitStrength;
+    mob.recoilRollVel += -localLeft * 6.8 * hitStrength;
+    mob.squash -= 0.14 * hitStrength;
+    mob.squashVel -= 5.8 * hitStrength;
+
+    if (!wasAggro && mob.hp > 0) {
+      mob.aggroAnimTimer = Math.max(mob.aggroAnimTimer, 0.24);
+    }
+
     emitBurst(mob.x, mob.y + 1.15, mob.z, hitColor, 14);
 
     if (mob.hp <= 0) {
       mob.alive = false;
       mob.aggro = false;
+      mob.lungeTimer = 0;
+      mob.aggroAnimTimer = 0;
       mob.respawnTimer = RESPAWN_SECONDS;
-      mob.container.visible = false;
+      mob.dying = true;
+      mob.deathTimer = 0;
+      mob.deathFallDir = Math.abs(localLeft) > 0.18 ? (localLeft >= 0 ? -1 : 1) : (mob.id % 2 === 0 ? 1 : -1);
+      mob.deathStartPitch = mob.meshRoot.rotation.x;
+      mob.deathStartRoll = mob.meshRoot.rotation.z;
+      mob.hpBar.sprite.visible = false;
       totalKills += 1;
 
       // Death burst VFX
@@ -1385,21 +1586,48 @@ export function createPveCombatSystem(
     mob.vx = 0;
     mob.vz = 0;
     mob.vy = 0;
+    mob.yawVel = 0;
+    mob.bankAngle = 0;
+    mob.forwardLean = 0;
+    mob.smoothSpeedRatio = 0;
+    mob.aggroAnimTimer = 0;
+    mob.lungeTimer = 0;
+    mob.lungeCooldown = 1.2;
+    mob.lungeLaunched = false;
+    mob.recoilPitch = 0;
+    mob.recoilPitchVel = 0;
+    mob.recoilRoll = 0;
+    mob.recoilRollVel = 0;
+    mob.squash = 0;
+    mob.squashVel = 0;
+
     mob.hp = mob.maxHp;
     mob.alive = true;
+    mob.dying = false;
+    mob.deathTimer = 0;
     mob.aggro = false;
     mob.hitFlash = 0;
     mob.respawnTimer = 0;
+    mob.respawnFade = 0;
 
-    // Restore materials cleanly
+    // Restore emissive materials cleanly and start faded out for smooth respawn fade-in
     for (let m = 0; m < mob.flashMaterials.length; m++) {
       const fm = mob.flashMaterials[m];
       fm.mat.emissive.copy(fm.baseEmissive);
       fm.mat.emissiveIntensity = fm.baseEmissiveIntensity;
     }
+    setMobOpacity(mob, 0);
 
+    mob.meshRoot.position.set(0, -0.45, 0);
+    mob.meshRoot.rotation.set(0, mob.yaw, 0);
+    mob.meshRoot.scale.set(0.35, 0.35, 0.35);
+    mob.shadow.scale.setScalar(0.2);
     mob.container.position.set(mob.x, mob.y, mob.z);
     mob.container.visible = true;
+    mob.hpBar.sprite.visible = true;
+    if (mob.hpBar.sprite.material && 'opacity' in mob.hpBar.sprite.material) {
+      mob.hpBar.sprite.material.opacity = 0;
+    }
     mob.hpBar.redraw(mob.hp, mob.maxHp, false);
     emitRunePulse(mob.x, mob.y + 0.1, mob.z, mob.deathColor, 2.2);
   }
@@ -1424,6 +1652,73 @@ export function createPveCombatSystem(
 
       if (!mob.alive) {
         mob.respawnTimer -= safeDt;
+
+        // Smooth death collapse & fade-out animation
+        if (mob.dying) {
+          mob.deathTimer += safeDt;
+
+          // Let remaining knockback & gravity settle cleanly during collapse
+          if (Math.abs(mob.vx) > 0.01 || Math.abs(mob.vz) > 0.01) {
+            mob.x += mob.vx * safeDt;
+            mob.z += mob.vz * safeDt;
+            const damp = Math.exp(-KNOCKBACK_DAMPING * 1.15 * safeDt);
+            mob.vx *= damp;
+            mob.vz *= damp;
+          } else {
+            mob.vx = 0;
+            mob.vz = 0;
+          }
+          if (mob.hopY > 0 || mob.vy > 0) {
+            mob.hopY += mob.vy * safeDt;
+            mob.vy -= GRAVITY * safeDt;
+            if (mob.hopY <= 0) {
+              mob.hopY = 0;
+              mob.vy = 0;
+            }
+          }
+          enforceSafeBounds(mob);
+          mob.y = sampleY(mob.x, mob.z);
+          mob.container.position.set(mob.x, mob.y + mob.hopY, mob.z);
+
+          const p = clamp(mob.deathTimer / DEATH_COLLAPSE_DURATION, 0, 1);
+          const fallT = Math.min(1, p * 1.35);
+          const fallEase = 1 - Math.pow(1 - fallT, 3);
+          const fadeOut = 1 - smoothstep(0.32, 1.0, p);
+
+          mob.meshRoot.rotation.y = mob.yaw;
+          mob.meshRoot.rotation.x = mob.deathStartPitch + (-0.32 - mob.deathStartPitch) * fallEase;
+          mob.meshRoot.rotation.z =
+            mob.deathStartRoll + (mob.deathFallDir * Math.PI * 0.46 - mob.deathStartRoll) * fallEase;
+          mob.meshRoot.position.y = -0.18 * fallEase - 0.16 * (1 - fadeOut);
+
+          const sXZ = 1 + 0.08 * fallEase - 0.18 * (1 - fadeOut);
+          const sY = Math.max(0.22, 1 - 0.36 * fallEase - 0.34 * (1 - fadeOut));
+          mob.meshRoot.scale.set(sXZ, sY, sXZ);
+          setMobOpacity(mob, fadeOut);
+          mob.shadow.scale.setScalar(Math.max(0.05, fadeOut));
+
+          // Decay hit-flash cleanly during death collapse
+          if (mob.hitFlash > 0) {
+            mob.hitFlash = Math.max(0, mob.hitFlash - safeDt);
+            const flashFactor = mob.hitFlash / HIT_FLASH_DURATION;
+            for (let m = 0; m < mob.flashMaterials.length; m++) {
+              const fm = mob.flashMaterials[m];
+              if (flashFactor > 0.001) {
+                fm.mat.emissive.setHex(0xffffff);
+                fm.mat.emissiveIntensity = 1.65 * flashFactor;
+              } else {
+                fm.mat.emissive.copy(fm.baseEmissive);
+                fm.mat.emissiveIntensity = fm.baseEmissiveIntensity;
+              }
+            }
+          }
+
+          if (mob.deathTimer >= DEATH_COLLAPSE_DURATION) {
+            mob.dying = false;
+            mob.container.visible = false;
+          }
+        }
+
         if (mob.respawnTimer <= 0) {
           respawnMob(mob);
         }
@@ -1439,11 +1734,93 @@ export function createPveCombatSystem(
         }
       }
 
-      // Aggro state transitions
+      // Aggro state transitions + anticipation trigger on aggro entry
+      const wasAggro = mob.aggro;
       if (hasPlayer && !playerInSafeZone && distToPlayer <= AGGRO_RANGE) {
         mob.aggro = true;
       } else if (!hasPlayer || playerInSafeZone || distToPlayer > LEASH_RANGE) {
         mob.aggro = false;
+      }
+
+      if (!wasAggro && mob.aggro) {
+        mob.aggroAnimTimer = AGGRO_ANTICIPATION_DURATION;
+        mob.lungeCooldown = Math.max(mob.lungeCooldown, 0.7);
+      }
+
+      // Lunge cooldown & combat leap trigger when chasing within strike range
+      mob.lungeCooldown = Math.max(0, mob.lungeCooldown - safeDt);
+      if (
+        mob.aggro &&
+        hasPlayer &&
+        mob.lungeTimer <= 0 &&
+        mob.lungeCooldown <= 0 &&
+        mob.hopY <= 0.02 &&
+        distToPlayer > 1.75 &&
+        distToPlayer < 5.2
+      ) {
+        mob.lungeTimer = LUNGE_TOTAL_DURATION;
+        mob.lungeLaunched = false;
+        mob.lungeCooldown = 2.4 + (mob.id % 3) * 0.45;
+      }
+
+      // Evaluate aggro anticipation & lunge phases
+      let aggroSquash = 0;
+      let aggroPitch = 0;
+      if (mob.aggroAnimTimer > 0) {
+        const elapsed = AGGRO_ANTICIPATION_DURATION - mob.aggroAnimTimer;
+        mob.aggroAnimTimer = Math.max(0, mob.aggroAnimTimer - safeDt);
+        const crouchEnd = 0.16;
+        if (elapsed < crouchEnd) {
+          const p = Math.sin((elapsed / crouchEnd) * Math.PI);
+          aggroSquash = -0.2 * p;
+          aggroPitch = -0.14 * p;
+        } else {
+          const p = Math.sin(((elapsed - crouchEnd) / (AGGRO_ANTICIPATION_DURATION - crouchEnd)) * Math.PI);
+          aggroSquash = 0.17 * p;
+          aggroPitch = 0.12 * p;
+          if (elapsed - safeDt < crouchEnd && mob.hopY <= 0.02) {
+            mob.vy = Math.max(mob.vy, 3.1);
+          }
+        }
+      }
+
+      let lungeSquash = 0;
+      let lungePitch = 0;
+      let lungePose = 0;
+      let lungeWindupSlow = 1.0;
+      if (mob.lungeTimer > 0) {
+        const elapsed = LUNGE_TOTAL_DURATION - mob.lungeTimer;
+        mob.lungeTimer = Math.max(0, mob.lungeTimer - safeDt);
+
+        if (elapsed < LUNGE_WINDUP_DURATION) {
+          // Anticipation coil before leap
+          const p = Math.sin((elapsed / LUNGE_WINDUP_DURATION) * Math.PI * 0.5);
+          lungeSquash = -0.24 * p;
+          lungePitch = -0.18 * p;
+          lungePose = -0.65 * p;
+          lungeWindupSlow = 0.18;
+        } else if (elapsed < LUNGE_WINDUP_DURATION + LUNGE_ACTIVE_DURATION) {
+          // Launch impulse once at start of active leap
+          if (!mob.lungeLaunched) {
+            mob.lungeLaunched = true;
+            mob.vx += Math.sin(mob.yaw) * mob.lungeImpulse;
+            mob.vz += Math.cos(mob.yaw) * mob.lungeImpulse;
+            mob.vy = Math.max(mob.vy, mob.lungeHop);
+          }
+          const activeP = (elapsed - LUNGE_WINDUP_DURATION) / LUNGE_ACTIVE_DURATION;
+          const arc = Math.sin(activeP * Math.PI);
+          lungeSquash = 0.22 * arc;
+          lungePitch = 0.32 * arc;
+          lungePose = arc;
+        } else {
+          // Landing squash recovery
+          const recP =
+            (elapsed - LUNGE_WINDUP_DURATION - LUNGE_ACTIVE_DURATION) / LUNGE_RECOVER_DURATION;
+          const settle = Math.sin(recP * Math.PI);
+          lungeSquash = -0.15 * settle;
+          lungePitch = 0.08 * (1 - recP);
+          lungePose = 0.25 * (1 - recP);
+        }
       }
 
       // Desired target & movement speed
@@ -1454,9 +1831,9 @@ export function createPveCombatSystem(
       if (mob.aggro && hasPlayer) {
         targetX = px;
         targetZ = pz;
-        moveSpeed = mob.chaseSpeed;
+        moveSpeed = mob.chaseSpeed * lungeWindupSlow;
       } else {
-        // Smooth circular/figure-8 biome patrol loop
+        // Smooth circular/elliptical biome patrol loop
         const angularSpeed = (mob.patrolSpeed / Math.max(2.0, mob.patrolR)) * 0.65;
         mob.patrolAngle += angularSpeed * safeDt * mob.patrolDir;
         targetX = mob.homeX + Math.cos(mob.patrolAngle) * mob.patrolR;
@@ -1468,6 +1845,8 @@ export function createPveCombatSystem(
       const dist = Math.hypot(dx, dz);
 
       let stepSpeed = 0;
+      let desiredYaw = mob.yaw;
+      let hasDesiredYaw = false;
       const stopRadius = mob.aggro ? 1.85 : 0.35;
       if (dist > stopRadius) {
         const moveDist = Math.min(dist - stopRadius, moveSpeed * safeDt);
@@ -1475,24 +1854,29 @@ export function createPveCombatSystem(
         const dirZ = dz / dist;
         mob.x += dirX * moveDist;
         mob.z += dirZ * moveDist;
-        stepSpeed = moveSpeed;
-
-        // Smooth yaw turn toward movement direction
-        const desiredYaw = Math.atan2(dirX, dirZ);
-        let diff = desiredYaw - mob.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        mob.yaw += diff * Math.min(1, safeDt * 10);
+        stepSpeed = safeDt > 0.0001 ? moveDist / safeDt : moveSpeed;
+        desiredYaw = Math.atan2(dirX, dirZ);
+        hasDesiredYaw = true;
       } else if (mob.aggro && hasPlayer && dist > 0.01) {
         // Face player while in melee range
-        const desiredYaw = Math.atan2(dx, dz);
-        let diff = desiredYaw - mob.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        mob.yaw += diff * Math.min(1, safeDt * 10);
+        desiredYaw = Math.atan2(dx, dz);
+        hasDesiredYaw = true;
       }
 
-      // Apply knockback velocity & damping
+      // Smooth yaw turning with shortest-angle exponential damping
+      const prevYaw = mob.yaw;
+      if (hasDesiredYaw) {
+        const turnRate = mob.aggro ? 11.5 : 6.8;
+        const yawAlpha = 1 - Math.exp(-turnRate * safeDt);
+        mob.yaw += shortestAngleDiff(mob.yaw, desiredYaw) * yawAlpha;
+      }
+
+      // Track smoothed angular velocity for visible lateral turn banking
+      const rawYawVel = safeDt > 0.0001 ? shortestAngleDiff(prevYaw, mob.yaw) / safeDt : 0;
+      const yawVelAlpha = 1 - Math.exp(-12.0 * safeDt);
+      mob.yawVel += (rawYawVel - mob.yawVel) * yawVelAlpha;
+
+      // Apply knockback / lunge velocity & damping
       if (Math.abs(mob.vx) > 0.01 || Math.abs(mob.vz) > 0.01) {
         mob.x += mob.vx * safeDt;
         mob.z += mob.vz * safeDt;
@@ -1504,7 +1888,7 @@ export function createPveCombatSystem(
         mob.vz = 0;
       }
 
-      // Vertical knockback hop physics
+      // Vertical hop / leap physics
       if (mob.hopY > 0 || mob.vy > 0) {
         mob.hopY += mob.vy * safeDt;
         mob.vy -= GRAVITY * safeDt;
@@ -1517,14 +1901,80 @@ export function createPveCombatSystem(
       // Keep strictly outside Chicago Loop safe zone (r > 22.5) & on island
       enforceSafeBounds(mob);
 
-      // Update world position & animation
+      // Update world position
       mob.y = sampleY(mob.x, mob.z);
       mob.container.position.set(mob.x, mob.y + mob.hopY, mob.z);
-      mob.meshRoot.rotation.y = mob.yaw;
 
-      const speedRatio = Math.min(1, stepSpeed / Math.max(1, mob.chaseSpeed));
-      mob.animPhase += safeDt * (3.5 + speedRatio * 7.5);
-      mob.animate(mob.animPhase, speedRatio);
+      // Smooth speed-matched locomotion ratio
+      const rawSpeedRatio = clamp(stepSpeed / Math.max(1, mob.chaseSpeed), 0, 1);
+      const speedAlpha = 1 - Math.exp(-10.0 * safeDt);
+      mob.smoothSpeedRatio += (rawSpeedRatio - mob.smoothSpeedRatio) * speedAlpha;
+
+      // Lateral turn banking (leans into patrol curves & sharp chase turns)
+      const targetBank = clamp(
+        -mob.yawVel * (0.095 + 0.115 * mob.smoothSpeedRatio) * mob.bankScale,
+        -0.36,
+        0.36
+      );
+      const bankAlpha = 1 - Math.exp(-9.5 * safeDt);
+      mob.bankAngle += (targetBank - mob.bankAngle) * bankAlpha;
+
+      // Forward chase lean (subtle patrol tilt, pronounced predatory lean when chasing)
+      const targetLean = mob.aggro
+        ? mob.chaseLean * (0.35 + 0.65 * mob.smoothSpeedRatio)
+        : 0.06 * mob.smoothSpeedRatio;
+      const leanAlpha = 1 - Math.exp(-8.5 * safeDt);
+      mob.forwardLean += (targetLean - mob.forwardLean) * leanAlpha;
+
+      // Damped spring integration for hit-recoil tilt & squash
+      stepMobSprings(mob, safeDt);
+
+      // Advance speed-matched gait cycle & run species limb/lunge animation
+      mob.animPhase += safeDt * (1.8 + mob.smoothSpeedRatio * 8.8);
+      mob.animate(mob.animPhase, mob.smoothSpeedRatio, lungePose);
+
+      // Speed-matched gait bobbing + subtle idle breathing
+      const gaitBobY =
+        Math.abs(Math.sin(mob.animPhase)) * mob.gaitBob * mob.smoothSpeedRatio +
+        Math.sin(time * 2.4 + mob.id * 1.1) * 0.018 * (1 - mob.smoothSpeedRatio);
+      const stridePitch = Math.sin(mob.animPhase * 2) * 0.032 * mob.smoothSpeedRatio;
+
+      // Respawn fade-in & rise ease
+      let respawnScale = 1.0;
+      let respawnYOffset = 0.0;
+      if (mob.respawnFade < RESPAWN_FADE_DURATION) {
+        mob.respawnFade = Math.min(RESPAWN_FADE_DURATION, mob.respawnFade + safeDt);
+        const q = clamp(mob.respawnFade / RESPAWN_FADE_DURATION, 0, 1);
+        const smoothQ = smoothstep(0, 1, q);
+        // Gentle overshoot settle on scale
+        const back = 1 + 2.1 * Math.pow(q - 1, 3) + 1.1 * Math.pow(q - 1, 2);
+        respawnScale = 0.35 + 0.65 * clamp(back, 0, 1.08);
+        respawnYOffset = -0.45 * (1 - smoothQ);
+        setMobOpacity(mob, smoothQ);
+        if (mob.hpBar.sprite.material && 'opacity' in mob.hpBar.sprite.material) {
+          mob.hpBar.sprite.material.opacity = smoothQ;
+        }
+      }
+
+      // Combine volume-preserving squash-and-stretch (aggro + lunge + hit recoil)
+      const totalSquash = clamp(mob.squash + aggroSquash + lungeSquash, -0.38, 0.38);
+      const scaleY = clamp(1 + totalSquash, 0.62, 1.38);
+      const scaleXZ = 1 / Math.sqrt(scaleY);
+
+      mob.meshRoot.position.y = gaitBobY + respawnYOffset;
+      mob.meshRoot.rotation.y = mob.yaw;
+      mob.meshRoot.rotation.x =
+        mob.forwardLean + stridePitch + aggroPitch + lungePitch + mob.recoilPitch;
+      mob.meshRoot.rotation.z = mob.bankAngle + mob.recoilRoll;
+      mob.meshRoot.scale.set(
+        scaleXZ * respawnScale,
+        scaleY * respawnScale,
+        scaleXZ * respawnScale
+      );
+
+      // Keep ground shadow responsive to hop height & respawn fade
+      const hopShadowScale = 1 / (1 + mob.hopY * 0.28);
+      mob.shadow.scale.setScalar(hopShadowScale * respawnScale);
 
       // Hit-flash emissive decay
       if (mob.hitFlash > 0) {

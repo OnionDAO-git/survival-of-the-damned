@@ -895,17 +895,40 @@ export function buildDesertBiome(THREE, scene, terrainHeight) {
   // ---------------------------------------------------------
   // 7. ANIMATION UPDATE LOOP
   // ---------------------------------------------------------
+  const ninjaTanPrev = new THREE.Vector3();
+  const ninjaTanNext = new THREE.Vector3();
+
+  function wrapAngle(a) {
+    let r = (a + Math.PI) % (Math.PI * 2);
+    if (r < 0) r += Math.PI * 2;
+    return r - Math.PI;
+  }
+
+  function wrapUnit(u) {
+    return ((u % 1) + 1) % 1;
+  }
+
   function update(t) {
     // --- A. Sand Ninja crouched sprint patrols ---
     for (let i = 0; i < ninjas.length; i++) {
       const n = ninjas[i];
       const parts = n.rigParts;
 
-      // Darting sprint cadence: smooth base speed + quick ninja burst surges
-      const rawProgress = t * n.speed + n.phaseOffset;
-      const surge = Math.sin(rawProgress * Math.PI * 6) * 0.014;
-      const u = (((rawProgress + surge) % 1) + 1) % 1;
-      const uAhead = (u + 0.012) % 1;
+      // Darting sprint cadence: smooth organic bursts + natural stride modulation
+      const w1 = n.speed * Math.PI * 6;
+      const w2 = 1.45 + i * 0.19;
+      const p1 = n.phaseOffset * Math.PI * 6;
+      const p2 = n.phaseOffset * 5.2 + 0.8;
+      const a1 = 0.24;
+      const a2 = 0.08;
+      const speedMod = 1 + a1 * Math.cos(w1 * t + p1) + a2 * Math.cos(w2 * t + p2);
+      const warpedT =
+        t +
+        (a1 / w1) * Math.sin(w1 * t + p1) +
+        (a2 / w2) * Math.sin(w2 * t + p2);
+
+      const u = wrapUnit(warpedT * n.speed + n.phaseOffset);
+      const uAhead = wrapUnit(u + 0.012);
 
       n.curve.getPointAt(u, n.posTmp);
       n.curve.getPointAt(uAhead, n.aheadTmp);
@@ -921,47 +944,79 @@ export function buildDesertBiome(THREE, scene, terrainHeight) {
       const heading = Math.atan2(dx, dz);
       parts.root.rotation.y = heading;
 
-      // Quick crouched sprint cycle (faster cadence during surge)
-      const burstFactor = 1 + Math.max(0, Math.cos(rawProgress * Math.PI * 6)) * 0.35;
-      const stride = t * 13.5 + i * 2.1;
+      // Smooth curvature-based banking into turns (averaged over two lookahead spans)
+      const du1 = 0.015;
+      const du2 = 0.032;
+      n.curve.getTangentAt(wrapUnit(u - du1), ninjaTanPrev);
+      n.curve.getTangentAt(wrapUnit(u + du1), ninjaTanNext);
+      const rate1 = wrapAngle(
+        Math.atan2(ninjaTanNext.x, ninjaTanNext.z) - Math.atan2(ninjaTanPrev.x, ninjaTanPrev.z)
+      ) / (2 * du1);
+
+      n.curve.getTangentAt(wrapUnit(u - du2), ninjaTanPrev);
+      n.curve.getTangentAt(wrapUnit(u + du2), ninjaTanNext);
+      const rate2 = wrapAngle(
+        Math.atan2(ninjaTanNext.x, ninjaTanNext.z) - Math.atan2(ninjaTanPrev.x, ninjaTanPrev.z)
+      ) / (2 * du2);
+
+      const turnRate = rate1 * 0.55 + rate2 * 0.45;
+      const bank = -Math.tanh(turnRate * 0.09) * 0.28;
+      const turnLook = Math.tanh(turnRate * 0.085) * 0.24;
+
+      // Subtle dune slope pitch + agile lean into turns
+      const stepLen = Math.hypot(dx, dz) || 1;
+      const fx = dx / stepLen;
+      const fz = dz / stepLen;
+      const hFront = terrainHeight(wx + fx * 0.65, wz + fz * 0.65);
+      const hBack = terrainHeight(wx - fx * 0.65, wz - fz * 0.65);
+      const slopePitch = Math.max(-0.26, Math.min(0.26, -Math.atan2(hFront - hBack, 1.3) * 0.55));
+      parts.rig.rotation.x = slopePitch;
+      parts.rig.rotation.z = bank;
+
+      // Quick crouched sprint cycle coupled to instantaneous speed
+      const burstFactor = 0.85 + Math.max(0, speedMod - 0.85) * 0.85;
+      const stride = warpedT * 13.5 + i * 2.1;
       const sSin = Math.sin(stride);
       const sCos = Math.cos(stride);
+      const strideAmp = 0.9 + (speedMod - 1) * 0.35;
 
-      // Crouched low center of gravity with snappy footfall hop
-      parts.rig.position.y = -0.14 + Math.abs(sSin) * 0.14;
-      parts.torsoGroup.rotation.x = 0.42 + Math.abs(sCos) * 0.08 * burstFactor;
-      parts.torsoGroup.rotation.y = sSin * 0.24;
+      // Crouched low center of gravity with snappy footfall hop & torso pitch/sway
+      parts.rig.position.y = -0.14 + Math.abs(sSin) * 0.14 * strideAmp;
+      parts.torsoGroup.rotation.x = 0.42 + Math.abs(sCos) * 0.08 * burstFactor + (speedMod - 1) * 0.14;
+      parts.torsoGroup.rotation.y = sSin * 0.24 + turnLook * 0.2;
       parts.torsoGroup.rotation.z = -sSin * 0.08;
 
-      // Head stays level & locked forward toward prey
-      parts.headGroup.rotation.x = -0.34;
-      parts.headGroup.rotation.y = -sSin * 0.15;
+      // Head stays level, scans subtly, counter-rolls & looks ahead into turns
+      parts.headGroup.rotation.x = -0.34 - (speedMod - 1) * 0.1 + Math.sin(stride * 2 - 0.4) * 0.04;
+      parts.headGroup.rotation.y = turnLook * 0.85 - sSin * 0.15 + Math.sin(t * 1.6 + i * 2.3) * 0.08;
+      parts.headGroup.rotation.z = -bank * 0.45 + Math.sin(stride) * 0.04;
 
       // Agile pumping legs with deep knee tuck
-      parts.leftLeg.hip.rotation.x = sSin * 0.95;
-      parts.leftLeg.knee.rotation.x = Math.max(0, -sCos) * 1.15 + 0.2;
+      parts.leftLeg.hip.rotation.x = sSin * 0.95 * strideAmp;
+      parts.leftLeg.knee.rotation.x = Math.max(0, -sCos) * 1.15 * strideAmp + 0.2;
 
-      parts.rightLeg.hip.rotation.x = -sSin * 0.95;
-      parts.rightLeg.knee.rotation.x = Math.max(0, sCos) * 1.15 + 0.2;
+      parts.rightLeg.hip.rotation.x = -sSin * 0.95 * strideAmp;
+      parts.rightLeg.knee.rotation.x = Math.max(0, sCos) * 1.15 * strideAmp + 0.2;
 
       // Swept-back assassin arms with twin blades slicing rhythmically
-      parts.leftArm.shoulder.rotation.x = -sSin * 0.72 + 0.55;
+      parts.leftArm.shoulder.rotation.x = -sSin * 0.72 * strideAmp + 0.55;
       parts.leftArm.shoulder.rotation.z = -0.32 - Math.abs(sSin) * 0.14;
       parts.leftArm.forearm.rotation.x = -0.55 + sCos * 0.22;
 
-      parts.rightArm.shoulder.rotation.x = sSin * 0.72 + 0.55;
+      parts.rightArm.shoulder.rotation.x = sSin * 0.72 * strideAmp + 0.55;
       parts.rightArm.shoulder.rotation.z = 0.32 + Math.abs(sSin) * 0.14;
       parts.rightArm.forearm.rotation.x = -0.55 - sCos * 0.22;
 
-      // Crimson scarf tails whipping in the desert wind
-      parts.scarfPivot.rotation.x = 0.28 + Math.sin(t * 11 + i) * 0.14;
-      parts.scarfTailA.rotation.y = Math.sin(t * 14 + i * 1.7) * 0.28;
-      parts.scarfTailB.rotation.y = Math.cos(t * 15.5 + i * 2.3) * 0.32;
+      // Crimson scarf tails whipping in the desert wind & trailing into turns
+      const scarfTurnBias = Math.tanh(turnRate * 0.08) * 0.26;
+      parts.scarfPivot.rotation.x = 0.28 + (speedMod - 1) * 0.18 + Math.sin(t * 11 + i) * 0.14;
+      parts.scarfTailA.rotation.y = scarfTurnBias + Math.sin(t * 14 + i * 1.7) * 0.28;
+      parts.scarfTailB.rotation.y = scarfTurnBias * 1.15 + Math.cos(t * 15.5 + i * 2.3) * 0.32;
 
       // Heel sand-kick dust puffs
       for (let d = 0; d < parts.dustPuffs.length; d++) {
         const dp = parts.dustPuffs[d];
-        const age = (t * 2.6 + dp.offset + i * 0.31) % 1;
+        const age = (warpedT * 2.6 + dp.offset + i * 0.31) % 1;
         dp.mesh.position.set(
           (d - 1) * 0.14,
           0.1 + age * 0.35,

@@ -99,40 +99,52 @@ export function createCharacter(THREE) {
   const lowerBody = new THREE.Group();
   group.add(lowerBody);
 
+  const hipY = 0.84;
+  let leftLeg = null;
+  let rightLeg = null;
+
   [-1, 1].forEach((side) => {
     const legX = side * 0.185;
     const legGroup = new THREE.Group();
-    legGroup.position.set(legX, 0, 0);
+    legGroup.name = side === 1 ? 'leftLeg' : 'rightLeg';
+    legGroup.position.set(legX, hipY, 0);
     lowerBody.add(legGroup);
+    if (side === 1) leftLeg = legGroup;
+    else rightLeg = legGroup;
+
+    // Offset child keeps hip pivot at y = hipY while boots rest cleanly at y = 0.0
+    const legMeshGroup = new THREE.Group();
+    legMeshGroup.position.set(0, -hipY, 0);
+    legGroup.add(legMeshGroup);
 
     // Heavy treaded snow boot sole — bottom cleanly at y = 0.0
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.24, 0.07, 0.38), matBootRubber, [0, 0.035, 0.045]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.24, 0.07, 0.38), matBootRubber, [0, 0.035, 0.045]));
     // Front & rear crampon steel plates (flush above y = 0.01)
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.25, 0.025, 0.07), matSteelDark, [0, 0.025, 0.18]));
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.25, 0.025, 0.07), matSteelDark, [0, 0.025, -0.09]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.25, 0.025, 0.07), matSteelDark, [0, 0.025, 0.18]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.25, 0.025, 0.07), matSteelDark, [0, 0.025, -0.09]));
 
     // Insulated boot upper shell
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.22, 0.16, 0.33), matBootUpper, [0, 0.145, 0.03]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.22, 0.16, 0.33), matBootUpper, [0, 0.145, 0.03]));
     // Reinforced toe cap
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.21, 0.11, 0.11), matBootRubber, [0, 0.115, 0.185]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.21, 0.11, 0.11), matBootRubber, [0, 0.115, 0.185]));
     // Orange thermal boot strap & front buckle
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.23, 0.035, 0.16), matParkaOrange, [0, 0.175, 0.07]));
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.08, 0.04, 0.03), matSteel, [0, 0.18, 0.155]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.23, 0.035, 0.16), matParkaOrange, [0, 0.175, 0.07]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.08, 0.04, 0.03), matSteel, [0, 0.18, 0.155]));
     // Frost-white snow gaiter cuff
-    legGroup.add(makeMesh(new THREE.CylinderGeometry(0.125, 0.13, 0.07, 7), matFrostWhite, [0, 0.255, 0.0]));
+    legMeshGroup.add(makeMesh(new THREE.CylinderGeometry(0.125, 0.13, 0.07, 7), matFrostWhite, [0, 0.255, 0.0]));
 
     // Dark alpine pants — lower leg (shin)
-    legGroup.add(makeMesh(new THREE.CylinderGeometry(0.12, 0.11, 0.32, 7), matAlpinePants, [0, 0.43, 0.0]));
+    legMeshGroup.add(makeMesh(new THREE.CylinderGeometry(0.12, 0.11, 0.32, 7), matAlpinePants, [0, 0.43, 0.0]));
     // Reinforced articulated knee pad
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.16, 0.13, 0.09), matCharcoal, [0, 0.56, 0.095]));
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.12, 0.025, 0.02), matParkaOrange, [0, 0.56, 0.14]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.16, 0.13, 0.09), matCharcoal, [0, 0.56, 0.095]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.12, 0.025, 0.02), matParkaOrange, [0, 0.56, 0.14]));
 
     // Dark alpine pants — upper thigh
-    legGroup.add(makeMesh(new THREE.CylinderGeometry(0.145, 0.125, 0.30, 7), matAlpinePants, [0, 0.72, 0.0]));
+    legMeshGroup.add(makeMesh(new THREE.CylinderGeometry(0.145, 0.125, 0.30, 7), matAlpinePants, [0, 0.72, 0.0]));
 
     // Climbing harness thigh loop
-    legGroup.add(makeMesh(new THREE.CylinderGeometry(0.152, 0.148, 0.055, 7), matHarness, [0, 0.74, 0.0]));
-    legGroup.add(makeMesh(new THREE.BoxGeometry(0.04, 0.06, 0.05), matHarnessAccent, [side * 0.14, 0.74, 0.04]));
+    legMeshGroup.add(makeMesh(new THREE.CylinderGeometry(0.152, 0.148, 0.055, 7), matHarness, [0, 0.74, 0.0]));
+    legMeshGroup.add(makeMesh(new THREE.BoxGeometry(0.04, 0.06, 0.05), matHarnessAccent, [side * 0.14, 0.74, 0.04]));
   });
 
   // Pelvis / Hips block
@@ -144,9 +156,12 @@ export function createCharacter(THREE) {
   // Front belay loop & steel buckle
   lowerBody.add(makeMesh(new THREE.BoxGeometry(0.10, 0.095, 0.05), matSteel, [0, 0.91, 0.205]));
   lowerBody.add(makeMesh(new THREE.BoxGeometry(0.06, 0.11, 0.04), matParkaOrange, [0, 0.86, 0.21]));
-  // Side carabiners & gear loops
-  lowerBody.add(makeMesh(new THREE.TorusGeometry(0.045, 0.012, 5, 8), matSteel, [-0.31, 0.86, 0.04], [0, Math.PI / 2, 0]));
-  lowerBody.add(makeMesh(new THREE.TorusGeometry(0.045, 0.012, 5, 8), matBeacon, [-0.31, 0.85, -0.05], [0, Math.PI / 2, 0]));
+  // Side carabiners & gear loops (pivoted for gentle secondary sway)
+  const carabinerGroup = new THREE.Group();
+  carabinerGroup.position.set(-0.31, 0.90, 0);
+  lowerBody.add(carabinerGroup);
+  carabinerGroup.add(makeMesh(new THREE.TorusGeometry(0.045, 0.012, 5, 8), matSteel, [0, -0.04, 0.04], [0, Math.PI / 2, 0]));
+  carabinerGroup.add(makeMesh(new THREE.TorusGeometry(0.045, 0.012, 5, 8), matBeacon, [0, -0.05, -0.05], [0, Math.PI / 2, 0]));
   // Left-hip insulated tool / chalk pouch
   lowerBody.add(makeMesh(new THREE.BoxGeometry(0.11, 0.14, 0.13), matCharcoal, [0.33, 0.86, 0.02]));
   lowerBody.add(makeMesh(new THREE.BoxGeometry(0.115, 0.04, 0.135), matFrostWhite, [0.33, 0.91, 0.02]));
@@ -158,9 +173,12 @@ export function createCharacter(THREE) {
   upperBody.position.set(0, 0.92, 0);
   group.add(upperBody);
 
-  // Heavy Expedition Parka — lower skirt & hem flaring over harness
-  upperBody.add(makeMesh(new THREE.CylinderGeometry(0.32, 0.35, 0.16, 8), matParkaOrange, [0, 0.06, 0], null, [1.08, 1.0, 0.78]));
-  upperBody.add(makeMesh(new THREE.CylinderGeometry(0.348, 0.355, 0.05, 8), matFrostWhite, [0, -0.01, 0], null, [1.08, 1.0, 0.78]));
+  // Heavy Expedition Parka — lower skirt & hem flaring over harness (articulated for wind flutter)
+  const parkaHemGroup = new THREE.Group();
+  parkaHemGroup.position.set(0, 0.14, 0);
+  upperBody.add(parkaHemGroup);
+  parkaHemGroup.add(makeMesh(new THREE.CylinderGeometry(0.32, 0.35, 0.16, 8), matParkaOrange, [0, -0.08, 0], null, [1.08, 1.0, 0.78]));
+  parkaHemGroup.add(makeMesh(new THREE.CylinderGeometry(0.348, 0.355, 0.05, 8), matFrostWhite, [0, -0.15, 0], null, [1.08, 1.0, 0.78]));
 
   // Main chunky heroic torso (burnt-orange expedition parka)
   upperBody.add(makeMesh(new THREE.CylinderGeometry(0.38, 0.31, 0.50, 8), matParkaOrange, [0, 0.36, 0], null, [1.1, 1.0, 0.78]));
@@ -337,11 +355,15 @@ export function createCharacter(THREE) {
   // Comms radio module & tall whip antenna (left-back side, +X)
   backpackGroup.add(makeMesh(new THREE.BoxGeometry(0.11, 0.24, 0.14), matSteelDark, [0.26, 0.14, -0.04]));
   backpackGroup.add(makeMesh(new THREE.CylinderGeometry(0.032, 0.042, 0.09, 6), matCharcoal, [0.26, 0.30, -0.04]));
+  // Whip antenna pivot (flexes organically in polar gusts)
+  const antennaPivot = new THREE.Group();
+  antennaPivot.position.set(0.26, 0.32, -0.04);
+  backpackGroup.add(antennaPivot);
   // Whip antenna mast
-  backpackGroup.add(makeMesh(new THREE.CylinderGeometry(0.012, 0.02, 0.62, 6), matSteel, [0.26, 0.63, -0.04]));
+  antennaPivot.add(makeMesh(new THREE.CylinderGeometry(0.012, 0.02, 0.62, 6), matSteel, [0, 0.31, 0]));
   // Glowing cryo-comms beacon tip
-  const antennaTipMesh = makeMesh(new THREE.OctahedronGeometry(0.035, 0), matBeacon, [0.26, 0.96, -0.04]);
-  backpackGroup.add(antennaTipMesh);
+  const antennaTipMesh = makeMesh(new THREE.OctahedronGeometry(0.035, 0), matBeacon, [0, 0.64, 0]);
+  antennaPivot.add(antennaTipMesh);
 
   // ---------------------------------------------------------------------------
   // Left Arm (at +X, balanced expedition stance)
@@ -497,46 +519,106 @@ export function createCharacter(THREE) {
   }
 
   // ---------------------------------------------------------------------------
+  // Expose Articulated Limb Pivots for fluid-animator.js
+  // ---------------------------------------------------------------------------
+  upperBody.name = 'torso';
+  headGroup.name = 'head';
+  leftArm.name = 'leftArm';
+  rightArm.name = 'rightArm';
+
+  group.userData.limbs = {
+    torso: upperBody,
+    head: headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+  };
+
+  // ---------------------------------------------------------------------------
   // Animation Loop: update(t)
   // ---------------------------------------------------------------------------
   function update(t) {
     const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
 
-    // Idle breathing (torso lift & gentle pitch)
-    const breath = Math.sin(time * 2.1);
-    upperBody.position.y = 0.92 + breath * 0.018;
-    upperBody.rotation.x = Math.sin(time * 2.1 - 0.4) * 0.018;
+    // 1. Layered organic breathing & subtle lateral weight shift
+    const breathPrimary = Math.sin(time * 1.95);
+    const breathDeep = Math.sin(time * 0.92 + 0.5);
+    const breath = breathPrimary * 0.72 + breathDeep * 0.28;
+    const weightShift = Math.sin(time * 0.82) * 0.75 + Math.sin(time * 1.64 + 0.4) * 0.25;
 
-    // Subtle head scan & breathing nod
-    headGroup.rotation.y = Math.sin(time * 0.7) * 0.07;
-    headGroup.rotation.x = breath * 0.022;
+    upperBody.position.y = 0.92 + breath * 0.02 + Math.abs(weightShift) * -0.004;
+    upperBody.position.x = weightShift * 0.015;
+    upperBody.rotation.x = 0.01 + Math.sin(time * 1.95 - 0.45) * 0.022 + breathDeep * 0.008;
+    upperBody.rotation.y = weightShift * 0.032;
+    upperBody.rotation.z = -weightShift * 0.022;
 
-    // Gentle ice-axe arm sway & left-arm counterbalance
-    rightArm.rotation.x = -0.48 + Math.sin(time * 1.55) * 0.075;
-    rightArm.rotation.z = -0.14 + Math.cos(time * 1.55) * 0.035;
-    leftArm.rotation.x = 0.14 - Math.sin(time * 1.55) * 0.045;
-    leftArm.rotation.z = 0.14 + breath * 0.02;
+    // Subtle grounded leg counter-balance during idle weight shift
+    leftLeg.rotation.x = weightShift * 0.018;
+    leftLeg.rotation.z = -weightShift * 0.012;
+    rightLeg.rotation.x = -weightShift * 0.018;
+    rightLeg.rotation.z = -weightShift * 0.012;
 
-    // Rotating cryo-shield ring & counter-rotating inner rune ring
-    cryoRingGroup.rotation.y = time * 0.55;
-    cryoInnerRingGroup.rotation.y = -time * 0.85;
-    matCryoRing.emissiveIntensity = 1.05 + Math.sin(time * 3.0) * 0.25;
+    // 2. Smooth multi-harmonic head lookout scan, breathing nod & tilt
+    headGroup.rotation.y = Math.sin(time * 0.62) * 0.085 + Math.sin(time * 1.37 + 0.8) * 0.026;
+    headGroup.rotation.x = breath * 0.024 + Math.sin(time * 0.95 + 0.3) * 0.012;
+    headGroup.rotation.z = Math.sin(time * 0.52 + 1.1) * 0.022 + weightShift * 0.014;
 
-    // Orbiting crystalline frost shards
-    shardOrbitGroup.rotation.y = time * 0.85;
+    // 3. Fluid ice-axe arm sway, counterbalance & phase-lagged forearm follow-through
+    const armWave = Math.sin(time * 1.48);
+    const armLag = Math.sin(time * 1.48 - 0.65);
+    rightArm.rotation.x = -0.48 + armWave * 0.068 + breath * 0.018;
+    rightArm.rotation.z = -0.14 + Math.cos(time * 1.48) * 0.03 + weightShift * 0.018;
+    rightForearm.rotation.x = -0.55 + armLag * 0.055;
+    rightForearm.rotation.z = Math.sin(time * 1.15 - 0.5) * 0.025;
+
+    leftArm.rotation.x = 0.14 - armWave * 0.048 + breath * 0.014;
+    leftArm.rotation.z = 0.14 + breath * 0.022 - weightShift * 0.016;
+    leftForearm.rotation.x = -0.35 - armLag * 0.045;
+
+    // 4. Secondary arctic wind flutter (whip antenna, parka hem, fur collar, carabiners)
+    const gust = Math.sin(time * 2.3) * 0.65 + Math.sin(time * 4.7 + 0.9) * 0.35;
+    antennaPivot.rotation.x = -0.06 + gust * 0.11 + Math.sin(time * 6.8) * 0.025;
+    antennaPivot.rotation.z = Math.cos(time * 1.9) * 0.08 + gust * 0.04;
+    parkaHemGroup.rotation.x = Math.sin(time * 2.8 - 0.5) * 0.035 + gust * 0.02;
+    parkaHemGroup.rotation.z = Math.cos(time * 2.1) * 0.022 - weightShift * 0.018;
+    collarGroup.rotation.x = -Math.sin(time * 1.95 - 0.7) * 0.018;
+    carabinerGroup.rotation.z = weightShift * 0.08 + Math.sin(time * 3.4) * 0.04;
+
+    // 5. Smooth layered cryo rune aura pulse & orbiting frost shards
+    const auraPulse = 0.5 + 0.5 * (Math.sin(time * 2.4) * 0.72 + Math.sin(time * 4.8 + 0.6) * 0.28);
+    cryoRingGroup.rotation.y = time * 0.52;
+    cryoInnerRingGroup.rotation.y = -time * 0.82;
+    const outerRingScale = 1.0 + (auraPulse - 0.5) * 0.055;
+    const innerRingScale = 1.0 - (auraPulse - 0.5) * 0.045;
+    cryoRingGroup.scale.set(outerRingScale, 1, outerRingScale);
+    cryoInnerRingGroup.scale.set(innerRingScale, 1, innerRingScale);
+
+    matCryoRing.emissiveIntensity = 0.95 + auraPulse * 0.45;
+    matCryoGlyph.emissiveIntensity = 0.85 + (1 - auraPulse) * 0.38;
+    matFrostShard.emissiveIntensity = 0.75 + auraPulse * 0.35;
+    matGoggleLens.emissiveIntensity = 0.88 + auraPulse * 0.22;
+
+    shardOrbitGroup.rotation.y = time * 0.82;
+    shardOrbitGroup.rotation.z = Math.sin(time * 0.9) * 0.04;
     for (let i = 0; i < frostShards.length; i++) {
       const s = frostShards[i];
-      s.node.position.y = s.baseY + Math.sin(time * 2.4 + s.phase) * 0.11;
-      s.node.rotation.y = time * 1.7 + s.phase;
-      s.node.rotation.x = s.baseTiltX + Math.sin(time * 1.5 + s.phase) * 0.12;
+      s.node.position.y = s.baseY + Math.sin(time * 2.2 + s.phase) * 0.11 + Math.cos(time * 1.1 + s.phase) * 0.03;
+      s.node.rotation.y = time * 1.65 + s.phase;
+      s.node.rotation.x = s.baseTiltX + Math.sin(time * 1.5 + s.phase) * 0.13;
+      s.node.rotation.z = 0.18 + Math.cos(time * 1.8 + s.phase) * 0.08;
     }
 
-    // Subtle cryo-comms beacon pulse
-    const pulse = 0.9 + Math.sin(time * 4.2) * 0.35;
-    matBeacon.emissiveIntensity = pulse;
-    antennaTipMesh.rotation.y = time * 2.0;
-    chestBeaconMesh.scale.setScalar(1.0);
+    // 6. Smooth cryo-comms beacon pulse
+    const beaconPulse = 0.88 + (0.5 + 0.5 * Math.sin(time * 3.8)) * 0.55;
+    matBeacon.emissiveIntensity = beaconPulse;
+    antennaTipMesh.rotation.y = time * 2.1;
+    const badgeScale = 0.96 + (0.5 + 0.5 * Math.sin(time * 3.8)) * 0.08;
+    chestBeaconMesh.scale.setScalar(badgeScale);
   }
+
+  // Initialize pose cleanly at t = 0
+  update(0);
 
   return { group, update };
 }

@@ -651,6 +651,12 @@ export function buildForestBiome(THREE, scene, terrainHeight) {
   // ---------------------------------------------------------------------------
   // 5. PATROL CURVE + ANIMATION UPDATE(t)
   // ---------------------------------------------------------------------------
+  function wrapAngle(a) {
+    let r = (a + Math.PI) % (Math.PI * 2);
+    if (r < 0) r += Math.PI * 2;
+    return r - Math.PI;
+  }
+
   function evalPatrol(cfg, angle) {
     const x = cfg.cx + Math.cos(angle) * cfg.rx + Math.sin(angle * 2) * cfg.wobble;
     const z = cfg.cz + Math.sin(angle) * cfg.rz + Math.cos(angle * 2) * (cfg.wobble * 0.7);
@@ -660,44 +666,78 @@ export function buildForestBiome(THREE, scene, terrainHeight) {
     return { x, z, dx: dx * dirSign, dz: dz * dirSign };
   }
 
+  function evalPatrolTurnRate(cfg, angle) {
+    const dirSign = cfg.speed >= 0 ? 1 : -1;
+    const eps = 0.08 * dirSign;
+    const pPrev = evalPatrol(cfg, angle - eps);
+    const pNext = evalPatrol(cfg, angle + eps);
+    const hPrev = Math.atan2(pPrev.dx, pPrev.dz);
+    const hNext = Math.atan2(pNext.dx, pNext.dz);
+    return wrapAngle(hNext - hPrev) / 0.16;
+  }
+
   function update(t) {
     const time = typeof t === 'number' ? t : 0;
 
     // --- Animate 3 Raptors circling the Doric Temple ---
     for (let i = 0; i < raptors.length; i++) {
       const { cfg, model } = raptors[i];
-      const angle = time * cfg.speed + cfg.phase;
+      // Organic speed modulation (natural hunting surges & pacing)
+      const w1 = 0.72 + i * 0.09;
+      const w2 = 1.62 + i * 0.13;
+      const p1 = cfg.phase * 1.1;
+      const p2 = cfg.phase * 1.9 + 0.7;
+      const a1 = 0.18;
+      const a2 = 0.08;
+      const speedMod = 1 + a1 * Math.cos(w1 * time + p1) + a2 * Math.cos(w2 * time + p2);
+      const warpedTime =
+        time +
+        (a1 / w1) * Math.sin(w1 * time + p1) +
+        (a2 / w2) * Math.sin(w2 * time + p2);
+
+      const angle = warpedTime * cfg.speed + cfg.phase;
       const p = evalPatrol(cfg, angle);
       const groundY = sampleY(p.x, p.z);
 
-      // Stride cycle
-      const stride = time * 6.8 + cfg.phase * 1.7;
-      const bob = Math.abs(Math.sin(stride)) * 0.14;
+      // Smooth turn banking & look-ahead
+      const turnRate = evalPatrolTurnRate(cfg, angle);
+      const bank = -Math.tanh(turnRate * 0.55) * 0.24;
+      const turnLook = Math.tanh(turnRate * 0.5) * 0.22;
+
+      // Stride cycle coupled to instantaneous speed
+      const stride = warpedTime * 6.8 + cfg.phase * 1.7;
+      const strideAmp = 0.88 + (speedMod - 1) * 0.45;
+      const bob = Math.abs(Math.sin(stride)) * 0.14 * strideAmp;
 
       model.root.position.set(p.x, groundY + bob * 0.35, p.z);
       model.root.rotation.y = Math.atan2(p.dx, p.dz);
 
-      // Terrain slope pitch (subtle forward/back tilt)
+      // Terrain slope pitch & smooth banking into turns
       const stepLen = Math.hypot(p.dx, p.dz) || 1;
       const fwdY = sampleY(p.x + (p.dx / stepLen) * 0.7, p.z + (p.dz / stepLen) * 0.7);
       const slopePitch = Math.atan2(groundY - fwdY, 0.7) * 0.55;
-      model.rig.rotation.x = slopePitch;
+      model.rig.rotation.x = slopePitch + (speedMod - 1) * 0.12;
+      model.rig.rotation.z = bank;
 
-      // Hunched torso bob & banking
-      model.torsoPivot.position.y = 1.08 + Math.sin(stride * 2) * 0.05;
-      model.torsoPivot.rotation.x = 0.06 + Math.sin(stride * 2) * 0.04;
-      model.torsoPivot.rotation.z = Math.sin(stride) * 0.06;
+      // Hunched torso bob, pitch & rhythmic lateral sway
+      model.torsoPivot.position.y = 1.08 + Math.sin(stride * 2) * 0.05 * strideAmp;
+      model.torsoPivot.rotation.x = 0.06 + Math.sin(stride * 2) * 0.045 + (speedMod - 1) * 0.1;
+      model.torsoPivot.rotation.y = Math.sin(stride) * 0.055;
+      model.torsoPivot.rotation.z = Math.sin(stride) * 0.065;
 
-      // Neck & snapping jaw
-      model.neckPivot.rotation.x = Math.sin(stride * 2 - 0.6) * 0.07;
-      model.headPivot.rotation.y = Math.sin(time * 1.8 + cfg.phase) * 0.18;
+      // Neck & head pitch/sway + alert scanning + snapping jaw
+      model.neckPivot.rotation.x = Math.sin(stride * 2 - 0.6) * 0.08 - (speedMod - 1) * 0.06;
+      model.neckPivot.rotation.y = turnLook * 0.45 + Math.sin(time * 1.2 + cfg.phase) * 0.07;
+      model.headPivot.rotation.y = turnLook * 0.55 + Math.sin(time * 1.85 + cfg.phase) * 0.18;
+      model.headPivot.rotation.x = -0.03 + Math.sin(stride * 2 - 1.1) * 0.05 + Math.sin(time * 1.1 + i) * 0.04;
+      model.headPivot.rotation.z = -bank * 0.35 + Math.sin(time * 1.4 + cfg.phase) * 0.05;
       // Periodic aggressive jaw snap
       const snapWave = Math.max(0, Math.sin(time * 3.1 + i * 2.1));
       model.jawPivot.rotation.x = Math.pow(snapWave, 3) * 0.48 + 0.04;
 
       // Forearm bob
-      model.arms[0].rotation.x = Math.sin(stride) * 0.2;
-      model.arms[1].rotation.x = -Math.sin(stride) * 0.2;
+      model.arms[0].rotation.x = Math.sin(stride) * 0.22 * strideAmp;
+      model.arms[1].rotation.x = -Math.sin(stride) * 0.22 * strideAmp;
 
       // Articulated bipedal legs
       for (let l = 0; l < model.legs.length; l++) {
@@ -705,49 +745,72 @@ export function buildForestBiome(THREE, scene, terrainHeight) {
         const phaseOffset = l === 0 ? 0 : Math.PI;
         const s = Math.sin(stride + phaseOffset);
         const c = Math.cos(stride + phaseOffset);
-        leg.hipPivot.rotation.x = s * 0.68;
-        leg.kneePivot.rotation.x = Math.max(0, -c) * 0.75 - 0.12;
+        leg.hipPivot.rotation.x = s * 0.68 * strideAmp;
+        leg.kneePivot.rotation.x = Math.max(0, -c) * 0.75 * strideAmp - 0.12;
       }
 
-      // Long balancing tail whip/sway
-      model.tailBase.rotation.y = Math.sin(stride - 0.4) * 0.24;
-      model.tailBase.rotation.x = Math.sin(stride * 2) * 0.06;
-      model.tailMid.rotation.y = Math.sin(stride - 1.1) * 0.28;
-      model.tailTip.rotation.y = Math.sin(stride - 1.8) * 0.34;
+      // Long balancing tail whip/sway trailing into turns
+      const tailCurveBias = Math.tanh(turnRate * 0.45) * 0.18;
+      model.tailBase.rotation.y = tailCurveBias + Math.sin(stride - 0.4) * 0.24;
+      model.tailBase.rotation.x = Math.sin(stride * 2) * 0.06 - (speedMod - 1) * 0.08;
+      model.tailMid.rotation.y = tailCurveBias * 0.8 + Math.sin(stride - 1.1) * 0.28;
+      model.tailTip.rotation.y = tailCurveBias * 0.6 + Math.sin(stride - 1.8) * 0.34;
     }
 
     // --- Animate 2 Sabretooths stalking near the Lookout Tower ---
     for (let i = 0; i < sabretooths.length; i++) {
       const { cfg, model } = sabretooths[i];
-      const angle = time * cfg.speed + cfg.phase;
+      // Stealthy stalking speed modulation (tense slowdowns & purposeful strides)
+      const w1 = 0.54 + i * 0.08;
+      const w2 = 1.24 + i * 0.11;
+      const p1 = cfg.phase * 0.9;
+      const p2 = cfg.phase * 1.6 + 1.1;
+      const a1 = 0.22;
+      const a2 = 0.09;
+      const speedMod = 1 + a1 * Math.cos(w1 * time + p1) + a2 * Math.cos(w2 * time + p2);
+      const warpedTime =
+        time +
+        (a1 / w1) * Math.sin(w1 * time + p1) +
+        (a2 / w2) * Math.sin(w2 * time + p2);
+
+      const angle = warpedTime * cfg.speed + cfg.phase;
       const p = evalPatrol(cfg, angle);
       const groundY = sampleY(p.x, p.z);
 
-      // Low prowling quadrupedal stride
-      const stride = time * 4.4 + cfg.phase * 1.3;
-      const prowlBob = Math.sin(stride * 2) * 0.045;
+      // Smooth feline banking & turn look-ahead
+      const turnRate = evalPatrolTurnRate(cfg, angle);
+      const bank = -Math.tanh(turnRate * 0.45) * 0.16;
+      const turnLook = Math.tanh(turnRate * 0.45) * 0.2;
+
+      // Low prowling quadrupedal stride coupled to instantaneous speed
+      const stride = warpedTime * 4.4 + cfg.phase * 1.3;
+      const strideAmp = 0.9 + (speedMod - 1) * 0.4;
+      const prowlBob = Math.sin(stride * 2) * 0.045 * strideAmp;
 
       model.root.position.set(p.x, groundY, p.z);
       model.root.rotation.y = Math.atan2(p.dx, p.dz);
 
-      // Subtle terrain slope pitch
+      // Subtle terrain slope pitch & smooth banking into turns
       const stepLen = Math.hypot(p.dx, p.dz) || 1;
       const fwdY = sampleY(p.x + (p.dx / stepLen) * 0.8, p.z + (p.dz / stepLen) * 0.8);
       model.rig.rotation.x = Math.atan2(groundY - fwdY, 0.8) * 0.5;
+      model.rig.rotation.z = bank;
 
-      // Low stalking shoulder roll & body undulation
-      model.bodyPivot.position.y = 0.84 + prowlBob;
-      model.bodyPivot.rotation.z = Math.sin(stride) * 0.055;
-      model.bodyPivot.rotation.y = Math.sin(stride) * 0.05;
+      // Low stalking shoulder roll, pitch & body undulation
+      model.bodyPivot.position.y = 0.84 + prowlBob - Math.max(0, 1 - speedMod) * 0.04;
+      model.bodyPivot.rotation.x = Math.sin(stride * 2 - 0.5) * 0.035 + (speedMod - 1) * 0.06;
+      model.bodyPivot.rotation.z = Math.sin(stride) * 0.06;
+      model.bodyPivot.rotation.y = Math.sin(stride) * 0.055 + turnLook * 0.15;
 
-      // Head stays low and locked forward with subtle scanning + occasional snarl
-      model.headPivot.rotation.y = Math.sin(time * 1.35 + i * 2.4) * 0.16;
-      model.headPivot.rotation.x = 0.08 + Math.sin(stride * 2) * 0.04;
+      // Head stays low and locked forward with subtle scanning, counter-roll & occasional snarl
+      model.headPivot.rotation.y = turnLook * 0.85 + Math.sin(time * 1.35 + i * 2.4) * 0.16;
+      model.headPivot.rotation.x = 0.08 + Math.sin(stride * 2) * 0.04 + Math.sin(time * 0.95 + i * 1.8) * 0.035;
+      model.headPivot.rotation.z = -bank * 0.45 + Math.sin(time * 1.1 + i * 2.1) * 0.04;
       const snarl = Math.max(0, Math.sin(time * 1.9 + i * 3.1));
       model.jawPivot.rotation.x = Math.pow(snarl, 4) * 0.28 + 0.03;
 
-      // Tail gentle stalking sway
-      model.tailPivot.rotation.y = Math.sin(stride * 0.85) * 0.32;
+      // Tail gentle stalking sway trailing curve
+      model.tailPivot.rotation.y = Math.tanh(turnRate * 0.4) * 0.16 + Math.sin(stride * 0.85) * 0.32;
       model.tailPivot.rotation.x = Math.sin(stride * 1.7) * 0.08;
 
       // 4-leg diagonal prowling gait
@@ -755,8 +818,8 @@ export function buildForestBiome(THREE, scene, terrainHeight) {
         const leg = model.legs[l];
         const s = Math.sin(stride + leg.phase);
         const lift = Math.max(0, Math.cos(stride + leg.phase));
-        leg.upperPivot.rotation.x = s * (leg.isFront ? 0.48 : 0.52);
-        leg.lowerPivot.rotation.x = -lift * 0.55;
+        leg.upperPivot.rotation.x = s * (leg.isFront ? 0.48 : 0.52) * strideAmp;
+        leg.lowerPivot.rotation.x = -lift * 0.55 * strideAmp;
       }
     }
 
