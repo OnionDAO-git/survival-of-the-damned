@@ -1,7 +1,7 @@
 //! Kill feed (top-right): last 5 entries, each fading out after a few seconds.
 
 use bevy::prelude::*;
-use sotd_shared::protocol::{KillCause, KillFeed};
+use sotd_shared::protocol::{KillCause, KillFeed, KillFeedKind};
 
 use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, WHITE, ZONE, font, layer};
 use crate::common::ClientConfig;
@@ -61,6 +61,7 @@ fn on_kill_feed(
     let is_me = |n: &str| n == ctx.name || n == config.name;
     let involved = is_me(&ev.victim) || ev.killer.as_deref().is_some_and(is_me);
     let name_color = |n: &str| if is_me(n) { ACCENT } else { WHITE };
+    let action = if ev.kind == KillFeedKind::Downed { "downed" } else { "eliminated" };
 
     let mut parts: Vec<(String, Color)> = Vec::new();
     match ev.cause {
@@ -69,11 +70,25 @@ fn on_kill_feed(
                 parts.push((killer.clone(), name_color(killer)));
             }
             parts.push((format!("[{}]", w.name()), DIM));
+            if ev.killer.is_some() {
+                parts.push((action.into(), DIM));
+            }
             parts.push((ev.victim.clone(), name_color(&ev.victim)));
         }
         KillCause::Zone => {
             parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("was consumed by the Shattering".into(), ZONE));
+            parts.push((if ev.kind == KillFeedKind::Downed { "was downed by the Shattering" } else { "was eliminated by the Shattering" }.into(), ZONE));
+        }
+        KillCause::BleedOut => {
+            if let Some(killer) = &ev.killer {
+                parts.push((killer.clone(), name_color(killer)));
+                parts.push(("eliminated".into(), DIM));
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push(("(bled out)".into(), DIM));
+            } else {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push(("bled out".into(), DIM));
+            }
         }
         KillCause::Left => {
             parts.push((ev.victim.clone(), name_color(&ev.victim)));

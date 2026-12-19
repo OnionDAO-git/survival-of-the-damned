@@ -102,6 +102,7 @@ fn camera_rig(
         match local.single() {
             Ok((t, PlayerState::Alive)) => Mode::Follow { feet: t.translation, yaw: view.yaw, pitch: view.pitch, dropping: false },
             Ok((t, PlayerState::Dropping)) => Mode::Follow { feet: t.translation, yaw: view.yaw, pitch: view.pitch, dropping: true },
+            Ok((t, PlayerState::Downed)) => Mode::Follow { feet: t.translation, yaw: view.yaw, pitch: view.pitch, dropping: false },
             Ok((_, PlayerState::Dead | PlayerState::Spectating)) => spectate.0.map(&target_mode).unwrap_or(Mode::Orbit),
             Ok((_, PlayerState::Lobby)) | Err(_) => Mode::Orbit,
         }

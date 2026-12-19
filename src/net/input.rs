@@ -41,6 +41,7 @@ pub(super) struct LocalControls {
     pub(super) move_dir: Vec2,
     pub(super) sprint: bool,
     pub(super) jump: bool,
+    pub(super) interact: bool,
     /// Seconds until the active weapon may fire again (local gate).
     fire_cooldown: f32,
     /// Pending Geiger follow-ups, tied to the slot that started the burst.
@@ -193,6 +194,7 @@ fn actions(
     camera: Query<&GlobalTransform, With<MainCamera>>,
     esports_info: Query<(), With<EsportsInfo>>,
 ) {
+    controls.interact = keys.pressed(KeyCode::KeyE) && !config.broadcast;
     controls.fire_cooldown = (controls.fire_cooldown - time.delta_secs()).max(-1.0);
     if controls.guide_open || config.broadcast {
         controls.burst_remaining = 0;

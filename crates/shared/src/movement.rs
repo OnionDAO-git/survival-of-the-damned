@@ -17,6 +17,7 @@ pub struct PlayerInput {
     pub pitch: f32,
     pub sprint: bool,
     pub jump: bool,
+    pub interact: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

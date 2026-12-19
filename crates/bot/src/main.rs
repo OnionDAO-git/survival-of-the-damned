@@ -283,6 +283,13 @@ fn bot_tick(world: &mut World) {
             .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
             .collect()
     };
+    let living_squadmates: Vec<(u64, Option<u8>, Vec3)> = {
+        let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
+        q.iter(world)
+            .filter(|(p, _, s, _)| p.client_id != my_id && **s == PlayerState::Alive)
+            .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
+            .collect()
+    };
     let downed: Vec<(u64, Option<u8>, Vec3)> = {
         let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
         q.iter(world)
@@ -404,7 +411,7 @@ fn bot_tick(world: &mut World) {
         PlayerState::Downed => {
             if squads_enabled
                 && let Some(mine) = my_squad
-                && let Some((_, _, target_pos)) = others
+                && let Some((_, _, target_pos)) = living_squadmates
                     .iter()
                     .filter(|(_, squad, _)| *squad == Some(mine))
                     .min_by(|a, b| {

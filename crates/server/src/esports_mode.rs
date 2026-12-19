@@ -64,6 +64,8 @@ impl ZoneModel {
 pub enum ChannelKind {
     Extract,
     Deposit,
+    Revive,
+    Heal,
 }
 
 #[derive(Clone, Copy, Debug)]

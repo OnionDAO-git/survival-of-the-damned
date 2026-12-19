@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use sotd_shared::consts::MAX_HP;
 use sotd_shared::protocol::{
-    Health, HitMarker, KillCause, KillFeed, Kills, Loadout, LootKind, MatchInfo, MatchPhase, MatchResult, Player,
+    Health, HitMarker, KillCause, KillFeed, KillFeedKind, Kills, Loadout, LootKind, MatchInfo, MatchPhase, MatchResult, Player,
     PlayerState, ZoneInfo,
 };
 use sotd_shared::weapons::WeaponKind;
@@ -212,6 +212,6 @@ fn tick(
         ];
         let (killer, victim, cause) = samples[demo.feed_i % samples.len()];
         demo.feed_i += 1;
-        commands.trigger(KillFeed { killer: killer.map(String::from), victim: victim.into(), cause });
+        commands.trigger(KillFeed { killer: killer.map(String::from), victim: victim.into(), cause, kind: KillFeedKind::Elimination });
     }
 }

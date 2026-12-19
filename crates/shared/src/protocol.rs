@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::movement::PlayerInput;
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0003;
+pub const PROTOCOL_ID: u64 = 0x507D_0004;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -48,8 +48,31 @@ pub enum PlayerState {
     Lobby,
     Dropping,
     Alive,
+    Downed,
     Dead,
     Spectating,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Downed {
+    pub hp: f32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Deref, DerefMut)]
+pub struct RevivesUsed(pub u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerChannelKind {
+    Revive,
+    Medkit,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerChannel {
+    pub kind: PlayerChannelKind,
+    pub progress: f32,
+    pub total: f32,
+    pub target_client_id: Option<u64>,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -243,7 +266,15 @@ pub struct HitMarker {
 pub enum KillCause {
     Weapon(WeaponKind),
     Zone,
+    BleedOut,
     Left,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KillFeedKind {
+    #[default]
+    Elimination,
+    Downed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +295,7 @@ pub struct KillFeed {
     pub killer: Option<String>,
     pub victim: String,
     pub cause: KillCause,
+    pub kind: KillFeedKind,
 }
 
 #[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
@@ -297,6 +329,9 @@ impl Plugin for ProtocolPlugin {
             .replicate::<NetTransform>()
             .replicate::<Health>()
             .replicate::<PlayerState>()
+            .replicate::<Downed>()
+            .replicate::<RevivesUsed>()
+            .replicate::<PlayerChannel>()
             .replicate::<Loadout>()
             .replicate::<Kills>()
             .replicate::<Shield>()
