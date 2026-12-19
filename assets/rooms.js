@@ -218,10 +218,12 @@
         }
     }
 
-    $('create').onclick = () => {
+    function createLobby(mode, target) {
         identity = player();
-        send({type: 'create', name: identity.name, mode: 'classic', target: 8, auto: false});
-    };
+        send({type: 'create', name: identity.name, mode, target, auto: false});
+    }
+    $('create').onclick = () => createLobby('classic', 8);
+    $('esports').onclick = () => createLobby('esports', 48);
     $('join-form').onsubmit = event => {
         event.preventDefault();
         const code = $('code').value.trim().toUpperCase();
