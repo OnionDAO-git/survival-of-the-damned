@@ -11,7 +11,7 @@ use sotd_shared::pressure::Eclipse;
 
 use super::geo::Geo;
 use super::palette::*;
-use crate::common::MainCamera;
+use crate::common::{ClientConfig, MainCamera};
 
 #[derive(Component)]
 pub struct Sun;
@@ -196,6 +196,7 @@ pub fn configure_camera(mut commands: Commands, cams: Query<Entity, (With<MainCa
 #[allow(clippy::too_many_arguments)]
 pub fn update_atmosphere(
     time: Res<Time>,
+    config: Option<Res<ClientConfig>>,
     eclipse: Query<&sotd_shared::pressure::Eclipse>,
     mut darkness: Local<f32>,
     mut state: ResMut<AtmosState>,
@@ -252,20 +253,27 @@ pub fn update_atmosphere(
         prev
     };
 
+    // A zone overview sits hundreds of metres above the arena. Player-distance
+    // fog would hide the entire map from the authorized broadcast camera.
+    let (fog_start, fog_end) = if config.as_ref().is_some_and(|c| c.broadcast) {
+        (2000., 2500.)
+    } else {
+        (cur.fog_start, cur.fog_end)
+    };
     for (_, mut fog) in &mut cams {
         let color_dirty = !linear_color_close(fog.color, cur.fog, COLOR_EPS);
         let falloff_dirty = !matches!(
             fog.falloff,
             FogFalloff::Linear { start, end }
-                if (start - cur.fog_start).abs() <= FOG_DIST_EPS
-                    && (end - cur.fog_end).abs() <= FOG_DIST_EPS
+                if (start - fog_start).abs() <= FOG_DIST_EPS
+                    && (end - fog_end).abs() <= FOG_DIST_EPS
         );
         if color_dirty || falloff_dirty {
             if color_dirty {
                 fog.color = lin(cur.fog);
             }
             if falloff_dirty {
-                fog.falloff = FogFalloff::Linear { start: cur.fog_start, end: cur.fog_end };
+                fog.falloff = FogFalloff::Linear { start: fog_start, end: fog_end };
             }
         }
     }

@@ -299,7 +299,7 @@ document.addEventListener('pointerdown', (e) => {
         canvas.focus({ preventScroll: true });
     }
     mouseState.canvasFocused = !!canvas;
-    if (!canvas || e.button !== 0 || !normalPlayMode() || document.pointerLockElement) return;
+    if (!canvas || e.button !== 0 || !normalPlayMode() || window.__sotdDrafting || document.pointerLockElement) return;
     mouseState.dragging = true;
     if (!mouseState.fallbackAvailable) {
         // This gesture is for input capture first. Rust suppresses it as a shot even when

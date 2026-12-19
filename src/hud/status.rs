@@ -426,25 +426,32 @@ fn update_top(
     }
     for (mut t, mut c) in &mut zone_text {
         let phases = if ctx.esports { &ESPORTS_ZONE_PHASES } else { &ZONE_PHASES };
+        let damage_label = |phase: u8| {
+            if ctx.esports {
+                format!("{:.0}HP/s", phases[(phase as usize).min(phases.len() - 1)].dps)
+            } else {
+                format!("{}HP", storm_pulse_hp(phase))
+            }
+        };
         let (s, color) = match ctx.zone {
             Some(_) if !ctx.in_progress() => (String::new(), WHITE),
             Some(z) if z.phase as usize >= phases.len() => {
-                (format!("FINAL ZONE · -{}HP", storm_pulse_hp(z.phase)), ZONE)
+                (format!("FINAL ZONE · -{}", damage_label(z.phase)), ZONE)
             }
             Some(z) => {
                 let round = z.phase as usize + 1;
-                let hp = storm_pulse_hp(z.phase);
+                let hp = damage_label(z.phase);
                 let next_str = if round < phases.len() {
                     let next = phases[round];
-                    let next_hp = storm_pulse_hp(z.phase + 1);
-                    format!("  |  NEXT Z{}: {} (-{}HP)", round + 1, mmss(next.wait), next_hp)
+                    let next_hp = damage_label(z.phase + 1);
+                    format!("  |  NEXT Z{}: {} (-{})", round + 1, mmss(next.wait), next_hp)
                 } else {
                     String::new()
                 };
                 if z.shrinking {
-                    (format!("Z{}/{} SHRINKING {} (-{}HP){}", round, phases.len(), mmss(z.timer), hp, next_str), ZONE)
+                    (format!("Z{}/{} SHRINKING {} (-{}){}", round, phases.len(), mmss(z.timer), hp, next_str), ZONE)
                 } else {
-                    (format!("Z{}/{} OPEN {} (-{}HP){}", round, phases.len(), mmss(z.timer), hp, next_str), WHITE)
+                    (format!("Z{}/{} OPEN {} (-{}){}", round, phases.len(), mmss(z.timer), hp, next_str), WHITE)
                 }
             }
             None => (String::new(), WHITE),
@@ -523,7 +530,7 @@ fn spawn_prompt(mut commands: Commands) {
 fn update_prompt(
     ctx: Res<HudCtx>,
     loot: Res<NearbyLoot>,
-    mut root: Query<&mut Visibility, With<PromptRoot>>,
+    mut root: Query<&mut Visibility, (With<PromptRoot>, Without<PromptProgress>, Without<PromptProgressTrack>)>,
     mut text: Query<&mut Text, With<PromptText>>,
     mut key: Query<&mut Text, (With<PromptKey>, Without<PromptText>)>,
     mut progress: Query<(&mut Node, &mut Visibility), With<PromptProgress>>,

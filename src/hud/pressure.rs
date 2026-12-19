@@ -73,7 +73,7 @@ fn setup(mut commands: Commands) {
     commands.spawn(layer("Crownfall pressure", 14)).with_children(|l| {
         l.spawn(Node {
             position_type: PositionType::Absolute,
-            top: px(111),
+            top: px(152),
             width: percent(100),
             justify_content: JustifyContent::Center,
             ..default()

@@ -2,6 +2,7 @@
 use super::{ACCENT, AMBER, DIM, HudSet, WHITE, ZONE, label, set_color, set_text, set_visible};
 use crate::common::LocalPlayer;
 use bevy::prelude::*;
+use bevy::ui_widgets::{Activate, Button};
 use bevy_replicon::prelude::*;
 use sotd_shared::{
     draft_series::{DraftBoard, GatePicked, PickGate},
@@ -30,8 +31,24 @@ struct LatestPicks {
 pub(super) fn build(app: &mut App) {
     app.init_resource::<LatestPicks>()
         .add_observer(announce)
+        .add_observer(on_gate_activated)
         .add_systems(Startup, spawn)
         .add_systems(Update, (update, receipt).in_set(HudSet::Update));
+}
+
+fn on_gate_activated(
+    activate: On<Activate>,
+    fields: Query<&Field>,
+    board: Query<&DraftBoard>,
+    local: Query<&Player, With<LocalPlayer>>,
+    mut commands: Commands,
+) {
+    let Ok(Field::Gate(gate)) = fields.get(activate.entity) else { return };
+    let (Ok(b), Ok(player)) = (board.single(), local.single()) else { return };
+    let pick = PickGate { round: b.round, gate: *gate };
+    if b.accepts(player.client_id, pick) {
+        commands.client_trigger(pick);
+    }
 }
 
 fn announce(p: On<GatePicked>, mut latest: ResMut<LatestPicks>, time: Res<Time<Real>>) {
@@ -130,6 +147,7 @@ fn spawn(mut commands: Commands) {
                         let pos = esports::gate_position(g as usize, 1) / esports::SQUAD_GATE_RADIUS * 42.;
                         map.spawn((
                             Field::Gate(g),
+                            Button,
                             label("", 15., WHITE),
                             TextLayout::justify(Justify::Center),
                             Node {
@@ -187,10 +205,7 @@ fn update(
             }
         }
         if keys.just_pressed(KeyCode::Enter) {
-            commands.client_trigger(PickGate {
-                round: b.round,
-                gate: *cursor,
-            });
+            commands.client_trigger(PickGate { round: b.round, gate: *cursor });
         }
     }
     for (field, mut text, mut color) in &mut fields {
@@ -198,7 +213,7 @@ fn update(
             Field::Arena => set_text(&mut text, format!("FINAL ARENA   /   {}", b.final_arena)),
             Field::Turn => {
                 let line = if mine {
-                    format!("YOUR PICK   /   ← → SELECT   ·   ENTER LOCKS GATE {:02}", *cursor + 1)
+                    format!("YOUR PICK   /   CLICK GATE OR ← → SELECT   ·   ENTER LOCKS GATE {:02}", *cursor + 1)
                 } else if let Some(s) = active {
                     format!("ON THE CLOCK   /   SQUAD {:02}", s + 1)
                 } else {

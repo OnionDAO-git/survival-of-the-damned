@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::movement::PlayerInput;
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0007;
+pub const PROTOCOL_ID: u64 = 0x507D_0008;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
