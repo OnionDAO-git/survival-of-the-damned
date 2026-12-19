@@ -1,0 +1,26 @@
+Licensed ThreeJSAssets decorated prebuilds. Pack slugs and original bundle paths below.
+These are the remaining decorated prebuilds not covered by the per-biome files;
+with them every prebuild in the five licensed packs is included — metropolis 6/6,
+nature 5/5, arctic-station 5/5, wasteland 6/6, desert-kingdom 5/5 — so no prebuilds
+remain unselected.
+Draco decoded; each instance's world transform baked into a separate geometry copy.
+All base and decor meshes joined without simplification; empty attachment slots omitted.
+One triangle primitive per GLB, Draco-compressed for repository storage, with
+normals and vertex colors.
+Source pivots and Y-up axes retained. XYZ bounds in metres, rounded to four decimals.
+
+Alias        Pack            Original bundle path                 Mesh nodes   Triangles
+city-5.glb   metropolis      glb/prebuilds/avenue_promenade.glb       12         12696
+city-6.glb   metropolis      glb/prebuilds/transit_hub.glb            12         15380
+west-7.glb   nature          glb/prebuilds/waterfall_grotto.glb        7        229784
+west-8.glb   nature          glb/prebuilds/forest_clearing.glb         8        216483
+north-7.glb  arctic-station  glb/prebuilds/marker_plaza.glb            6        101439
+north-8.glb  arctic-station  glb/prebuilds/ice_harbor.glb              8        138105
+
+Alias          min X    min Y     min Z      max X   max Y    max Z     size X  size Y   size Z
+city-5.glb   -6.0000   0.0000  -10.0000     5.9998  5.5600   6.0000    11.9998  5.5600  16.0000
+city-6.glb  -10.0000   0.0000   -6.0000    10.0000  5.5600   9.9995    20.0000  5.5600  15.9995
+west-7.glb   -6.0000  -0.1800   -4.3764     6.0000  6.0093   6.0779    12.0000  6.1893  10.4542
+west-8.glb   -4.7696   0.0000   -4.7775     4.1902  8.8465   4.1961     8.9599  8.8465   8.9736
+north-7.glb  -7.3246   0.0000   -4.9600     4.0002  3.0482  10.0000    11.3248  3.0482  14.9600
+north-8.glb  -8.0405  -0.2500   -6.0000    12.0751  8.6504  10.4377    20.1156  8.9004  16.4377

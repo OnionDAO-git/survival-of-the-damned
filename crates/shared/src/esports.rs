@@ -456,11 +456,11 @@ pub fn add_score(total: f32, delta: f32) -> f32 {
 pub const ESPORTS_ZONE_START_RADIUS: f32 = ZONE_START_RADIUS;
 
 pub const ESPORTS_ZONE_PHASES: [ZonePhaseDef; 5] = [
-    ZonePhaseDef { wait: 120.0, shrink: 75.0, end_radius: 250.0, dps: 1.0 },
-    ZonePhaseDef { wait: 100.0, shrink: 65.0, end_radius: 150.0, dps: 2.0 },
-    ZonePhaseDef { wait: 90.0, shrink: 60.0, end_radius: 80.0, dps: 4.0 },
-    ZonePhaseDef { wait: 75.0, shrink: 50.0, end_radius: 35.0, dps: 8.0 },
-    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 0.0, dps: 15.0 },
+    ZonePhaseDef { wait: 120.0, shrink: 75.0, end_radius: 250.0, dps: 1.25 },
+    ZonePhaseDef { wait: 100.0, shrink: 65.0, end_radius: 150.0, dps: 2.5 },
+    ZonePhaseDef { wait: 90.0, shrink: 60.0, end_radius: 80.0, dps: 5.0 },
+    ZonePhaseDef { wait: 75.0, shrink: 50.0, end_radius: 35.0, dps: 7.5 },
+    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 0.0, dps: 10.0 },
 ];
 
 /// Center of the circle whose end radius is `end_radius`, moving linearly from the origin toward

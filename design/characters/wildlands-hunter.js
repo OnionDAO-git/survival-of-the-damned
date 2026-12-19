@@ -98,12 +98,21 @@ export function createCharacter(THREE) {
 
   function buildLeg(side) {
     // side: -1 = right (-X), +1 = left (+X)
+    // Pivot cleanly at the hip joint (y = 0.88) so stride/sprint rotations swing from the hip
+    const hipY = 0.88;
     const leg = new THREE.Group();
+    leg.name = side < 0 ? 'rightLeg' : 'leftLeg';
     const xOff = side * 0.165;
-    leg.position.set(xOff, 0, 0);
+    leg.position.set(xOff, hipY, 0);
+    leg.userData.restPos = { x: xOff, y: hipY, z: 0 };
+    leg.userData.restRot = { x: 0, y: 0, z: 0 };
+
+    const legContent = new THREE.Group();
+    legContent.position.set(0, -hipY, 0);
+    leg.add(legContent);
 
     // Boot sole — bottom rests cleanly at y = 0.00
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.BoxGeometry(0.19, 0.06, 0.31),
         materials.bootSole,
@@ -112,14 +121,14 @@ export function createCharacter(THREE) {
     );
 
     // Boot foot upper + chunky toe cap
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.BoxGeometry(0.17, 0.12, 0.27),
         materials.bootLeather,
         [0, 0.11, 0.03]
       )
     );
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.BoxGeometry(0.15, 0.08, 0.11),
         materials.bootLeather,
@@ -129,7 +138,7 @@ export function createCharacter(THREE) {
     );
 
     // Lower boot shaft / ankle
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.CylinderGeometry(0.088, 0.095, 0.34, 7),
         materials.bootLeather,
@@ -141,7 +150,7 @@ export function createCharacter(THREE) {
     for (let i = 0; i < 3; i++) {
       const yBand = 0.21 + i * 0.095;
       const tilt = (i % 2 === 0 ? 1 : -1) * 0.14 * side;
-      leg.add(
+      legContent.add(
         makeMesh(
           new THREE.CylinderGeometry(0.098, 0.102, 0.065, 7),
           materials.shinWrap,
@@ -152,7 +161,7 @@ export function createCharacter(THREE) {
     }
 
     // Front reinforced leather shin-guard plate
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.BoxGeometry(0.13, 0.28, 0.065),
         materials.shinGuard,
@@ -162,7 +171,7 @@ export function createCharacter(THREE) {
     );
 
     // Brass boot buckle on outer side
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.BoxGeometry(0.03, 0.045, 0.055),
         materials.brass,
@@ -171,7 +180,7 @@ export function createCharacter(THREE) {
     );
 
     // Rugged knee pad
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.DodecahedronGeometry(0.085, 0),
         materials.shinGuard,
@@ -182,7 +191,7 @@ export function createCharacter(THREE) {
     );
 
     // Rugged trouser thigh (chunky tapered cylinder)
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.CylinderGeometry(0.125, 0.102, 0.4, 7),
         materials.trousers,
@@ -191,7 +200,7 @@ export function createCharacter(THREE) {
     );
 
     // Thigh strap + utility pouch on outer thigh
-    leg.add(
+    legContent.add(
       makeMesh(
         new THREE.CylinderGeometry(0.126, 0.12, 0.045, 7),
         materials.leatherDark,
@@ -200,14 +209,14 @@ export function createCharacter(THREE) {
     );
     if (side === -1) {
       // Right thigh scavenger pouch
-      leg.add(
+      legContent.add(
         makeMesh(
           new THREE.BoxGeometry(0.07, 0.13, 0.12),
           materials.bandolier,
           [-0.13, 0.72, 0.01]
         )
       );
-      leg.add(
+      legContent.add(
         makeMesh(
           new THREE.BoxGeometry(0.025, 0.03, 0.03),
           materials.brass,
@@ -216,7 +225,7 @@ export function createCharacter(THREE) {
       );
     } else {
       // Left thigh hunting knife sheath
-      leg.add(
+      legContent.add(
         makeMesh(
           new THREE.BoxGeometry(0.045, 0.18, 0.065),
           materials.leatherDark,
@@ -224,7 +233,7 @@ export function createCharacter(THREE) {
           [0.12, 0, -0.1]
         )
       );
-      leg.add(
+      legContent.add(
         makeMesh(
           new THREE.CylinderGeometry(0.018, 0.022, 0.08, 6),
           materials.bone,
@@ -237,8 +246,10 @@ export function createCharacter(THREE) {
     return leg;
   }
 
-  lowerBody.add(buildLeg(-1));
-  lowerBody.add(buildLeg(1));
+  const rightLeg = buildLeg(-1);
+  const leftLeg = buildLeg(1);
+  lowerBody.add(rightLeg);
+  lowerBody.add(leftLeg);
 
   // Pelvis / hip block
   lowerBody.add(
@@ -553,8 +564,11 @@ export function createCharacter(THREE) {
 
     // Forearm with wrapped leather archer bracer
     const forearm = new THREE.Group();
+    forearm.name = side < 0 ? 'rightForearm' : 'leftForearm';
     forearm.position.set(side * 0.06, -0.3, 0.02);
     forearm.rotation.set(-0.22, 0, side * 0.06);
+    forearm.userData.restRot = { x: -0.22, y: 0, z: side * 0.06 };
+    arm.userData.forearm = forearm;
     arm.add(forearm);
 
     forearm.add(
@@ -612,7 +626,17 @@ export function createCharacter(THREE) {
   }
 
   const rightArm = buildArm(-1);
+  rightArm.name = 'rightArm';
+  rightArm.rotation.set(0, 0, -0.04);
+  rightArm.userData.restPos = { x: rightArm.position.x, y: rightArm.position.y, z: rightArm.position.z };
+  rightArm.userData.restRot = { x: 0, y: 0, z: -0.04 };
+
   const leftArm = buildArm(1);
+  leftArm.name = 'leftArm';
+  leftArm.rotation.set(0, 0, 0.04);
+  leftArm.userData.restPos = { x: leftArm.position.x, y: leftArm.position.y, z: leftArm.position.z };
+  leftArm.userData.restRot = { x: 0, y: 0, z: 0.04 };
+
   upperBody.add(rightArm);
   upperBody.add(leftArm);
 
@@ -973,51 +997,167 @@ export function createCharacter(THREE) {
   }
 
   // =========================================================================
-  // 9. ANIMATION LOOP: update(t)
+  // 9. ARTICULATION METADATA & FLUID IDLE ANIMATION LOOP: update(t)
   // =========================================================================
+  upperBody.name = 'torso';
+  upperBody.userData.restPos = { x: upperBody.position.x, y: upperBody.position.y, z: upperBody.position.z };
+  upperBody.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  headGroup.name = 'head';
+  headGroup.userData.restPos = { x: headGroup.position.x, y: headGroup.position.y, z: headGroup.position.z };
+  headGroup.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  ponchoGroup.name = 'poncho';
+  ponchoGroup.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  frontFlap.name = 'ponchoFront';
+  frontFlap.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  backFlap.name = 'ponchoBack';
+  backFlap.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  talisman.name = 'talisman';
+  talisman.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  backGear.name = 'backGear';
+  backGear.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  // Expose articulated limb pivots for external locomotion/combat animators (fluid-animator.js)
+  group.userData.limbs = {
+    torso: upperBody,
+    head: headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    poncho: ponchoGroup,
+    ponchoFront: frontFlap,
+    ponchoBack: backFlap,
+    talisman,
+    backGear,
+  };
+
+  const baseUpperX = upperBody.position.x;
   const baseUpperY = upperBody.position.y;
+  const baseHeadY = headGroup.position.y;
+  const leftForearm = leftArm.userData.forearm;
+  const rightForearm = rightArm.userData.forearm;
+  const leftLegRest = leftLeg.userData.restRot;
+  const rightLegRest = rightLeg.userData.restRot;
+  const leftArmRest = leftArm.userData.restRot;
+  const rightArmRest = rightArm.userData.restRot;
+  const leftForearmRest = leftForearm.userData.restRot;
+  const rightForearmRest = rightForearm.userData.restRot;
 
   function update(t) {
     const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
 
-    // Idle breathing: gentle vertical rise & subtle torso expansion
-    const breath = Math.sin(time * 2.1);
-    upperBody.position.y = baseUpperY + breath * 0.018;
+    // Multi-harmonic chest breathing (calm, grounded woodsman cadence)
+    const breathPrimary = Math.sin(time * 1.75);
+    const breathHarmonic = Math.sin(time * 3.5 + 0.7) * 0.22;
+    const breathSlow = Math.sin(time * 0.52) * 0.14;
+    const breath = breathPrimary * 0.78 + breathHarmonic + breathSlow;
+    const bob = Math.sin(time * 1.75 - 0.35) * 0.8 + Math.sin(time * 3.5 - 0.05) * 0.2;
+
+    // Gentle weight shift & torso twist (keeps boots grounded cleanly at y = 0)
+    const weightShift = Math.sin(time * 0.64) * 0.75 + Math.sin(time * 1.28 + 1.0) * 0.25;
+    const torsoTwist = Math.sin(time * 0.46 + 0.5) * 0.024 + Math.sin(time * 1.02 - 0.4) * 0.008;
+
+    upperBody.position.x = baseUpperX + weightShift * 0.012;
+    upperBody.position.y = baseUpperY + bob * 0.018;
+    upperBody.rotation.set(
+      -breath * 0.013 + Math.sin(time * 0.92) * 0.005,
+      torsoTwist,
+      weightShift * 0.018
+    );
     torsoMesh.scale.set(
-      1.15 + breath * 0.018,
-      1.0 + breath * 0.012,
-      0.78 + breath * 0.018
+      1.15 + breath * 0.019,
+      1.0 + breath * 0.013,
+      0.78 + breath * 0.019
     );
 
-    // Subtle poncho breeze sway
-    ponchoGroup.rotation.x = Math.sin(time * 1.45) * 0.032;
-    ponchoGroup.rotation.z = Math.cos(time * 1.15) * 0.025;
-    frontFlap.rotation.x = Math.sin(time * 1.9 + 0.6) * 0.055;
-    backFlap.rotation.x = Math.sin(time * 1.7 - 0.4) * 0.065;
+    // Keep legs grounded cleanly at rest pose during idle (fluid-animator drives stride)
+    leftLeg.rotation.set(leftLegRest.x, leftLegRest.y, leftLegRest.z);
+    rightLeg.rotation.set(rightLegRest.x, rightLegRest.y, rightLegRest.z);
 
-    // Subtle arm idle sway
-    rightArm.rotation.x = Math.sin(time * 1.35) * 0.055;
-    rightArm.rotation.z = -0.04 + Math.sin(time * 2.1) * 0.02;
-    leftArm.rotation.x = -Math.sin(time * 1.35) * 0.055;
-    leftArm.rotation.z = 0.04 - Math.sin(time * 2.1) * 0.02;
+    // Smooth forest breeze ripple across poncho mantle & trailing flaps
+    const breeze = Math.sin(time * 1.35) * 0.68 + Math.sin(time * 2.85 + 0.9) * 0.32;
+    ponchoGroup.rotation.set(
+      breeze * 0.03 + breath * 0.012,
+      Math.sin(time * 0.95 + 0.4) * 0.018,
+      Math.cos(time * 1.1) * 0.022 - weightShift * 0.015
+    );
+    frontFlap.rotation.set(
+      Math.sin(time * 1.75 + 0.55) * 0.052 + Math.sin(time * 3.25 + 1.2) * 0.018,
+      0,
+      Math.sin(time * 1.25 + 0.3) * 0.025
+    );
+    backFlap.rotation.set(
+      Math.sin(time * 1.62 - 0.45) * 0.064 + Math.sin(time * 3.1 - 0.9) * 0.022,
+      0,
+      Math.sin(time * 1.18 - 0.6) * 0.03
+    );
 
-    // Alert ranger head scan
-    headGroup.rotation.y = Math.sin(time * 0.72) * 0.085;
-    headGroup.rotation.x = Math.sin(time * 1.05 + 0.5) * 0.025;
+    // Delicate hanging bone talisman pendulum sway & back gear inertia
+    talisman.rotation.set(
+      Math.sin(time * 1.75 - 0.5) * 0.045 + breeze * 0.025,
+      Math.sin(time * 1.15) * 0.035,
+      -weightShift * 0.055 + Math.sin(time * 2.25 + 0.4) * 0.04
+    );
+    backGear.rotation.set(
+      Math.sin(time * 1.75 - 0.7) * 0.014,
+      0,
+      -weightShift * 0.016
+    );
 
-    // Rotating & pulsing emerald tracker ground ring
-    ringGroup.rotation.y = time * 0.45;
-    tickGroup.rotation.y = -time * 0.9;
-    const pulse = 1.0 + Math.sin(time * 2.6) * 0.05;
+    // Fluid arm idle sway with phase-lagged elbow flex
+    const armSwing = Math.sin(time * 1.35) * 0.75 + Math.sin(time * 0.64 + 0.7) * 0.25;
+    const elbowLag = Math.sin(time * 1.35 - 0.45);
+    rightArm.rotation.set(
+      rightArmRest.x + armSwing * 0.052,
+      rightArmRest.y + weightShift * 0.016,
+      rightArmRest.z + breath * 0.02 - weightShift * 0.01
+    );
+    leftArm.rotation.set(
+      leftArmRest.x - armSwing * 0.052,
+      leftArmRest.y + weightShift * 0.016,
+      leftArmRest.z - breath * 0.02 - weightShift * 0.01
+    );
+    rightForearm.rotation.set(
+      rightForearmRest.x - elbowLag * 0.038,
+      rightForearmRest.y,
+      rightForearmRest.z
+    );
+    leftForearm.rotation.set(
+      leftForearmRest.x + elbowLag * 0.038,
+      leftForearmRest.y,
+      leftForearmRest.z
+    );
+
+    // Subtle alert ranger head glance & counter-balance tilt
+    headGroup.position.y = baseHeadY + breath * 0.006;
+    headGroup.rotation.set(
+      Math.sin(time * 0.95 + 0.4) * 0.022 - breath * 0.01,
+      Math.sin(time * 0.58) * 0.082 + Math.sin(time * 1.31 + 0.8) * 0.024,
+      -weightShift * 0.016 + Math.sin(time * 0.74 + 1.6) * 0.013
+    );
+
+    // Smooth multi-harmonic emerald tracker rune aura pulse
+    const auraWave = Math.sin(time * 2.15) * 0.7 + Math.sin(time * 4.3 + 0.8) * 0.3;
+    ringGroup.rotation.y = time * 0.44;
+    tickGroup.rotation.y = -time * 0.86;
+    const pulse = 1.0 + auraWave * 0.045;
     ringGroup.scale.set(pulse, 1.0, pulse);
-    materials.emeraldGlow.emissiveIntensity = 1.2 + Math.sin(time * 2.6) * 0.4;
+    materials.emeraldGlow.emissiveIntensity = 1.25 + auraWave * 0.38;
+    materials.emeraldRingSubtle.opacity = 0.46 + auraWave * 0.12;
+    materials.mossTrim.emissiveIntensity = 0.2 + (0.5 + 0.5 * auraWave) * 0.14;
 
     // 6 rising emerald spore/leaf diamonds
     for (let i = 0; i < spores.length; i++) {
       const s = spores[i];
       const u = (((time * s.speed + s.phase) % 1) + 1) % 1; // [0, 1)
       const env = Math.sin(u * Math.PI); // smooth fade in/out at bottom & top
-      const angle = s.angleOffset + time * 0.5 + Math.sin(time * s.wobbleFreq + s.phase * 6.28) * 0.22;
+      const angle = s.angleOffset + time * 0.48 + Math.sin(time * s.wobbleFreq + s.phase * 6.28) * 0.22;
       const r = s.radius + Math.sin(u * Math.PI * 2) * 0.06;
 
       s.mesh.position.set(

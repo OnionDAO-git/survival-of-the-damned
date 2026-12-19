@@ -16,7 +16,7 @@ use super::{
 use crate::common::{ClientConfig, SpectateTarget};
 
 /// Minimap side in logical pixels.
-const SIZE: f32 = 200.0;
+pub(super) const SIZE: f32 = 200.0;
 /// Generated background texture resolution.
 const TEX: u32 = 128;
 
@@ -43,7 +43,7 @@ struct BeaconMarker;
 #[derive(Component)]
 struct BiomeLabel;
 
-fn world_to_map(p: Vec2) -> Vec2 {
+pub(super) fn world_to_map(p: Vec2) -> Vec2 {
     (p + Vec2::splat(MAP_HALF)) / (2.0 * MAP_HALF) * SIZE
 }
 
@@ -148,6 +148,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, config: Res<
                 map.spawn((ring_node(mid, RIVER_OUTER * scale, 1.0), BorderColor::all(Color::srgba(0.55, 0.75, 1.0, 0.2))));
                 map.spawn((NextZoneRing, ring_node(mid, 0.0, 1.0), BorderColor::all(WHITE.with_alpha(0.85)), Visibility::Hidden));
                 map.spawn((ZoneRing, ring_node(mid, 0.0, 2.0), BorderColor::all(ZONE), Visibility::Hidden));
+                map.spawn((super::pressure::MapLayer, Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), ..default() }, ZIndex(1), Pickable::IGNORE));
                 // Crownfall objective markers: diamonds for stealable cores, small squares for
                 // deposit ports, and a ring for the final beacon. They stay hidden unless the
                 // server has replicated esports entities.

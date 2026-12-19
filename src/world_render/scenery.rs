@@ -35,6 +35,10 @@ pub(super) fn spawn<'a>(
         entities: 0,
     };
     scenery.landmarks(commands, map);
+    scenery.compound_parts[map.prefab_obstacles.clone()].fill(true);
+    for p in &map.prefabs {
+        scenery.place(commands, p.name, p.base, p.size, p.turns as f32 * FRAC_PI_2);
+    }
     scenery.ground_details(commands, map);
     scenery
 }
@@ -88,6 +92,15 @@ impl Scenery<'_> {
         }
     }
 
+    /// Place a model whose long axis is fixed in local space (`long_x` selects it)
+    /// rotated onto the long axis of the collision box.
+    fn place_directional(&mut self, commands: &mut Commands, name: &'static str, base: Vec3, size: Vec3, hash: u32, long_x: bool) {
+        let turn = (size.x > size.z) != long_x;
+        let local_size = if turn { size.zyx() } else { size };
+        let angle = if turn { FRAC_PI_2 } else { 0. } + if hash & 0x200 != 0 { PI } else { 0. };
+        self.place(commands, name, base, local_size, angle);
+    }
+
     /// True if the obstacle is represented by a model instead of a procedural batch.
     pub(super) fn obstacle(&mut self, commands: &mut Commands, i: usize, o: &Obstacle, hash: u32) -> bool {
         if self.compound_parts[i] {
@@ -100,8 +113,11 @@ impl Scenery<'_> {
             }
         };
         let yaw = (hash & 255) as f32 * TAU / 256.;
+        let variant = (hash >> 12) % 3;
         let name = match o.kind {
             K::Spire => "crown-tower-01",
+            K::Skyscraper if variant == 1 => "district-tower",
+            K::Skyscraper if variant == 2 && size.y < 40. => "district-hotel",
             K::Skyscraper if size.y >= 40. => "glass-supertall-01",
             K::Skyscraper => {
                 if hash & 0x100 == 0 {
@@ -114,23 +130,44 @@ impl Scenery<'_> {
             }
             K::Tree | K::Pine | K::Palm => {
                 // The collision cylinder describes the trunk, not the crown.
-                let (name, spread) = match o.kind {
-                    K::Tree => ("oak", 7.),
-                    K::Pine => ("pine", 4.),
+                let (name, spread) = match (o.kind, variant) {
+                    (K::Tree, 1) => ("district-oak", 7.),
+                    (K::Pine, 1) => ("district-pine", 4.),
+                    (K::Palm, 1) => ("frontier-palm", 6.),
+                    (K::Tree, _) => ("oak", 7.),
+                    (K::Pine, _) => ("pine", 4.),
                     _ => ("date-palm", 6.),
                 };
                 self.place(commands, name, base, size * Vec3::new(spread, 1., spread), yaw);
                 return true;
             }
+            K::IceBlock if variant == 1 => "frontier-ice",
             K::IceBlock => "iceberg",
+            K::Dome if variant == 1 => "frontier-lab",
             K::Dome => "habitat-module",
             K::Radome => "radome",
+            K::Rock if o.biome == Biome::Forest => "district-rock",
+            K::Rock if o.biome == Biome::Wasteland => "salvage-rock",
+            K::Ruin if o.biome == Biome::Desert => {
+                // The wall's long axis is local X.
+                self.place_directional(commands, "frontier-wall", base, size, hash, true);
+                return true;
+            }
+            K::Ruin if o.biome == Biome::Wasteland && size.y < 14. && variant != 0 => "salvage-ruin",
             K::Ruin if o.biome == Biome::Wasteland => "collapsed-office-ruin",
+            K::Car => {
+                // Cars are long in local Z.
+                let name = if variant == 2 { "salvage-truck" } else { "salvage-sedan" };
+                self.place_directional(commands, name, base, size, hash, false);
+                return true;
+            }
             K::Crate if o.biome == Biome::Wasteland && hash % 5 == 0 => {
                 // Grow through existing cover; retain the crate at its base.
                 self.place(commands, "dead-tree", base, Vec3::new(3., 7., 2.), yaw);
                 return false;
             }
+            K::Crate if o.biome == Biome::Snow => "frontier-cargo",
+            K::Crate if o.biome == Biome::Wasteland => "salvage-crate",
             _ => return false,
         };
         // Vary the yaw of towers and icebergs by half-turns via hash; a PI rotation
@@ -151,7 +188,7 @@ impl Scenery<'_> {
             for _ in 0..400 {
                 let p = Vec2::new(rng.range_f32(-MAP_HALF, MAP_HALF), rng.range_f32(-MAP_HALF, MAP_HALF));
                 let clear = size.x * 0.5;
-                if biome_at(p) != biome || p.length() < RIVER_OUTER + clear || !map.is_open_spot(p, clear) {
+                if biome_at(p) != biome || p.length() < RIVER_OUTER + clear || super::surface::near_town(p) || !map.is_open_spot(p, clear) {
                     continue;
                 }
                 self.place(commands, name, p.extend(0.01).xzy(), size, rng.range_f32(0., TAU));

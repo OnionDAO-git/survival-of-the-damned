@@ -9,6 +9,7 @@ mod debug;
 mod geo;
 mod kit;
 mod objectives;
+mod pressure;
 mod palette;
 pub(crate) mod roster;
 mod scenery;
@@ -33,6 +34,7 @@ impl Plugin for WorldRenderPlugin {
                 Update,
                 (
                     rebuild_world,
+                    pressure::render_predators,
                     atmosphere::configure_camera,
                     atmosphere::update_atmosphere,
                     zone_wall::update_zone,

@@ -112,6 +112,10 @@ fn on_kill_feed(
             parts.push((ev.victim.clone(), name_color(&ev.victim)));
             parts.push(("left".into(), DIM));
         }
+        (_, KillCause::Predator) => {
+            parts.push((ev.victim.clone(), name_color(&ev.victim)));
+            parts.push(("was taken by an eclipse predator".into(), ZONE));
+        }
     }
 
     let bg = if involved { Color::srgba(0.05, 0.16, 0.22, 0.82) } else { PANEL };

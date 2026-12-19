@@ -57,6 +57,7 @@ export function buildWastelandBiome(THREE, scene, terrainHeight) {
   // =========================================================================
   function createZombie(variantIndex) {
     const root = new THREE.Group();
+    root.rotation.order = 'YXZ';
     const skinTones = [0x6e7f68, 0x5f705c, 0x76856e, 0x647568];
     const clothTones = [0x3b3d38, 0x473c35, 0x323b42, 0x454136];
 
@@ -206,6 +207,7 @@ export function buildWastelandBiome(THREE, scene, terrainHeight) {
   // =========================================================================
   function createGhoul(isLimePrimary) {
     const root = new THREE.Group();
+    root.rotation.order = 'YXZ';
 
     const fleshMat = new THREE.MeshStandardMaterial({
       color: isLimePrimary ? 0x3b4739 : 0x3d334a,
@@ -656,112 +658,192 @@ export function buildWastelandBiome(THREE, scene, terrainHeight) {
     return val < min ? min : val > max ? max : val;
   }
 
+  function wrapAngle(a) {
+    let r = (a + Math.PI) % (Math.PI * 2);
+    if (r < 0) r += Math.PI * 2;
+    return r - Math.PI;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function evalZombiePos(z, theta) {
+    return {
+      x: clamp(z.cx + Math.cos(theta) * z.rx + Math.sin(theta * 2) * z.wobble, 26.5, 49.5),
+      z: clamp(z.cz + Math.sin(theta) * z.rz + Math.cos(theta * 1.5) * (z.wobble * 0.7), -13.5, 13.5)
+    };
+  }
+
+  function evalGhoulPos(g, theta) {
+    return {
+      x: clamp(g.cx + Math.cos(theta) * g.rx, 26.8, 49.5),
+      z: clamp(g.cz + Math.sin(theta) * g.rz, -13.5, 13.8)
+    };
+  }
+
   function update(t) {
     const time = typeof t === 'number' ? t : 0;
 
     // --- Animate 4 Zombies (patrol + uneven stumbling shamble) ---
     for (let i = 0; i < zombies.length; i++) {
       const z = zombies[i];
-      const theta = time * z.speed * z.dir + z.phase;
-      const nextTheta = theta + 0.05 * z.dir;
+      // Uneven organic shambling speed modulation (hesitations & lurches)
+      const w1 = 0.62 + i * 0.09;
+      const w2 = 1.48 + i * 0.13;
+      const p1 = z.phase + i * 0.9;
+      const p2 = z.gaitPhaseOffset * 1.3;
+      const a1 = 0.24;
+      const a2 = 0.11;
+      const speedMod = 1 + a1 * Math.cos(w1 * time + p1) + a2 * Math.cos(w2 * time + p2);
+      const warpedTime =
+        time +
+        (a1 / w1) * Math.sin(w1 * time + p1) +
+        (a2 / w2) * Math.sin(w2 * time + p2);
 
-      const px = clamp(
-        z.cx + Math.cos(theta) * z.rx + Math.sin(theta * 2) * z.wobble,
-        26.5,
-        49.5
-      );
-      const pz = clamp(
-        z.cz + Math.sin(theta) * z.rz + Math.cos(theta * 1.5) * (z.wobble * 0.7),
-        -13.5,
-        13.5
-      );
-      const nx = clamp(
-        z.cx + Math.cos(nextTheta) * z.rx + Math.sin(nextTheta * 2) * z.wobble,
-        26.5,
-        49.5
-      );
-      const nz = clamp(
-        z.cz + Math.sin(nextTheta) * z.rz + Math.cos(nextTheta * 1.5) * (z.wobble * 0.7),
-        -13.5,
-        13.5
-      );
+      const theta = warpedTime * z.speed * z.dir + z.phase;
+      const eps = 0.06 * z.dir;
+      const prev = evalZombiePos(z, theta - eps);
+      const curr = evalZombiePos(z, theta);
+      const next = evalZombiePos(z, theta + eps);
 
-      const py = getY(px, pz);
-      z.root.position.set(px, py, pz);
-      z.root.rotation.y = Math.atan2(nx - px, nz - pz);
+      const dx = next.x - curr.x;
+      const dz = next.z - curr.z;
+      const heading = Math.atan2(dx, dz);
+      const prevHeading = Math.atan2(curr.x - prev.x, curr.z - prev.z);
+      const turnRate = wrapAngle(heading - prevHeading) / 0.06;
+      const bank = -Math.tanh(turnRate * 0.45) * 0.11;
+      const turnLook = Math.tanh(turnRate * 0.45) * 0.18;
 
-      // Uneven stumbling gait
-      const stride = time * 3.1 + z.gaitPhaseOffset;
+      const py = getY(curr.x, curr.z);
+      z.root.position.set(curr.x, py, curr.z);
+      z.root.rotation.y = heading;
+
+      // Subtle terrain slope pitch & shambling banking into turns
+      const stepLen = Math.hypot(dx, dz) || 1;
+      const fx = dx / stepLen;
+      const fz = dz / stepLen;
+      const hFront = getY(curr.x + fx * 0.65, curr.z + fz * 0.65);
+      const hBack = getY(curr.x - fx * 0.65, curr.z - fz * 0.65);
+      z.root.rotation.x = clamp(-Math.atan2(hFront - hBack, 1.3) * 0.5, -0.24, 0.24);
+      z.root.rotation.z = bank;
+
+      // Uneven stumbling gait coupled to instantaneous shambling speed
+      const stride = warpedTime * 3.1 + z.gaitPhaseOffset;
+      const strideAmp = 0.9 + (speedMod - 1) * 0.35;
       const limp = Math.sin(stride) + 0.35 * Math.sin(stride * 2.0);
-      z.leftLegPivot.rotation.x = Math.sin(stride) * 0.52;
-      z.rightLegPivot.rotation.x = -Math.sin(stride + 0.45) * 0.34 - 0.08; // dragging leg
+      z.leftLegPivot.rotation.x = Math.sin(stride) * 0.52 * strideAmp;
+      z.rightLegPivot.rotation.x = -Math.sin(stride + 0.45) * 0.34 * strideAmp - 0.08; // dragging leg
 
-      // Torso lurch & roll
-      z.bodyPivot.position.y = 0.86 + Math.abs(Math.sin(stride)) * 0.07;
+      // Torso lurch, pitch & shambling sway
+      z.bodyPivot.position.y = 0.86 + Math.abs(Math.sin(stride)) * 0.07 * strideAmp;
       z.bodyPivot.rotation.z = limp * 0.11;
-      z.torsoPivot.rotation.x = 0.28 + Math.sin(stride * 2.0) * 0.07;
+      z.bodyPivot.rotation.y = Math.sin(stride) * 0.07;
+      z.torsoPivot.rotation.x = 0.28 + Math.sin(stride * 2.0) * 0.075 + (speedMod - 1) * 0.09;
+      z.torsoPivot.rotation.y = Math.sin(stride - 0.4) * 0.06 + turnLook * 0.18;
 
       // Outstretched arms sway unevenly
-      z.leftArmPivot.rotation.x = Math.sin(stride + 0.6) * 0.16;
-      z.rightArmPivot.rotation.x = -Math.sin(stride + 0.2) * 0.18;
+      z.leftArmPivot.rotation.x = Math.sin(stride + 0.6) * 0.17 * strideAmp;
+      z.rightArmPivot.rotation.x = -Math.sin(stride + 0.2) * 0.19 * strideAmp;
       z.leftArmPivot.rotation.z = -0.06 + Math.cos(stride) * 0.07;
       z.rightArmPivot.rotation.z = 0.06 - Math.cos(stride) * 0.07;
 
-      // Twitchy head tilt
-      z.headPivot.rotation.z = Math.sin(time * 1.7 + i) * 0.18;
-      z.headPivot.rotation.x = Math.sin(stride * 2.0) * 0.08;
+      // Twitchy head tilt, sway & subtle look-ahead
+      z.headPivot.rotation.y = turnLook * 0.65 + Math.sin(time * 1.15 + i * 2.3) * 0.14;
+      z.headPivot.rotation.z = -bank * 0.3 + Math.sin(time * 1.7 + i) * 0.18;
+      z.headPivot.rotation.x = Math.sin(stride * 2.0) * 0.08 + Math.sin(time * 1.3 + i * 1.7) * 0.05;
     }
 
     // --- Animate 2 Glowing Ghouls (prowl/leap cycles + spine pulse) ---
     for (let i = 0; i < ghouls.length; i++) {
       const g = ghouls[i];
-      const theta = time * g.speed * g.dir + g.phase;
-      const nextTheta = theta + 0.06 * g.dir;
+      // Predatory prowling speed modulation
+      const w1 = 0.72 + i * 0.11;
+      const w2 = 1.55 + i * 0.17;
+      const p1 = g.phase + i * 1.2;
+      const p2 = g.phase * 1.8 + 0.5;
+      const a1 = 0.2;
+      const a2 = 0.09;
+      const speedMod = 1 + a1 * Math.cos(w1 * time + p1) + a2 * Math.cos(w2 * time + p2);
+      const warpedTime =
+        time +
+        (a1 / w1) * Math.sin(w1 * time + p1) +
+        (a2 / w2) * Math.sin(w2 * time + p2);
 
-      const px = clamp(g.cx + Math.cos(theta) * g.rx, 26.8, 49.5);
-      const pz = clamp(g.cz + Math.sin(theta) * g.rz, -13.5, 13.8);
-      const nx = clamp(g.cx + Math.cos(nextTheta) * g.rx, 26.8, 49.5);
-      const nz = clamp(g.cz + Math.sin(nextTheta) * g.rz, -13.5, 13.8);
+      const theta = warpedTime * g.speed * g.dir + g.phase;
+      const eps = 0.06 * g.dir;
+      const prev = evalGhoulPos(g, theta - eps);
+      const curr = evalGhoulPos(g, theta);
+      const next = evalGhoulPos(g, theta + eps);
+
+      const dx = next.x - curr.x;
+      const dz = next.z - curr.z;
+      const heading = Math.atan2(dx, dz);
+      const prevHeading = Math.atan2(curr.x - prev.x, curr.z - prev.z);
+      const turnRate = wrapAngle(heading - prevHeading) / 0.06;
+      const bank = -Math.tanh(turnRate * 0.5) * 0.22;
+      const turnLook = Math.tanh(turnRate * 0.5) * 0.24;
 
       // Periodic leap cycle: 65% low prowl, 35% parabolic leap arc
-      const cycle = (time * g.leapFreq + i * 0.5) % 1.0;
+      const cycle = ((time * g.leapFreq + i * 0.5) % 1.0 + 1.0) % 1.0;
       let leapY = 0;
+      let leapBlend = 0;
+      let leapPitch = 0;
       let isLeaping = false;
       if (cycle > 0.65) {
         isLeaping = true;
         const lp = (cycle - 0.65) / 0.35;
-        leapY = Math.sin(lp * Math.PI) * g.leapHeight;
+        const arc = Math.sin(lp * Math.PI);
+        leapY = arc * g.leapHeight;
+        leapBlend = Math.pow(arc, 0.55);
+        // Smooth nose-up on takeoff, level at apex, nose-down into landing
+        leapPitch = -Math.cos(lp * Math.PI) * 0.26 * arc;
       }
 
-      const py = getY(px, pz) + leapY;
-      g.root.position.set(px, py, pz);
-      g.root.rotation.y = Math.atan2(nx - px, nz - pz);
+      const py = getY(curr.x, curr.z) + leapY;
+      g.root.position.set(curr.x, py, curr.z);
+      g.root.rotation.y = heading;
 
-      const prowl = time * 6.8 + i * 2.1;
-      if (isLeaping) {
-        // Mid-air pounce pose
-        g.torsoPivot.rotation.x = 0.85;
-        g.leftArmPivot.rotation.x = -0.95;
-        g.rightArmPivot.rotation.x = -0.95;
-        g.leftLegPivot.rotation.x = 0.65;
-        g.rightLegPivot.rotation.x = 0.65;
-        g.bodyPivot.position.y = 0.78;
-      } else {
-        // Stalking crouched prowl
-        g.torsoPivot.rotation.x = 0.58 + Math.sin(prowl * 2.0) * 0.06;
-        g.leftLegPivot.rotation.x = Math.sin(prowl) * 0.68;
-        g.rightLegPivot.rotation.x = -Math.sin(prowl) * 0.68;
-        g.leftArmPivot.rotation.x = -Math.sin(prowl) * 0.58 - 0.25;
-        g.rightArmPivot.rotation.x = Math.sin(prowl) * 0.58 - 0.25;
-        g.bodyPivot.position.y = 0.68 + Math.abs(Math.sin(prowl)) * 0.09;
-      }
+      // Terrain slope pitch + parabolic leap pitch & smooth turn banking
+      const stepLen = Math.hypot(dx, dz) || 1;
+      const fx = dx / stepLen;
+      const fz = dz / stepLen;
+      const hFront = getY(curr.x + fx * 0.7, curr.z + fz * 0.7);
+      const hBack = getY(curr.x - fx * 0.7, curr.z - fz * 0.7);
+      const slopePitch = clamp(-Math.atan2(hFront - hBack, 1.4) * 0.55, -0.26, 0.26);
+      g.root.rotation.x = slopePitch * (1 - leapBlend) + leapPitch;
+      g.root.rotation.z = bank;
+
+      // Stalking crouched prowl smoothly blended with mid-air pounce pose
+      const prowl = warpedTime * 6.8 + i * 2.1;
+      const strideAmp = 0.9 + (speedMod - 1) * 0.4;
+      const prowlTorsoX = 0.58 + Math.sin(prowl * 2.0) * 0.065 + (speedMod - 1) * 0.1;
+      const prowlLeftLegX = Math.sin(prowl) * 0.68 * strideAmp;
+      const prowlRightLegX = -Math.sin(prowl) * 0.68 * strideAmp;
+      const prowlLeftArmX = -Math.sin(prowl) * 0.58 * strideAmp - 0.25;
+      const prowlRightArmX = Math.sin(prowl) * 0.58 * strideAmp - 0.25;
+      const prowlBodyY = 0.68 + Math.abs(Math.sin(prowl)) * 0.09 * strideAmp;
+
+      g.torsoPivot.rotation.x = lerp(prowlTorsoX, 0.85, leapBlend);
+      g.torsoPivot.rotation.y = Math.sin(prowl) * 0.1 * (1 - leapBlend) + turnLook * 0.18;
+      g.torsoPivot.rotation.z = Math.sin(prowl) * 0.075 * (1 - leapBlend);
+      g.leftLegPivot.rotation.x = lerp(prowlLeftLegX, 0.65, leapBlend);
+      g.rightLegPivot.rotation.x = lerp(prowlRightLegX, 0.65, leapBlend);
+      g.leftArmPivot.rotation.x = lerp(prowlLeftArmX, -0.95, leapBlend);
+      g.rightArmPivot.rotation.x = lerp(prowlRightArmX, -0.95, leapBlend);
+      g.bodyPivot.position.y = lerp(prowlBodyY, 0.78, leapBlend);
+
+      // Predatory head tracking, pitch & gentle feral sway
+      g.headPivot.rotation.y = turnLook * 0.8 + Math.sin(time * 2.1 + i * 2.7) * 0.15;
+      g.headPivot.rotation.x = -0.38 - leapBlend * 0.2 + Math.sin(prowl * 2.0) * 0.045 * (1 - leapBlend);
+      g.headPivot.rotation.z = -bank * 0.4 + Math.sin(time * 1.9 + i * 1.8) * 0.06;
 
       // Emissive radioactive spine pulse
       const pulse = 0.5 + 0.5 * Math.sin(time * 4.4 + i * 1.9);
-      const leapBoost = isLeaping ? 1.1 : 0.0;
+      const leapBoost = leapBlend * 1.1;
       g.spineMatPrimary.emissiveIntensity = 1.6 + pulse * 1.5 + leapBoost;
       g.spineMatAccent.emissiveIntensity = 1.3 + (1 - pulse) * 1.4 + leapBoost * 0.7;
-      g.auraMat.opacity = 0.11 + pulse * 0.12 + (isLeaping ? 0.08 : 0);
+      g.auraMat.opacity = 0.11 + pulse * 0.12 + leapBlend * 0.08;
     }
 
     // --- Animate Bubbling Toxic Barrels ---

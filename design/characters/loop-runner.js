@@ -110,74 +110,83 @@ export function createCharacter(THREE) {
 
   function buildLeg(side) {
     // side: -1 = left, +1 = right
+    // Pivot cleanly at the hip joint (y = 0.90) so stride/sprint rotations swing from the hip
+    const hipY = 0.90;
     const leg = new THREE.Group();
-    leg.position.set(side * 0.19, 0, 0);
+    leg.name = side < 0 ? 'leftLeg' : 'rightLeg';
+    leg.position.set(side * 0.19, hipY, 0);
     leg.rotation.y = side * -0.07; // slight heroic outward toe stance
+    leg.userData.restPos = { x: side * 0.19, y: hipY, z: 0 };
+    leg.userData.restRot = { x: 0, y: side * -0.07, z: 0 };
+
+    const legContent = new THREE.Group();
+    legContent.position.set(0, -hipY, 0);
+    leg.add(legContent);
 
     // Chunky boot sole — bottom rests cleanly at y = 0.00
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.21, 0.07, 0.34),
       matBootSole,
       [0, 0.035, 0.04]
     ));
 
     // Toe bumper tread
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.19, 0.05, 0.08),
       matBootSole,
       [0, 0.075, 0.18]
     ));
 
     // Boot upper foot
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.19, 0.14, 0.29),
       matBootLeather,
       [0, 0.14, 0.03]
     ));
 
     // Boot ankle shaft & collar
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.CylinderGeometry(0.105, 0.115, 0.20, 6),
       matBootLeather,
       [0, 0.28, -0.01]
     ));
 
     // Boot strap buckle
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.205, 0.035, 0.205),
       matDarkMetal,
       [0, 0.29, -0.01]
     ));
 
     // Cargo pant lower leg (chunky flared calf)
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.CylinderGeometry(0.125, 0.135, 0.28, 6),
       matCargoPants,
       [0, 0.49, -0.01]
     ));
 
     // Knee pad (dark protective guard)
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.15, 0.12, 0.07),
       matNavyDark,
       [0, 0.62, 0.10]
     ));
 
     // Cargo pant thigh
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.CylinderGeometry(0.145, 0.125, 0.34, 6),
       matCargoPants,
       [0, 0.78, -0.01]
     ));
 
     // Outer thigh cargo pocket
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.06, 0.17, 0.15),
       matCargoPocket,
       [side * 0.14, 0.74, 0.0]
     ));
     // Cargo pocket flap
-    leg.add(makeMesh(
+    legContent.add(makeMesh(
       new THREE.BoxGeometry(0.068, 0.045, 0.155),
       matNavyDark,
       [side * 0.142, 0.81, 0.0]
@@ -186,8 +195,10 @@ export function createCharacter(THREE) {
     return leg;
   }
 
-  lowerBody.add(buildLeg(-1));
-  lowerBody.add(buildLeg(1));
+  const leftLeg = buildLeg(-1);
+  const rightLeg = buildLeg(1);
+  lowerBody.add(leftLeg);
+  lowerBody.add(rightLeg);
 
   // Pelvis / Hips
   lowerBody.add(makeMesh(
@@ -480,8 +491,11 @@ export function createCharacter(THREE) {
 
     // Forearm group (slight athletic bend forward toward +Z)
     const forearm = new THREE.Group();
+    forearm.name = side < 0 ? 'leftForearm' : 'rightForearm';
     forearm.position.set(side * 0.06, -0.26, 0.01);
     forearm.rotation.set(-0.28, 0, side * -0.06);
+    forearm.userData.restRot = { x: -0.28, y: 0, z: side * -0.06 };
+    arm.userData.forearm = forearm;
     arm.add(forearm);
 
     // Rolled jacket cuff
@@ -542,7 +556,17 @@ export function createCharacter(THREE) {
   }
 
   const leftArm = buildArm(-1);
+  leftArm.name = 'leftArm';
+  leftArm.rotation.set(-0.04, 0, -0.05);
+  leftArm.userData.restPos = { x: leftArm.position.x, y: leftArm.position.y, z: leftArm.position.z };
+  leftArm.userData.restRot = { x: -0.04, y: 0, z: -0.05 };
+
   const rightArm = buildArm(1);
+  rightArm.name = 'rightArm';
+  rightArm.rotation.set(-0.04, 0, 0.05);
+  rightArm.userData.restPos = { x: rightArm.position.x, y: rightArm.position.y, z: rightArm.position.z };
+  rightArm.userData.restRot = { x: -0.04, y: 0, z: 0.05 };
+
   upperBody.add(leftArm);
   upperBody.add(rightArm);
 
@@ -740,68 +764,169 @@ export function createCharacter(THREE) {
   }
 
   // =========================================================================
-  // 6. IDLE ANIMATION LOOP
+  // 6. ARTICULATION METADATA & FLUID IDLE ANIMATION LOOP
   // =========================================================================
+  upperBody.name = 'torso';
+  upperBody.userData.restPos = { x: upperBody.position.x, y: upperBody.position.y, z: upperBody.position.z };
+  upperBody.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  headGroup.name = 'head';
+  headGroup.userData.restPos = { x: headGroup.position.x, y: headGroup.position.y, z: headGroup.position.z };
+  headGroup.userData.restRot = { x: 0, y: 0, z: 0 };
+
+  satchel.name = 'sling';
+  satchel.userData.restPos = { x: satchel.position.x, y: satchel.position.y, z: satchel.position.z };
+  satchel.userData.restRot = { x: satchel.rotation.x, y: satchel.rotation.y, z: satchel.rotation.z };
+
+  batonGroup.name = 'baton';
+  batonGroup.userData.restRot = { x: batonGroup.rotation.x, y: batonGroup.rotation.y, z: batonGroup.rotation.z };
+
+  radioGroup.name = 'radio';
+  radioGroup.userData.restRot = { x: radioGroup.rotation.x, y: radioGroup.rotation.y, z: radioGroup.rotation.z };
+
+  // Expose articulated limb pivots for external locomotion/combat animators (fluid-animator.js)
+  group.userData.limbs = {
+    torso: upperBody,
+    head: headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    sling: satchel,
+    baton: batonGroup,
+    radio: radioGroup,
+  };
+
+  const baseUpperX = upperBody.position.x;
   const baseUpperY = upperBody.position.y;
   const baseHeadY = headGroup.position.y;
+  const leftForearm = leftArm.userData.forearm;
+  const rightForearm = rightArm.userData.forearm;
+  const leftLegRest = leftLeg.userData.restRot;
+  const rightLegRest = rightLeg.userData.restRot;
+  const leftArmRest = leftArm.userData.restRot;
+  const rightArmRest = rightArm.userData.restRot;
+  const leftForearmRest = leftForearm.userData.restRot;
+  const rightForearmRest = rightForearm.userData.restRot;
+  const satchelRest = satchel.userData.restRot;
+  const batonRest = batonGroup.userData.restRot;
+  const radioRest = radioGroup.userData.restRot;
 
   function update(t) {
-    const time = typeof t === 'number' ? t : 0;
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
 
-    // Idle breathing & gentle torso bob
-    const breath = Math.sin(time * 2.4);
-    const bob = Math.sin(time * 2.4 - 0.4);
-    upperBody.position.y = baseUpperY + bob * 0.022;
+    // Multi-harmonic chest breathing (organic inhale fullness + slow cadence drift)
+    const breathPrimary = Math.sin(time * 2.15);
+    const breathHarmonic = Math.sin(time * 4.3 + 0.65) * 0.24;
+    const breathSlow = Math.sin(time * 0.62) * 0.14;
+    const breath = breathPrimary * 0.78 + breathHarmonic + breathSlow;
+    const bob = Math.sin(time * 2.15 - 0.38) * 0.8 + Math.sin(time * 4.3 - 0.1) * 0.2;
+
+    // Gentle lateral weight shift & torso micro-twist (keeps feet planted at y = 0)
+    const weightShift = Math.sin(time * 0.78) * 0.75 + Math.sin(time * 1.56 + 0.9) * 0.25;
+    const torsoTwist = Math.sin(time * 0.55 + 0.4) * 0.026 + Math.sin(time * 1.15 - 0.5) * 0.008;
+
+    upperBody.position.x = baseUpperX + weightShift * 0.014;
+    upperBody.position.y = baseUpperY + bob * 0.02;
     upperBody.scale.set(
       1 + breath * 0.015,
       1 + breath * 0.012,
-      1 + breath * 0.018
+      1 + breath * 0.019
     );
-    upperBody.rotation.z = Math.sin(time * 1.2) * 0.018;
+    upperBody.rotation.set(
+      -breath * 0.014 + Math.sin(time * 1.08) * 0.006,
+      torsoTwist,
+      weightShift * 0.022
+    );
 
-    // Gentle counter-swinging arm bob
-    const armSwing = Math.sin(time * 2.4 + 0.3);
-    leftArm.rotation.x = armSwing * 0.07 - 0.04;
-    leftArm.rotation.z = -0.05 + breath * 0.025;
-    rightArm.rotation.x = -armSwing * 0.07 - 0.04;
-    rightArm.rotation.z = 0.05 - breath * 0.025;
+    // Keep legs grounded cleanly at rest pose during idle (fluid-animator drives stride)
+    leftLeg.rotation.set(leftLegRest.x, leftLegRest.y, leftLegRest.z);
+    rightLeg.rotation.set(rightLegRest.x, rightLegRest.y, rightLegRest.z);
 
-    // Subtle head alert bob & micro-look
-    headGroup.position.y = baseHeadY + breath * 0.008;
-    headGroup.rotation.y = Math.sin(time * 0.9) * 0.08;
-    headGroup.rotation.x = Math.sin(time * 1.8) * 0.03;
+    // Fluid counter-swinging arms with phase-lagged elbow flex
+    const armSwing = Math.sin(time * 2.15 + 0.32) * 0.75 + Math.sin(time * 0.78 + 0.6) * 0.25;
+    const elbowLag = Math.sin(time * 2.15 - 0.35);
+    leftArm.rotation.set(
+      leftArmRest.x + armSwing * 0.065,
+      leftArmRest.y + weightShift * 0.02,
+      leftArmRest.z + breath * 0.024 - weightShift * 0.012
+    );
+    rightArm.rotation.set(
+      rightArmRest.x - armSwing * 0.065,
+      rightArmRest.y + weightShift * 0.02,
+      rightArmRest.z - breath * 0.024 - weightShift * 0.012
+    );
+    leftForearm.rotation.set(
+      leftForearmRest.x - elbowLag * 0.045,
+      leftForearmRest.y,
+      leftForearmRest.z
+    );
+    rightForearm.rotation.set(
+      rightForearmRest.x + elbowLag * 0.045,
+      rightForearmRest.y,
+      rightForearmRest.z
+    );
 
-    // Headlamp & reflective cyan stripe pulse
-    const lampPulse = 0.5 + 0.5 * Math.sin(time * 4.2);
-    matHeadlampLens.emissiveIntensity = 1.45 + lampPulse * 0.95;
-    matCyanStripe.emissiveIntensity = 0.72 + lampPulse * 0.35;
-    matRadioLed.emissiveIntensity = 0.8 + (Math.sin(time * 6.5) > 0.2 ? 1.1 : 0.0);
+    // Subtle courier head glance (multi-harmonic look + counter-balance tilt)
+    headGroup.position.y = baseHeadY + breath * 0.007;
+    headGroup.rotation.set(
+      Math.sin(time * 1.15 + 0.3) * 0.024 - breath * 0.011,
+      Math.sin(time * 0.68) * 0.078 + Math.sin(time * 1.42 + 1.1) * 0.026,
+      -weightShift * 0.018 + Math.sin(time * 0.85 + 2.0) * 0.014
+    );
 
-    // Rotating glowing cyan ground telegraph ring at y = 0.04
-    ringGroup.rotation.y = time * 0.55;
-    const ringPulse = 1 + Math.sin(time * 3.0) * 0.025;
+    // Smooth secondary gear sway: diagonal messenger satchel, hip baton & radio
+    const gearSway = Math.sin(time * 1.56 + 0.25) * 0.6 + Math.sin(time * 0.78 - 0.55) * 0.4;
+    satchel.rotation.set(
+      satchelRest.x + Math.sin(time * 2.15 - 0.65) * 0.032,
+      satchelRest.y + gearSway * 0.026,
+      satchelRest.z + gearSway * 0.042
+    );
+    batonGroup.rotation.set(
+      batonRest.x + Math.sin(time * 1.56 - 0.4) * 0.035,
+      batonRest.y,
+      batonRest.z + weightShift * 0.03
+    );
+    radioGroup.rotation.set(
+      radioRest.x + Math.sin(time * 2.15 - 0.3) * 0.015,
+      radioRest.y,
+      radioRest.z - weightShift * 0.018
+    );
+
+    // Smooth headlamp, reflective cyan stripe & radio telemetry pulse
+    const lampPulse = 0.5 + 0.5 * Math.sin(time * 3.4) * 0.72 + 0.5 * Math.sin(time * 6.8 + 0.5) * 0.28;
+    const radioPing = Math.pow(0.5 + 0.5 * Math.sin(time * 3.6), 3);
+    matHeadlampLens.emissiveIntensity = 1.45 + lampPulse * 0.9;
+    matCyanStripe.emissiveIntensity = 0.72 + lampPulse * 0.34;
+    matRadioLed.emissiveIntensity = 0.75 + radioPing * 1.25;
+
+    // Smooth multi-harmonic rune aura pulse on cyan ground telegraph ring (y = 0.04)
+    const auraWave = Math.sin(time * 2.4) * 0.7 + Math.sin(time * 4.8 + 0.7) * 0.3;
+    ringGroup.rotation.y = time * 0.52;
+    const ringPulse = 1 + auraWave * 0.028;
     ringGroup.scale.set(ringPulse, 1, ringPulse);
-    matRingMain.emissiveIntensity = 1.1 + 0.35 * Math.sin(time * 3.0);
-    matRingAccent.emissiveIntensity = 1.4 + 0.45 * Math.sin(time * 3.0 + 0.8);
+    matRingMain.emissiveIntensity = 1.12 + auraWave * 0.34;
+    matRingAccent.emissiveIntensity = 1.45 + Math.sin(time * 2.4 + 0.85) * 0.42;
 
-    // 6 orbiting kinetic spark octahedrons — orbit, rise gently, pulse & spin
+    // 6 orbiting kinetic spark octahedrons — smooth orbit, harmonic rise, pulse & spin
     for (let i = 0; i < sparks.length; i++) {
       const s = sparks[i];
       const angle = s.baseAngle + time * s.orbitSpeed;
-      const rise = Math.sin(time * 1.8 + s.phase);
-      const pulse = 0.5 + 0.5 * Math.sin(time * 4.5 + s.phase);
+      const rise = Math.sin(time * 1.7 + s.phase) * 0.78 + Math.sin(time * 3.4 + s.phase * 1.5) * 0.22;
+      const radialBreath = Math.sin(time * 2.1 + s.phase) * 0.045;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 3.8 + s.phase);
 
       s.mesh.position.set(
-        Math.cos(angle) * s.orbitRadius,
+        Math.cos(angle) * (s.orbitRadius + radialBreath),
         s.baseY + rise * s.riseAmp,
-        Math.sin(angle) * s.orbitRadius
+        Math.sin(angle) * (s.orbitRadius + radialBreath)
       );
-      s.mesh.rotation.x = time * 2.1 + s.phase;
-      s.mesh.rotation.y = time * 2.8 + s.phase;
+      s.mesh.rotation.x = time * 2.0 + s.phase;
+      s.mesh.rotation.y = time * 2.7 + s.phase;
 
-      const scaleVal = 0.78 + pulse * 0.42;
+      const scaleVal = 0.8 + pulse * 0.38;
       s.mesh.scale.set(scaleVal, scaleVal * 1.25, scaleVal);
-      s.mat.emissiveIntensity = 1.1 + pulse * 1.1;
+      s.mat.emissiveIntensity = 1.15 + pulse * 1.05;
     }
   }
 

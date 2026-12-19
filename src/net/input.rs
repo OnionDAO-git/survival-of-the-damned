@@ -20,6 +20,7 @@ use crate::common::{BroadcastCamera, BroadcastCameraMode, ClientConfig, LocalPla
 
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 const AIM_SENSITIVITY_MULT: f32 = 0.5;
+const SNIPER_SCOPE_SENSITIVITY_MULT: f32 = 0.32;
 const PITCH_MIN: f32 = -1.2;
 const PITCH_MAX: f32 = 1.1;
 const FREE_PITCH_LIMIT: f32 = 1.45;
@@ -147,6 +148,7 @@ fn look_and_move(
     config: Res<ClientConfig>,
     mut controls: ResMut<LocalControls>,
     mut view: ResMut<LocalView>,
+    local: Query<Option<&Loadout>, With<LocalPlayer>>,
 ) {
     if config.broadcast || controls.guide_open || (!view.cursor_locked && !autoplay.enabled) {
         controls.move_dir = Vec2::ZERO;
@@ -166,13 +168,23 @@ fn look_and_move(
         return;
     }
     view.aiming = mouse.pressed(MouseButton::Right);
-    let sens = MOUSE_SENSITIVITY * if view.aiming { AIM_SENSITIVITY_MULT } else { 1.0 };
+    let active_weapon = local.single().ok().flatten().and_then(Loadout::active_weapon);
+    let sens_mult = if view.aiming {
+        match active_weapon {
+            Some(WeaponKind::Sniper) => SNIPER_SCOPE_SENSITIVITY_MULT,
+            _ => AIM_SENSITIVITY_MULT,
+        }
+    } else {
+        1.0
+    };
+    let sens = MOUSE_SENSITIVITY * sens_mult;
     let delta = motion.delta;
     view.yaw = (view.yaw - delta.x * sens).rem_euclid(std::f32::consts::TAU);
     view.pitch = (view.pitch - delta.y * sens).clamp(PITCH_MIN, PITCH_MAX);
 
     let axis = |pos: KeyCode, neg: KeyCode| keys.pressed(pos) as i32 as f32 - keys.pressed(neg) as i32 as f32;
     controls.move_dir = Vec2::new(axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS)).normalize_or_zero();
+    // Sprint stays active while aiming or reloading so players can reload and scope on the move.
     controls.sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     controls.jump = keys.pressed(KeyCode::Space);
 }
@@ -222,6 +234,9 @@ fn actions(
 
     if keys.just_pressed(KeyCode::KeyQ) {
         view.shoulder = -view.shoulder;
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        view.first_person = !view.first_person;
     }
 
     if matches!(state, PlayerState::Dead | PlayerState::Spectating) {

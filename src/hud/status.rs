@@ -3,7 +3,8 @@
 use bevy::prelude::*;
 use sotd_shared::consts::MAX_HP;
 use sotd_shared::protocol::{LootKind, MatchPhase, PlayerState};
-use sotd_shared::zone::ZONE_PHASES;
+use sotd_shared::esports::ESPORTS_ZONE_PHASES;
+use sotd_shared::zone::{ZONE_PHASES, storm_pulse_hp};
 
 use super::{
     ACCENT, AMBER, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, RED, WHITE, ZONE, label, layer, mmss, panel, set_color,
@@ -424,11 +425,28 @@ fn update_top(
         set_text(&mut t, format!("{} KILL{}", ctx.kills, if ctx.kills == 1 { "" } else { "S" }));
     }
     for (mut t, mut c) in &mut zone_text {
+        let phases = if ctx.esports { &ESPORTS_ZONE_PHASES } else { &ZONE_PHASES };
         let (s, color) = match ctx.zone {
             Some(_) if !ctx.in_progress() => (String::new(), WHITE),
-            Some(z) if z.phase as usize >= ZONE_PHASES.len() => ("FINAL ZONE".to_string(), ZONE),
-            Some(z) if z.shrinking => (format!("ZONE CLOSING {}", mmss(z.timer)), ZONE),
-            Some(z) => (format!("ZONE CLOSES IN {}", mmss(z.timer)), WHITE),
+            Some(z) if z.phase as usize >= phases.len() => {
+                (format!("FINAL ZONE · -{}HP", storm_pulse_hp(z.phase)), ZONE)
+            }
+            Some(z) => {
+                let round = z.phase as usize + 1;
+                let hp = storm_pulse_hp(z.phase);
+                let next_str = if round < phases.len() {
+                    let next = phases[round];
+                    let next_hp = storm_pulse_hp(z.phase + 1);
+                    format!("  |  NEXT Z{}: {} (-{}HP)", round + 1, mmss(next.wait), next_hp)
+                } else {
+                    String::new()
+                };
+                if z.shrinking {
+                    (format!("Z{}/{} SHRINKING {} (-{}HP){}", round, phases.len(), mmss(z.timer), hp, next_str), ZONE)
+                } else {
+                    (format!("Z{}/{} OPEN {} (-{}HP){}", round, phases.len(), mmss(z.timer), hp, next_str), WHITE)
+                }
+            }
             None => (String::new(), WHITE),
         };
         for (mut vis, mut border) in &mut zone_pill {

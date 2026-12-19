@@ -62,7 +62,7 @@ fn manage_connection(
     transport: Option<Res<NetcodeClientTransport>>,
     matches: Query<&MatchInfo>,
 ) {
-    if config.offline || config.menu || reconnect.leaving {
+    if config.offline || config.menu || reconnect.leaving || super::caster::waiting() {
         return;
     }
     if config.private_match {
@@ -194,7 +194,8 @@ fn send_join(
         return;
     }
     if local.single().is_ok() {
-        commands.client_trigger(JoinLobby { name: config.name.clone(), is_bot: false, watch_only: config.spectate });
+        commands.client_trigger(JoinLobby { name: config.name.clone(), is_bot: false, watch_only: config.spectate,
+            caster: super::caster::credential(&config), room_claim: config.room_claim });
         reconnect.joined = true;
         info!("sent JoinLobby({:?})", config.name);
     }
