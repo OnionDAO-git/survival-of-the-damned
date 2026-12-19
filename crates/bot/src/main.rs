@@ -114,6 +114,7 @@ fn run_bot(server_url: &str, idx: usize, cfg: BotCfg) {
         clock: 0.0,
         drop_target: None,
         name_sent: false,
+        draft_pick_sent: None,
         obj_role: 0,
         squad_logged: false,
         obj_progress_log: 0.0,
@@ -181,6 +182,7 @@ struct BotState {
     clock: f32,
     drop_target: Option<Vec2>,
     name_sent: bool,
+    draft_pick_sent: Option<(u16, u8)>,
     /// Last logged objective role (debug aid): 0 none, 1 core, 2 port, 3 escort.
     obj_role: u8,
     /// Debug aid: squad assignment was printed once.
@@ -268,6 +270,59 @@ fn bot_tick(world: &mut World) {
     // Spectators only need to stay connected: no inputs, no commands.
     if spectate {
         return;
+    }
+
+    let draft_turn = {
+        let match_seed = {
+            let mut q: QueryState<&MatchInfo> = world.query();
+            q.iter(world)
+                .find(|info| matches!(info.phase, MatchPhase::Drafting { .. }))
+                .map(|info| info.seed)
+        };
+        let draft = {
+            let mut q: QueryState<&DraftInfo> = world.query();
+            q.iter(world).next().map(|draft| {
+                (
+                    draft.current_squad,
+                    draft.captains.clone(),
+                    draft.picks.clone(),
+                )
+            })
+        };
+        let current_match = {
+            let mut q: QueryState<&SeriesStandings> = world.query();
+            q.iter(world).next().map(|series| series.current_match).unwrap_or(1)
+        };
+        match (match_seed, draft) {
+            (Some(seed), Some((Some(squad), captains, picks)))
+                if captains.get(squad as usize).copied().flatten() == Some(my_id)
+                    && my_squad == Some(squad)
+                    && picks.get(squad as usize).is_some_and(Option::is_none) =>
+            {
+                let available: Vec<u8> = (0..16_u8)
+                    .filter(|gate| !picks.iter().any(|pick| *pick == Some(*gate)))
+                    .collect();
+                let gate = (!available.is_empty()).then(|| {
+                    let choice_seed = seed ^ my_id ^ ((squad as u64) << 32);
+                    available[(choice_seed as usize) % available.len()]
+                });
+                gate.map(|gate| (gate, current_match))
+            }
+            _ => None,
+        }
+    };
+    if !matches!(
+        world.query::<&MatchInfo>().iter(world).next().map(|m| &m.phase),
+        Some(MatchPhase::Drafting { .. })
+    ) {
+        world.resource_mut::<BotState>().draft_pick_sent = None;
+    }
+    if let Some((gate, match_number)) = draft_turn
+        && world.resource::<BotState>().draft_pick_sent != my_squad.map(|squad| (match_number, squad))
+    {
+        world.resource_mut::<BotState>().draft_pick_sent = my_squad.map(|squad| (match_number, squad));
+        println!("[bot {:02}] choosing tribute gate {:02}", world.resource::<BotState>().idx + 1, gate + 1);
+        world.commands().client_trigger(DraftPickRequest { gate });
     }
 
     // Snapshots of others + loot + zone. `others` carries (client_id, squad, pos); squad is

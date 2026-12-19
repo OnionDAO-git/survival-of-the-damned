@@ -106,6 +106,7 @@ pub struct LootItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MatchPhase {
     Lobby { countdown: Option<f32>, min_players: u8 },
+    Drafting { remaining: f32 },
     InProgress,
     Ended { winner: Option<String>, restart_in: f32 },
 }
@@ -179,6 +180,58 @@ pub struct EsportsInfo {
     pub squad_placements: Vec<u8>,
 }
 
+/// Public, server-authoritative Tribute Gate draft. `picks` and `captains` are indexed by squad.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Replicated)]
+pub struct DraftInfo {
+    pub overall_remaining: f32,
+    pub pick_remaining: f32,
+    pub current_squad: Option<u8>,
+    pub pick_order: Vec<u8>,
+    pub picks: Vec<Option<u8>>,
+    pub captains: Vec<Option<u64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeriesSquadLine {
+    pub squad: u8,
+    pub placement: u8,
+    pub match_score: f32,
+    pub elimination_credit: f32,
+    pub objective_points: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeriesStanding {
+    pub squad: u8,
+    pub total_points: f32,
+    pub match_wins: u16,
+    pub best_match_score: f32,
+    pub elimination_credit: f32,
+    pub objective_points: f32,
+    pub crown_eligible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeriesMatchResult {
+    pub match_number: u16,
+    pub winner: Option<u8>,
+    pub squads: Vec<SeriesSquadLine>,
+}
+
+/// Current cumulative standings and completed-match history for the active or most recent series.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[require(Replicated)]
+pub struct SeriesStandings {
+    pub current_match: u16,
+    pub match_length: u16,
+    pub intermission: bool,
+    pub completed: bool,
+    pub champion: Option<u8>,
+    pub standings: Vec<SeriesStanding>,
+    pub history: Vec<SeriesMatchResult>,
+}
+
 /// Singleton entity. Mirrors `zone::ZoneState`.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[require(Replicated)]
@@ -201,6 +254,11 @@ pub struct JoinLobby {
     pub name: String,
     pub is_bot: bool,
     pub watch_only: bool,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct DraftPickRequest {
+    pub gate: u8,
 }
 
 /// Camera ray. Server resolves the aim point and fires from the muzzle toward it.
@@ -289,6 +347,14 @@ pub struct EsportsMatchResult {
     pub objective_points: f32,
 }
 
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct DraftPickEvent {
+    pub squad: u8,
+    pub gate: u8,
+    pub picker_client_id: Option<u64>,
+    pub automatic: bool,
+}
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
@@ -306,10 +372,13 @@ impl Plugin for ProtocolPlugin {
             .replicate::<RelayCore>()
             .replicate::<RelayPort>()
             .replicate::<EsportsInfo>()
+            .replicate::<DraftInfo>()
+            .replicate::<SeriesStandings>()
             .replicate::<MatchInfo>()
             .replicate::<ZoneInfo>()
             .add_client_event::<PlayerInput>(Channel::Unreliable)
             .add_client_event::<JoinLobby>(Channel::Ordered)
+            .add_client_event::<DraftPickRequest>(Channel::Ordered)
             .add_client_event::<Fire>(Channel::Ordered)
             .add_client_event::<Reload>(Channel::Ordered)
             .add_client_event::<Pickup>(Channel::Ordered)
@@ -321,5 +390,6 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<MatchResult>(Channel::Ordered)
             .add_server_event::<EsportsEvent>(Channel::Ordered)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
+        app.add_server_event::<DraftPickEvent>(Channel::Ordered);
     }
 }

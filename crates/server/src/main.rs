@@ -5,6 +5,8 @@ mod gateway;
 mod control;
 mod instances;
 mod esports_mode;
+mod draft;
+mod series;
 
 use std::{
     collections::HashMap,
@@ -52,6 +54,10 @@ fn main() {
     let private = std::env::var("SOTD_PRIVATE").as_deref() == Ok("1");
     let zone_speed = env_var("SOTD_ZONE_SPEED", 1.0_f32) * mode.zone_multiplier();
     let relay_unlock_at = env_var("SOTD_RELAY_UNLOCK_AT", esports::RELAY_UNLOCK_AT);
+    let series_length = env_var("SOTD_SERIES_LENGTH", 1_u16).max(1);
+    let draft_seconds = env_var("SOTD_DRAFT_SECONDS", 60.0_f32).max(0.1);
+    let pick_seconds = env_var("SOTD_DRAFT_PICK_SECONDS", 15.0_f32).max(0.1);
+    let intermission_seconds = env_var("SOTD_SERIES_INTERMISSION", 17.0_f32).clamp(15.0, 20.0);
     let seed: u64 = std::env::var("SOTD_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x5EED)
     });
@@ -66,10 +72,12 @@ fn main() {
         ProtocolPlugin,
     ))
     .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-    .insert_resource(ServerCfg { port, min_players, lobby_countdown, zone_speed, relay_unlock_at, seed, mode, private })
+    .insert_resource(ServerCfg { port, min_players, lobby_countdown, zone_speed, relay_unlock_at, series_length, draft_seconds, pick_seconds, intermission_seconds, seed, mode, private })
     .insert_resource(TokioRt(rt))
     .insert_resource(MatchState::default())
     .insert_resource(EsportsRuntime::default())
+    .insert_resource(series::SeriesRuntime::default())
+    .insert_resource(draft::DraftPickInbox::default())
     .insert_resource(DamageLedger::default())
     .insert_resource(JoinCounter::default())
     .insert_resource(InputInbox::default())
@@ -81,6 +89,7 @@ fn main() {
     .add_systems(PreUpdate, (connect_clients, disconnect_clients))
     .add_observer(on_input)
     .add_observer(on_join)
+    .add_observer(draft::on_pick)
     .add_observer(on_fire)
     .add_observer(on_reload)
     .add_observer(on_pickup)
@@ -104,6 +113,10 @@ struct ServerCfg {
     zone_speed: f32,
     /// Dev/test override for the competitive objective clock; production default is 120s.
     relay_unlock_at: f32,
+    series_length: u16,
+    draft_seconds: f32,
+    pick_seconds: f32,
+    intermission_seconds: f32,
     seed: u64,
     mode: GameMode,
     private: bool,
@@ -714,6 +727,11 @@ fn tick_match(world: &mut World) {
     }
     match phase {
         MatchPhase::Lobby { countdown, min_players } => lobby_tick(world, countdown, min_players),
+        MatchPhase::Drafting { .. } => {
+            if draft::tick(world) {
+                start_match(world);
+            }
+        }
         MatchPhase::InProgress => in_progress_tick(world),
         MatchPhase::Ended { winner, restart_in } => ended_tick(world, winner, restart_in),
     }
@@ -746,7 +764,11 @@ fn lobby_tick(world: &mut World, countdown: Option<f32>, mut min_players: u8) {
             Some(t) => {
                 let t = t - TICK_DT;
                 if t <= 0.0 {
-                    start_match(world);
+                    if world.resource::<ServerCfg>().mode.esports() {
+                        draft::begin_draft(world);
+                    } else {
+                        start_match(world);
+                    }
                 } else {
                     set_match_phase(world, MatchPhase::Lobby { countdown: Some(t), min_players });
                 }
@@ -802,7 +824,20 @@ fn in_progress_tick(world: &mut World) {
                 }
                 trigger_esports(world, EsportsEventKind::ChampionCrown, Some(squad), None);
             }
-            set_match_phase(world, MatchPhase::Ended { winner, restart_in: END_RESTART_DELAY });
+            let placements = world.resource::<EsportsRuntime>().placements.to_vec();
+            let mut esports_info = world.query::<&mut EsportsInfo>();
+            for mut info in esports_info.iter_mut(world) {
+                info.squad_placements = placements.clone();
+            }
+            let mut series_runtime = world.remove_resource::<series::SeriesRuntime>().unwrap_or_default();
+            let completed = series_runtime.finish_match(world, winner_squad);
+            world.insert_resource(series_runtime);
+            if !completed {
+                let series_snapshot = world.resource::<series::SeriesRuntime>().clone();
+                series::sync_public(world, &series_snapshot, true);
+            }
+            let restart_in = if completed { END_RESTART_DELAY } else { world.resource::<ServerCfg>().intermission_seconds };
+            set_match_phase(world, MatchPhase::Ended { winner, restart_in });
         }
         return;
     }
@@ -825,7 +860,8 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
         set_match_phase(world, MatchPhase::Ended { winner, restart_in: r });
         return;
     }
-    if world.resource::<ServerCfg>().private {
+    let continue_series = world.resource::<ServerCfg>().mode.esports() && world.resource::<series::SeriesRuntime>().active;
+    if world.resource::<ServerCfg>().private && !continue_series {
         info!("private match complete");
         world.write_message(AppExit::Success);
         return;
@@ -852,15 +888,19 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
     // Reset players.
     let seed = world.resource::<ServerCfg>().seed;
     let mut rng = SplitMix64::new(seed.wrapping_add(7));
-    let mut q: QueryState<(Entity, &mut NetTransform, &mut Health, &mut PlayerState, &mut Loadout), Without<Watcher>> = world.query_filtered();
+    let esports_mode = world.resource::<ServerCfg>().mode.esports();
+    let mut q: QueryState<(Entity, &mut NetTransform, &mut Health, &mut PlayerState, &mut Loadout, &mut Sim), Without<Watcher>> = world.query_filtered();
     let mut reset_entities = Vec::new();
-    for (entity, mut net, mut health, mut state, mut loadout) in q.iter_mut(world) {
+    for (entity, mut net, mut health, mut state, mut loadout, mut sim) in q.iter_mut(world) {
         *state = PlayerState::Lobby;
         *health = Health(MAX_HP);
         *loadout = Loadout::default();
         net.pos = lobby_spawn_pos(&mut rng);
         net.vel_y = 0.0;
         net.grounded = true;
+        if esports_mode {
+            sim.in_match = false;
+        }
         reset_entities.push(entity);
     }
     if world.resource::<ServerCfg>().mode.esports() {
@@ -887,8 +927,16 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
     let min_players = world.resource::<ServerCfg>().min_players;
     let mut mi: QueryState<&mut MatchInfo> = world.query();
     for mut m in mi.iter_mut(world) {
-        m.phase = MatchPhase::Lobby { countdown: None, min_players };
         m.alive = 0;
+    }
+    if continue_series {
+        let series_snapshot = world.resource::<series::SeriesRuntime>().clone();
+        series::sync_public(world, &series_snapshot, false);
+        draft::begin_draft(world);
+    } else {
+        for mut m in mi.iter_mut(world) {
+            m.phase = MatchPhase::Lobby { countdown: None, min_players };
+        }
     }
 }
 
@@ -1091,35 +1139,45 @@ fn start_match(world: &mut World) {
     let world_mode = world.resource::<ServerCfg>().mode;
     let starter = world_mode.starter();
     let mut total = 0u8;
-    let mut spawn_spots: Vec<(Entity, Vec2, Option<esports::SquadAssignment>)> = Vec::new();
+    let mut spawn_spots: Vec<(Entity, Vec2, Option<(esports::SquadAssignment, u8)>)> = Vec::new();
     let mut starting_squad_counts = [0u8; esports::SQUAD_COUNT];
     if world_mode.esports() {
-        let mut entrants: Vec<(Entity, usize, u64)> = Vec::new();
+        let roster_assignments: HashMap<u64, (u8, u8)> = world
+            .resource::<series::SeriesRuntime>()
+            .rosters
+            .iter()
+            .enumerate()
+            .flat_map(|(squad, members)| members.iter().enumerate().map(move |(member, client_id)| (*client_id, (squad as u8, member as u8))))
+            .collect();
+        let mut entrants: Vec<(Entity, u8, u8, u64)> = Vec::new();
         {
             let mut q: QueryState<(Entity, &PlayerState, &Sim, &Player), Without<Watcher>> = world.query_filtered();
-            for (e, state, sim, player) in q.iter(world) {
-                if *state != PlayerState::Spectating && sim.joined {
-                    entrants.push((e, sim.join_index.unwrap_or(usize::MAX), player.client_id));
+            for (entity, state, sim, player) in q.iter(world) {
+                if *state != PlayerState::Spectating && sim.joined
+                    && let Some((squad, member)) = roster_assignments.get(&player.client_id)
+                {
+                    entrants.push((entity, *squad, *member, player.client_id));
                 }
             }
         }
-        // Join order is the primary key; network id only breaks the defensive fallback case of
-        // a missing/corrupt ordinal. Enumeration then compacts holes left by disconnected players.
-        entrants.sort_by_key(|(_, index, client_id)| (*index, *client_id));
-        let map = world.resource::<WorldMap>();
-        for (ordinal, (e, _, _)) in entrants.into_iter().enumerate() {
+        entrants.sort_by_key(|(_, squad, member, client_id)| (*squad, *member, *client_id));
+        let mut squad_spawns = Vec::new();
+        for (entity, squad, member, _) in entrants {
             total += 1;
-            let squad = esports::squad_for_join_index(ordinal);
-            let member = (ordinal % esports::ESPORTS_SQUAD_SIZE) as u8;
-            let assignment = esports::SquadAssignment { squad, member };
             if let Some(count) = starting_squad_counts.get_mut(squad as usize) {
                 *count = count.saturating_add(1);
             }
+            squad_spawns.push((entity, squad, member, draft::picked_gate(world, squad)));
+        }
+        let map = world.resource::<WorldMap>();
+        for (entity, squad, member, gate) in squad_spawns {
+            let assignment = esports::SquadAssignment { squad, member };
             // Gate anchors are design geometry, not generation-aware spawn spots. Repair the
             // small fraction that intersect a seeded obstacle in a deterministic outward scan;
             // the trio keeps its public gate/member ordering and stays within a few metres.
-            let spot = open_spot_near(map, assignment.gate_position(), 5.0, |_| true);
-            spawn_spots.push((e, spot, Some(assignment)));
+            let gate_pos = esports::gate_position(gate as usize, member as usize);
+            let spot = open_spot_near(map, gate_pos, 5.0, |_| true);
+            spawn_spots.push((entity, spot, Some((assignment, gate))));
         }
         let mut runtime = world.resource_mut::<EsportsRuntime>();
         for squad in 0..esports::SQUAD_COUNT {
@@ -1151,8 +1209,8 @@ fn start_match(world: &mut World) {
             if let Some(mut health) = ent.get_mut::<Health>() {
                 *health = Health(MAX_HP);
             }
-            if let Some(assignment) = assignment {
-                ent.insert((Squad(assignment.squad), Shield(ESPORTS_START_SHIELD), PlayerScore::default()));
+            if let Some((assignment, _gate)) = assignment {
+                ent.insert((Squad(assignment.squad), draft::SquadMember(assignment.member), Shield(ESPORTS_START_SHIELD), PlayerScore::default()));
                 ent.remove::<CarryingCore>();
                 if let Some(mut sim) = ent.get_mut::<Sim>() {
                     sim.in_match = true;
@@ -1181,6 +1239,9 @@ fn start_match(world: &mut World) {
                 *state = PlayerState::Dropping;
             }
         }
+    }
+    if world_mode.esports() {
+        draft::finish(world);
     }
     let mut mi: QueryState<&mut MatchInfo> = world.query();
     for mut m in mi.iter_mut(world) {

@@ -51,6 +51,8 @@ pub struct SeriesStanding {
     wins: u32,
     best_match_score: f32,
     eliminations: u32,
+    elimination_credit: f32,
+    objective_points: f32,
     objectives: ObjectiveTally,
 }
 
@@ -62,6 +64,8 @@ impl SeriesStanding {
             wins: 0,
             best_match_score: 0.0,
             eliminations: 0,
+            elimination_credit: 0.0,
+            objective_points: 0.0,
             objectives: ObjectiveTally {
                 extracts: 0,
                 deposits: 0,
@@ -96,6 +100,14 @@ impl SeriesStanding {
         self.eliminations
     }
 
+    pub const fn elimination_credit(self) -> f32 {
+        self.elimination_credit
+    }
+
+    pub const fn objective_points(self) -> f32 {
+        self.objective_points
+    }
+
     pub const fn objectives(self) -> ObjectiveTally {
         self.objectives
     }
@@ -113,11 +125,30 @@ impl SeriesStanding {
                 result.objectives,
             ),
         );
-        self.total_score = esports::add_score(self.total_score, score);
-        self.best_match_score = self.best_match_score.max(score);
-        self.wins = self.wins.saturating_add(u32::from(result.placement == 1));
-        self.eliminations = self.eliminations.saturating_add(result.eliminations);
+        self.record_match_totals(
+            result.placement,
+            score,
+            result.elimination_points,
+            result.eliminations,
+            result.objectives.points(),
+        );
         self.objectives = add_objective_tallies(self.objectives, result.objectives);
+    }
+
+    pub fn record_match_totals(
+        &mut self,
+        placement: u8,
+        match_score: f32,
+        elimination_credit: f32,
+        eliminations: u32,
+        objective_points: f32,
+    ) {
+        self.total_score = esports::add_score(self.total_score, match_score);
+        self.best_match_score = self.best_match_score.max(match_score);
+        self.wins = self.wins.saturating_add(u32::from(placement == 1));
+        self.eliminations = self.eliminations.saturating_add(eliminations);
+        self.elimination_credit = esports::add_score(self.elimination_credit, elimination_credit);
+        self.objective_points = esports::add_score(self.objective_points, objective_points);
     }
 }
 
@@ -132,16 +163,12 @@ fn add_objective_tallies(left: ObjectiveTally, right: ObjectiveTally) -> Objecti
 
 fn compare_standings(left: &SeriesStanding, right: &SeriesStanding) -> Ordering {
     right
-        .wins
-        .cmp(&left.wins)
+        .total_score
+        .total_cmp(&left.total_score)
+        .then_with(|| right.wins.cmp(&left.wins))
         .then_with(|| right.best_match_score.total_cmp(&left.best_match_score))
-        .then_with(|| right.eliminations.cmp(&left.eliminations))
-        .then_with(|| {
-            right
-                .objectives
-                .points()
-                .total_cmp(&left.objectives.points())
-        })
+        .then_with(|| right.elimination_credit.total_cmp(&left.elimination_credit))
+        .then_with(|| right.objective_points.total_cmp(&left.objective_points))
         .then_with(|| left.squad_id.cmp(&right.squad_id))
 }
 
@@ -286,36 +313,30 @@ mod tests {
     }
 
     #[test]
-    fn standings_use_wins_then_best_match_eliminations_objectives_and_squad_id() {
+    fn standings_use_wins_then_best_match_elimination_credit_objectives_and_squad_id() {
         let mut most_wins = SeriesStanding::new(9);
-        most_wins.record_match(result(1, 0.0, 0, ObjectiveTally::default()));
-        most_wins.record_match(result(1, 0.0, 0, ObjectiveTally::default()));
+        most_wins.record_match_totals(1, 10.0, 0.0, 0, 0.0);
+        most_wins.record_match_totals(1, 10.0, 0.0, 0, 0.0);
 
         let mut best_match = SeriesStanding::new(8);
-        best_match.record_match(result(1, 10.0, 0, ObjectiveTally::default()));
+        best_match.record_match_totals(1, 20.0, 0.0, 0, 0.0);
+        best_match.record_match_totals(2, 0.0, 0.0, 0, 0.0);
 
-        let mut most_eliminations = SeriesStanding::new(7);
-        most_eliminations.record_match(result(1, 8.0, 2, ObjectiveTally::default()));
+        let mut most_elimination_credit = SeriesStanding::new(7);
+        most_elimination_credit.record_match_totals(1, 10.0, 2.0, 1, 0.0);
+        most_elimination_credit.record_match_totals(2, 10.0, 0.0, 0, 0.0);
 
         let mut most_objectives = SeriesStanding::new(6);
-        most_objectives.record_match(result(
-            1,
-            7.0,
-            2,
-            ObjectiveTally {
-                extracts: 1,
-                ..ObjectiveTally::default()
-            },
-        ));
+        most_objectives.record_match_totals(1, 10.0, 1.0, 2, 1.0);
+        most_objectives.record_match_totals(2, 10.0, 0.0, 0, 0.0);
 
         let mut lower_squad_id = SeriesStanding::new(1);
-        lower_squad_id.record_match(result(1, 8.0, 2, ObjectiveTally::default()));
+        lower_squad_id.record_match_totals(1, 10.0, 1.0, 2, 0.0);
+        lower_squad_id.record_match_totals(2, 10.0, 0.0, 0, 0.0);
 
         let mut higher_squad_id = SeriesStanding::new(2);
-        higher_squad_id.record_match(result(1, 8.0, 2, ObjectiveTally::default()));
-
-        let mut fewer_eliminations = SeriesStanding::new(0);
-        fewer_eliminations.record_match(result(1, 8.0, 1, ObjectiveTally::default()));
+        higher_squad_id.record_match_totals(1, 10.0, 1.0, 2, 0.0);
+        higher_squad_id.record_match_totals(2, 10.0, 0.0, 0, 0.0);
 
         let standings = [
             higher_squad_id,
@@ -323,12 +344,26 @@ mod tests {
             most_wins,
             lower_squad_id,
             best_match,
-            most_eliminations,
-            fewer_eliminations,
+            most_elimination_credit,
         ];
+        assert_eq!(series_standings_order(&standings), vec![9, 8, 7, 6, 1, 2]);
+    }
+
+    #[test]
+    fn exact_match_totals_preserve_elimination_credit_and_objective_tiebreaks() {
+        let mut less_credit = SeriesStanding::new(1);
+        less_credit.record_match_totals(2, 20.0, 1.0, 2, 3.0);
+        let mut more_credit = SeriesStanding::new(2);
+        more_credit.record_match_totals(2, 20.0, 2.0, 1, 1.0);
+        let mut more_objectives = SeriesStanding::new(3);
+        more_objectives.record_match_totals(2, 20.0, 2.0, 1, 4.0);
+
         assert_eq!(
-            series_standings_order(&standings),
-            vec![9, 8, 6, 1, 2, 7, 0]
+            series_standings_order(&[less_credit, more_credit, more_objectives]),
+            vec![3, 2, 1]
         );
+        assert_eq!(more_credit.eliminations(), 1);
+        assert_eq!(more_credit.elimination_credit(), 2.0);
+        assert_eq!(more_credit.objective_points(), 1.0);
     }
 }
