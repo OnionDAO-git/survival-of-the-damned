@@ -152,6 +152,14 @@ fn camera_rig(
                 watching: None,
                 weapon: loadout.and_then(Loadout::active_weapon),
             },
+            Ok((t, PlayerState::Downed, loadout)) => Mode::Follow {
+                feet: t.translation,
+                yaw: view.yaw,
+                pitch: view.pitch,
+                dropping: false,
+                watching: None,
+                weapon: loadout.and_then(Loadout::active_weapon),
+            },
             Ok((t, PlayerState::Dropping, loadout)) => Mode::Follow {
                 feet: t.translation,
                 yaw: view.yaw,

@@ -7,7 +7,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sotd_shared::consts::{LOOP_RADIUS, MAP_HALF, MAX_CLIENTS, RIVER_INNER, RIVER_OUTER};
 use sotd_shared::esports::RELAY_COUNT;
 use sotd_shared::map::{Biome, biome_at, in_river};
-use sotd_shared::protocol::{EsportsInfo, RelayCore, RelayCoreState, RelayPort};
+use sotd_shared::protocol::{EsportsInfo, PlayerState, RelayCore, RelayCoreState, RelayPort};
 
 use super::{
     ACCENT, AMBER, BroadcastRoster, DIM, HudCtx, HudSet, PANEL_EDGE, RED, WHITE, ZONE, broadcast_alive, label, layer, player_color,
@@ -361,7 +361,7 @@ fn update(
             let Some(p) = entry else { continue };
             let Some(pos) = p.pos else { continue };
             let focused = Some(p.entity) == spectate.0;
-            let diameter = if focused { 9.0 } else { 5.0 };
+            let diameter = if focused { 9.0 } else if p.state == PlayerState::Downed { 7.0 } else { 5.0 };
             let c = world_to_map(Vec2::new(pos.x, pos.z));
             let (left, top) = (px(c.x - diameter * 0.5), px(c.y - diameter * 0.5));
             if node.left != left || node.top != top {
@@ -373,7 +373,7 @@ fn update(
                 node.width = size;
                 node.height = size;
             }
-            let color = player_color(p.client_id);
+            let color = if p.state == PlayerState::Downed { RED } else { player_color(p.client_id) };
             if bg.0 != color {
                 bg.0 = color;
             }

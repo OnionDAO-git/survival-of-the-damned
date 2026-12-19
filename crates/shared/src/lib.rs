@@ -6,6 +6,7 @@ pub mod caster;
 pub mod combat;
 pub mod draft_series;
 pub mod consts;
+pub mod downed;
 pub mod esports;
 pub mod esports_ballistics;
 pub mod map;

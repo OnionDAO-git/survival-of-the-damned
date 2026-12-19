@@ -60,11 +60,13 @@ impl ZoneModel {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChannelKind {
     Extract(RelayCoreState),
     Handoff { donor: Entity, donor_damage_at: f32 },
     Deposit,
+    Revive,
+    Heal,
 }
 
 #[derive(Clone, Copy, Debug)]

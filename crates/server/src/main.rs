@@ -33,6 +33,7 @@ use bevy_replicon_renet2::{
 use esports_mode::{CarryingCore, ChannelKind, DamageLedger, DamageRecord, EsportsRuntime, ZoneModel};
 use sotd_shared::{
     combat::{raycast_player, raycast_world, shot_hits},
+    downed::{BLEED_OUT_RATE, CRAWL_SPEED, DOWNED_HP, HEAL_CHANNEL_SECONDS, REVIVE_HP},
     esports,
     consts::*,
     map::WorldMap,
@@ -348,6 +349,11 @@ struct Sim {
     reload_end: Option<f32>,
     medkit_ready_at: f32,
     last_damage_at: f32,
+    interact_held: bool,
+    sprint_held: bool,
+    damage_serial: u32,
+    channel_started_damage_serial: u32,
+    channel_started_shot_at: f32,
 }
 
 impl Sim {
@@ -355,13 +361,15 @@ impl Sim {
         Self {
             client_entity, joined: false, join_refused: false, join_index: None, private_slot: None, in_match: false,
             last_shot: -10.0, accepted_shots: 0, reload_end: None, medkit_ready_at: 0.0, last_damage_at: -1000.0,
+            interact_held: false, sprint_held: false, damage_serial: 0,
+            channel_started_damage_serial: 0, channel_started_shot_at: -1000.0,
         }
     }
 }
 
 type PlayerQ = (
     Entity,
-    &'static Sim,
+    &'static mut Sim,
     &'static Player,
     &'static mut NetTransform,
     &'static mut Health,
@@ -369,6 +377,7 @@ type PlayerQ = (
     &'static mut Loadout,
     &'static mut Kills,
     Option<&'static CarryingCore>,
+    Option<&'static PlayerChannel>,
 );
 
 fn setup(mut commands: Commands, cfg: Res<ServerCfg>, rt: Res<TokioRt>, channels: Res<RepliconChannels>, mut rng: ResMut<ServerRng>) {
@@ -459,7 +468,7 @@ fn disconnect_clients(
                 if *state == PlayerState::Alive {
                     commands.server_trigger(ToClients {
                         targets: SendTargets::All,
-                        message: KillFeed { killer: None, victim: player.name.clone(), cause: KillCause::Left },
+                        message: KillFeed { killer: None, victim: player.name.clone(), cause: KillCause::Left, kind: KillFeedKind::Elimination },
                     });
                 }
                 commands.entity(entity).despawn();
@@ -488,6 +497,7 @@ fn tick_sim(world: &mut World) {
     apply_inputs(world);
     finish_reloads(world);
     tick_zone(world);
+    tick_downed(world);
     tick_esports(world);
     pressure::tick(world);
 }
@@ -503,7 +513,7 @@ fn apply_inputs(world: &mut World) {
         let map: &WorldMap = &map;
         let mut query: QueryState<PlayerQ> = world.query();
         let esports_mode = world.resource::<ServerCfg>().mode.esports();
-        for (entity, sim, _player, mut net, _h, state, _l, _k, carrying) in query.iter_mut(world) {
+        for (entity, mut sim, _player, mut net, _h, state, _l, _k, carrying, channel) in query.iter_mut(world) {
             if matches!(*state, PlayerState::Dead | PlayerState::Spectating) {
                 continue;
             }
@@ -519,8 +529,18 @@ fn apply_inputs(world: &mut World) {
             let mut applied = false;
             if let Some(input) = latest {
                 let mut input = input;
+                sim.interact_held = input.interact;
+                sim.sprint_held = input.sprint && input.move_dir.y > 0.1;
                 if esports_mode && carrying.is_some() {
                     input.move_dir *= 1.0 - esports::RELAY_CARRIER_SLOW;
+                }
+                if esports_mode && *state == PlayerState::Downed {
+                    input = scale_movement_input(input, CRAWL_SPEED / WALK_SPEED);
+                    input.sprint = false;
+                    input.jump = false;
+                } else if esports_mode && channel.is_some_and(|channel| channel.kind == PlayerChannelKind::Medkit) {
+                    input = scale_movement_input(input, 0.8);
+                    input.sprint = false;
                 }
                 landed |= step_one(&mut ms, &input, *state, map);
                 net.yaw = input.yaw;
@@ -560,12 +580,20 @@ fn apply_inputs(world: &mut World) {
 fn step_one(ms: &mut MoveState, input: &PlayerInput, state: PlayerState, map: &WorldMap) -> bool {
     match state {
         PlayerState::Dropping => step_drop(ms, input, TICK_DT, map),
-        PlayerState::Alive | PlayerState::Lobby => {
+        PlayerState::Alive | PlayerState::Lobby | PlayerState::Downed => {
             step_player(ms, input, TICK_DT, map);
             false
         }
         _ => false,
     }
+}
+
+fn scale_movement_input(mut input: PlayerInput, scale: f32) -> PlayerInput {
+    if input.move_dir.length_squared() > 1.0 {
+        input.move_dir = input.move_dir.normalize();
+    }
+    input.move_dir *= scale;
+    input
 }
 
 fn finish_reloads(world: &mut World) {
@@ -653,6 +681,7 @@ fn tick_zone(world: &mut World) {
                 health.0 -= dps * TICK_DT;
                 if let Some(mut sim) = sim {
                     sim.last_damage_at = damage_now;
+                    sim.damage_serial = sim.damage_serial.wrapping_add(1);
                 }
                 if health.0 <= 0.0 {
                     dead.push(e);
@@ -661,7 +690,136 @@ fn tick_zone(world: &mut World) {
         }
     }
     for e in dead {
-        handle_death(world, e, KillCause::Zone, None);
+        down_or_eliminate(world, e, KillCause::Zone, None);
+    }
+}
+
+fn down_or_eliminate(
+    world: &mut World,
+    victim: Entity,
+    cause: KillCause,
+    killer: Option<(String, WeaponKind, Entity, u64)>,
+) -> bool {
+    if !world.resource::<ServerCfg>().mode.esports() {
+        handle_death(world, victim, cause, killer);
+        return true;
+    }
+    let (state, squad) = world.get_entity(victim).ok().map(|e| (
+        e.get::<PlayerState>().copied().unwrap_or(PlayerState::Dead),
+        e.get::<Squad>().map(|s| s.0),
+    )).unwrap_or((PlayerState::Dead, None));
+    if state != PlayerState::Alive {
+        if state == PlayerState::Downed {
+            handle_death(world, victim, cause, killer);
+            return true;
+        }
+        return false;
+    }
+    let alive_squadmate = squad.is_some_and(|squad| {
+        let mut q: QueryState<(Entity, &PlayerState, &Squad)> = world.query();
+        q.iter(world).any(|(entity, state, member_squad)| {
+            entity != victim && member_squad.0 == squad && *state == PlayerState::Alive
+        })
+    });
+    if sotd_shared::downed::can_enter_downed(true, squad.is_some(), alive_squadmate) {
+        let victim_name = world.get::<Player>(victim).map(|player| player.name.clone()).unwrap_or_default();
+        if let Ok(mut entity) = world.get_entity_mut(victim) {
+            if let Some(mut state) = entity.get_mut::<PlayerState>() {
+                *state = PlayerState::Downed;
+            }
+            entity.insert(Downed { hp: DOWNED_HP });
+            if entity.get::<RevivesUsed>().is_none() {
+                entity.insert(RevivesUsed::default());
+            }
+            entity.remove::<PlayerChannel>();
+            if let Some(mut health) = entity.get_mut::<Health>() {
+                health.0 = 0.0;
+            }
+            if let Some(mut shield) = entity.get_mut::<Shield>() {
+                shield.0 = 0.0;
+            }
+        }
+        drop_carried_core(world, victim);
+        info!("downed {} ({cause:?})", victim_name);
+        world.commands().server_trigger(ToClients {
+            targets: SendTargets::All,
+            message: KillFeed {
+                killer: killer.as_ref().map(|killer| killer.0.clone()),
+                victim: victim_name,
+                cause,
+                kind: KillFeedKind::Downed,
+            },
+        });
+        false
+    } else {
+        handle_death(world, victim, cause, killer);
+        true
+    }
+}
+
+fn drop_carried_core(world: &mut World, player: Entity) {
+    let Some(core_id) = world.get::<CarryingCore>(player).map(|carrying| carrying.0) else { return };
+    let (pos, squad) = world.get_entity(player).ok().map(|entity| (
+        entity.get::<NetTransform>().map(|net| Vec3::new(net.pos.x, 0.0, net.pos.z)).unwrap_or(Vec3::ZERO),
+        entity.get::<Squad>().map(|squad| squad.0),
+    )).unwrap_or((Vec3::ZERO, None));
+    if let Ok(mut entity) = world.get_entity_mut(player) {
+        entity.remove::<CarryingCore>();
+    }
+    let mut q: QueryState<&mut RelayCore> = world.query();
+    for mut core in q.iter_mut(world) {
+        if core.id == core_id {
+            core.state = RelayCoreState::Dropped;
+            core.pos = pos;
+            core.carrier_client_id = None;
+            core.channel = 0.0;
+            core.channel_total = 0.0;
+            core.channel_squad = None;
+            break;
+        }
+    }
+    let now = world.resource::<SimClock>().now;
+    if let Some(dropped_at) = world.resource_mut::<EsportsRuntime>().dropped_at.get_mut(core_id as usize) {
+        *dropped_at = Some(now);
+    }
+    trigger_esports(world, EsportsEventKind::RelayDropped, squad, Some(core_id));
+}
+
+fn tick_downed(world: &mut World) {
+    if !world.resource::<ServerCfg>().mode.esports() {
+        return;
+    }
+    let in_progress = world.query_filtered::<&MatchInfo, ()>().iter(world).next()
+        .is_some_and(|info| matches!(info.phase, MatchPhase::InProgress));
+    if !in_progress {
+        return;
+    }
+    let (center, radius, dps) = {
+        let match_state = world.resource::<MatchState>();
+        let Some(zone) = match_state.zone.as_ref() else { return };
+        (zone.center(), zone.radius(), zone.dps())
+    };
+    let mut eliminated = Vec::new();
+    {
+        let mut q: QueryState<(Entity, &NetTransform, &mut Downed)> = world.query();
+        for (entity, net, mut downed) in q.iter_mut(world) {
+            let in_zone = Vec2::new(net.pos.x, net.pos.z).distance(center) <= radius;
+            let zone_damage = if in_zone { 0.0 } else { dps * TICK_DT };
+            let zone_result = sotd_shared::downed::damage_downed_pool(downed.hp, zone_damage);
+            downed.hp = zone_result.remaining_hp;
+            if zone_result.eliminated {
+                eliminated.push((entity, KillCause::Zone));
+                continue;
+            }
+            let bleed_result = sotd_shared::downed::damage_downed_pool(downed.hp, BLEED_OUT_RATE * TICK_DT);
+            downed.hp = bleed_result.remaining_hp;
+            if bleed_result.eliminated {
+                eliminated.push((entity, KillCause::BleedOut));
+            }
+        }
+    }
+    for (entity, cause) in eliminated {
+        handle_death(world, entity, cause, None);
     }
 }
 
@@ -685,9 +843,9 @@ fn credit_esports_elimination(
     }
     let eliminator = match cause {
         KillCause::Weapon(_) => killer.map(|(_, _, _, client_id)| *client_id),
-        KillCause::Zone => world
+        KillCause::Zone | KillCause::BleedOut => world
             .resource::<DamageLedger>()
-            .latest_attacker(victim, now, esports::DAMAGE_CREDIT_ZONE_GRACE)
+            .latest_attacker(victim, now, if cause == KillCause::Zone { esports::DAMAGE_CREDIT_ZONE_GRACE } else { esports::DAMAGE_CREDIT_WINDOW })
             .map(|record| record.attacker_client_id),
         KillCause::Left | KillCause::Predator => None,
     };
@@ -731,7 +889,7 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
     {
         let mut q: QueryState<&PlayerState> = world.query();
         for state in q.iter(world) {
-            if matches!(*state, PlayerState::Alive | PlayerState::Dropping) {
+            if matches!(*state, PlayerState::Alive | PlayerState::Downed | PlayerState::Dropping) {
                 alive_before += 1;
             }
         }
@@ -750,7 +908,7 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
     // Mutate victim.
     if let Some(mut e) = world.get_entity_mut(victim).ok() {
         if let Some(state) = e.get::<PlayerState>() {
-            already_dead = *state != PlayerState::Alive;
+            already_dead = !matches!(*state, PlayerState::Alive | PlayerState::Downed);
         }
         victim_name = e.get::<Player>().map(|p| p.name.clone()).unwrap_or_default();
         victim_client_id = e.get::<Player>().map(|p| p.client_id);
@@ -765,6 +923,8 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
         if let Some(mut state) = e.get_mut::<PlayerState>() {
             *state = PlayerState::Dead;
         }
+        e.remove::<Downed>();
+        e.remove::<PlayerChannel>();
         if let Some(mut lo) = e.get_mut::<Loadout>() {
             *lo = Loadout::default();
         }
@@ -787,13 +947,21 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
         }
     }
 
-    info!("kill: {:?} -> {} ({cause:?})", killer.as_ref().map(|k| &k.0), victim_name);
+    info!("eliminated {} ({cause:?})", victim_name);
+    let killer_feed = killer.as_ref().map(|k| k.0.clone()).or_else(|| {
+        if cause != KillCause::BleedOut {
+            return None;
+        }
+        let now = world.resource::<SimClock>().now;
+        let record = world.resource::<DamageLedger>().latest_attacker(victim, now, esports::DAMAGE_CREDIT_WINDOW)?;
+        let mut players: QueryState<&Player> = world.query();
+        players.iter(world).find(|player| player.client_id == record.attacker_client_id).map(|player| player.name.clone())
+    });
     endgame::event(world, || serde_json::json!({"type":"death", "victim":victim_client_id.map(|id| id.to_string()), "squad":victim_squad, "cause":cause, "killer":killer.as_ref().map(|k| k.3.to_string())}));
     credit_esports_elimination(world, victim, victim_client_id, victim_squad, cause, killer.as_ref());
-    let killer_feed = killer.map(|(n, _, _, _)| n);
     world.commands().server_trigger(ToClients {
         targets: SendTargets::All,
-        message: KillFeed { killer: killer_feed, victim: victim_name, cause },
+        message: KillFeed { killer: killer_feed, victim: victim_name, cause, kind: KillFeedKind::Elimination },
     });
     if let Some(client_entity) = victim_client {
         world.commands().server_trigger(ToClients {
@@ -893,7 +1061,7 @@ fn in_progress_tick(world: &mut World) {
     {
         let mut q: QueryState<(Entity, &Sim, &Player, &PlayerState, &Kills)> = world.query();
         for (e, sim, p, state, kills) in q.iter(world) {
-            if matches!(*state, PlayerState::Alive | PlayerState::Dropping) {
+            if matches!(*state, PlayerState::Alive | PlayerState::Downed | PlayerState::Dropping) {
                 alive_entities.push((e, p.name.clone(), sim.client_entity, kills.0));
             }
         }
@@ -1451,6 +1619,23 @@ struct PlayerSnap {
     last_damage_at: f32,
 }
 
+#[derive(Clone, Copy)]
+struct ActionPlayer {
+    entity: Entity,
+    client_id: u64,
+    state: PlayerState,
+    pos: Vec3,
+    squad: Option<u8>,
+    interact_held: bool,
+    sprint_held: bool,
+    last_shot: f32,
+    damage_serial: u32,
+    channel_damage_serial: u32,
+    channel_shot_at: f32,
+    channel: Option<PlayerChannel>,
+    revives_used: u8,
+}
+
 fn player_snapshots(world: &mut World) -> Vec<PlayerSnap> {
     let mut q: QueryState<(Entity, &Sim, &Player, &NetTransform, &PlayerState, Option<&Squad>, Option<&CarryingCore>)> = world.query();
     let mut out: Vec<_> = q
@@ -1488,7 +1673,7 @@ fn refresh_squad_lifecycle(world: &mut World) {
     for player in &players {
         if player.in_match
             && let Some(squad) = player.squad
-            && matches!(player.state, PlayerState::Alive | PlayerState::Dropping)
+            && matches!(player.state, PlayerState::Alive | PlayerState::Downed | PlayerState::Dropping)
             && let Some(count) = counts.get_mut(squad as usize)
         {
             *count = count.saturating_add(1);
@@ -1734,6 +1919,7 @@ fn update_relay_channels(world: &mut World) {
                     && core.carrier_client_id == Some(player.client_id)
                     && ports.iter().any(|port| player.pos.distance(port.pos) <= PICKUP_RANGE + 0.7)
             }
+            ChannelKind::Revive | ChannelKind::Heal => false,
         };
         if !valid {
             continue;
@@ -1844,6 +2030,166 @@ fn complete_relay_channel(
             }
             trigger_esports(world, if stolen { EsportsEventKind::RelayStolen } else { EsportsEventKind::RelayDeposited }, Some(channel.squad), Some(channel.relay));
         }
+        ChannelKind::Revive | ChannelKind::Heal => return,
+    }
+}
+
+fn update_player_channels(world: &mut World) {
+    let now = world.resource::<SimClock>().now;
+    let relay_busy: Vec<Entity> = world.resource::<EsportsRuntime>().channels.iter().map(|channel| channel.player).collect();
+    let mut players: Vec<ActionPlayer> = {
+        let mut q: QueryState<(
+            Entity,
+            &Player,
+            &PlayerState,
+            &NetTransform,
+            Option<&Squad>,
+            &Sim,
+            Option<&PlayerChannel>,
+            Option<&RevivesUsed>,
+        )> = world.query();
+        q.iter(world).map(|(entity, player, state, net, squad, sim, channel, revives)| ActionPlayer {
+            entity,
+            client_id: player.client_id,
+            state: *state,
+            pos: net.pos,
+            squad: squad.map(|squad| squad.0),
+            interact_held: sim.interact_held,
+            sprint_held: sim.sprint_held,
+            last_shot: sim.last_shot,
+            damage_serial: sim.damage_serial,
+            channel_damage_serial: sim.channel_started_damage_serial,
+            channel_shot_at: sim.channel_started_shot_at,
+            channel: channel.copied(),
+            revives_used: revives.map(|revives| revives.0).unwrap_or(0),
+        }).collect()
+    };
+    players.sort_by_key(|player| player.client_id);
+
+    let mut reserved_targets: Vec<u64> = players.iter().filter_map(|player| {
+        player.channel.filter(|channel| channel.kind == PlayerChannelKind::Revive).and_then(|channel| channel.target_client_id)
+    }).collect();
+    reserved_targets.sort_unstable();
+    reserved_targets.dedup();
+    let mut revived_targets = Vec::new();
+
+    for player in &players {
+        let Some(mut channel) = player.channel else { continue };
+        if player.state != PlayerState::Alive {
+            if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                entity.remove::<PlayerChannel>();
+            }
+            continue;
+        }
+        let server_kind = match channel.kind {
+            PlayerChannelKind::Revive => ChannelKind::Revive,
+            PlayerChannelKind::Medkit => ChannelKind::Heal,
+        };
+        if server_kind == ChannelKind::Revive {
+            let target = channel.target_client_id.and_then(|client_id| players.iter().find(|target| target.client_id == client_id));
+            let valid = player.interact_held
+                && player.last_shot <= player.channel_shot_at + 0.001
+                && target.is_some_and(|target| {
+                target.state == PlayerState::Downed
+                    && player.squad.is_some()
+                    && player.squad == target.squad
+                    && player.pos.distance(target.pos) <= PICKUP_RANGE + 0.5
+            });
+            if !valid {
+                if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                    entity.remove::<PlayerChannel>();
+                }
+                continue;
+            }
+            channel.progress = (channel.progress + TICK_DT).min(channel.total);
+            if channel.progress >= channel.total {
+                if let Some(target) = target {
+                    if let Ok(mut entity) = world.get_entity_mut(target.entity) {
+                        if let Some(mut state) = entity.get_mut::<PlayerState>() {
+                            *state = PlayerState::Alive;
+                        }
+                        if let Some(mut health) = entity.get_mut::<Health>() {
+                            health.0 = REVIVE_HP;
+                        }
+                        if let Some(mut shield) = entity.get_mut::<Shield>() {
+                            shield.0 = 0.0;
+                        }
+                        if let Some(mut sim) = entity.get_mut::<Sim>() {
+                            sim.last_damage_at = now;
+                        }
+                        entity.remove::<Downed>();
+                        entity.insert(RevivesUsed(target.revives_used.saturating_add(1)));
+                    }
+                    revived_targets.push(target.client_id);
+                    info!("revived client {} from squadmate {}", target.client_id, player.client_id);
+                }
+                if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                    entity.remove::<PlayerChannel>();
+                }
+            } else if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                entity.insert(channel);
+            }
+        } else {
+            let cancelled = sotd_shared::downed::heal_channel_cancelled(
+                player.damage_serial != player.channel_damage_serial,
+                player.last_shot > player.channel_shot_at + 0.001,
+                player.sprint_held,
+            );
+            if cancelled {
+                if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                    entity.remove::<PlayerChannel>();
+                }
+                continue;
+            }
+            let previous = channel.progress;
+            channel.progress = (channel.progress + TICK_DT).min(channel.total);
+            let healing = MEDKIT_HEAL * (channel.progress - previous) / channel.total.max(0.001);
+            if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+                if let Some(mut health) = entity.get_mut::<Health>() {
+                    health.0 = (health.0 + healing).min(MAX_HP);
+                }
+                if channel.progress >= channel.total {
+                    entity.remove::<PlayerChannel>();
+                } else {
+                    entity.insert(channel);
+                }
+            }
+        }
+    }
+
+    for player in &players {
+        if player.state != PlayerState::Alive
+            || !player.interact_held
+            || player.channel.is_some()
+            || player.squad.is_none()
+            || relay_busy.contains(&player.entity)
+        {
+            continue;
+        }
+        let target = players.iter()
+            .filter(|target| {
+                target.state == PlayerState::Downed
+                    && target.squad == player.squad
+                    && !reserved_targets.contains(&target.client_id)
+                    && !revived_targets.contains(&target.client_id)
+                    && player.pos.distance(target.pos) <= PICKUP_RANGE + 0.5
+            })
+            .min_by(|a, b| player.pos.distance(a.pos).total_cmp(&player.pos.distance(b.pos)));
+        let Some(target) = target else { continue };
+        let total = sotd_shared::downed::revive_channel_seconds(target.revives_used);
+        if let Ok(mut entity) = world.get_entity_mut(player.entity) {
+            entity.insert(PlayerChannel {
+                kind: PlayerChannelKind::Revive,
+                progress: 0.0,
+                total,
+                target_client_id: Some(target.client_id),
+            });
+            if let Some(mut sim) = entity.get_mut::<Sim>() {
+                sim.channel_started_shot_at = sim.last_shot;
+            }
+        }
+        reserved_targets.push(target.client_id);
+        info!("revive channel started: client {} -> {} ({total:.0}s)", player.client_id, target.client_id);
     }
 }
 
@@ -1945,6 +2291,7 @@ fn tick_esports(world: &mut World) {
     expire_full_health_damage(world);
     update_carried_and_dropped_cores(world);
     update_relay_channels(world);
+    update_player_channels(world);
     update_beacon(world);
     let match_time = world.resource::<endgame::Endgame>().seconds() as f32;
     let relays_unlocked = world.resource::<EsportsRuntime>().relays_unlocked;
@@ -2109,7 +2456,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         q.iter(world)
             .filter(|(e, _, s, squad)| {
                 *e != shooter
-                    && **s == PlayerState::Alive
+                    && (**s == PlayerState::Alive || (esports_mode && **s == PlayerState::Downed))
                     && !(esports_mode && shooter_squad.is_some() && squad.is_some_and(|sq| Some(sq.0) == shooter_squad))
             })
             .map(|(e, n, _, _)| (e, n.pos))
@@ -2167,10 +2514,41 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         // pool must not distort the proportional elimination ledger.
         let mut effective_damage = damage_amount;
         let mut died = false;
-        if esports_mode {
-            (effective_damage, died) = damage::impact(world, *e, damage_amount, now);
-        } else if let Ok(mut ent) = world.get_entity_mut(*e) {
-            if let Some(mut health) = ent.get_mut::<Health>() {
+        if let Ok(mut ent) = world.get_entity_mut(*e) {
+            if esports_mode {
+                effective_damage = 0.0;
+                let downed_state = ent.get::<PlayerState>().is_some_and(|state| *state == PlayerState::Downed);
+                if downed_state {
+                    if let Some(mut downed) = ent.get_mut::<Downed>() {
+                        let result = sotd_shared::downed::damage_downed_pool(downed.hp, damage_amount);
+                        downed.hp = result.remaining_hp;
+                        effective_damage = result.applied;
+                        died = result.eliminated;
+                    }
+                } else {
+                    let mut remaining = damage_amount;
+                    if let Some(mut shield) = ent.get_mut::<Shield>() {
+                        let absorbed = shield.0.max(0.0).min(remaining);
+                        shield.0 -= absorbed;
+                        remaining -= absorbed;
+                        effective_damage += absorbed;
+                    }
+                    if let Some(mut health) = ent.get_mut::<Health>() {
+                        let hp_loss = remaining.min(health.0.max(0.0));
+                        health.0 -= remaining;
+                        effective_damage += hp_loss;
+                        if health.0 <= 0.0 {
+                            died = true;
+                        }
+                    }
+                }
+                if effective_damage > 0.0
+                    && let Some(mut sim) = ent.get_mut::<Sim>()
+                {
+                    sim.last_damage_at = now;
+                    sim.damage_serial = sim.damage_serial.wrapping_add(1);
+                }
+            } else if let Some(mut health) = ent.get_mut::<Health>() {
                 health.0 -= damage_amount;
                 if health.0 <= 0.0 {
                     died = true;
@@ -2200,26 +2578,36 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         }
     }
 
+    let mut eliminated = Vec::new();
+    let killer_name = world.entity(shooter).get::<Player>().map(|p| p.name.clone()).unwrap_or_default();
+    for victim in killed {
+        let cause = KillCause::Weapon(weapon);
+        let was_downed = world.get::<PlayerState>(victim).is_some_and(|state| *state == PlayerState::Downed);
+        let died = if was_downed {
+            handle_death(world, victim, cause, Some((killer_name.clone(), weapon, shooter, shooter_net_id)));
+            true
+        } else {
+            down_or_eliminate(world, victim, cause, Some((killer_name.clone(), weapon, shooter, shooter_net_id)))
+        };
+        if died {
+            eliminated.push(victim);
+        }
+    }
+    if !eliminated.is_empty() {
+        if let Ok(mut ent) = world.get_entity_mut(shooter) {
+            if let Some(mut k) = ent.get_mut::<Kills>() {
+                k.0 += eliminated.len() as u16;
+            }
+        }
+    }
     sight::send_shot(world, shooter_squad, &pellet_hits, ShotFired {
         shooter_client_id: shooter_net_id, weapon, from: muzzle, to: tracers.first().copied().unwrap_or(aim_point), hit: any_hit,
     });
     if any_hit {
         world.commands().server_trigger(ToClients {
             targets: SendTargets::Single(ClientId::Client(client_entity)),
-            message: HitMarker { headshot: any_head, killed: !killed.is_empty() },
+            message: HitMarker { headshot: any_head, killed: !eliminated.is_empty() },
         });
-    }
-    if !killed.is_empty() {
-        // Credit the shooter.
-        if let Ok(mut ent) = world.get_entity_mut(shooter) {
-            if let Some(mut k) = ent.get_mut::<Kills>() {
-                k.0 += killed.len() as u16;
-            }
-        }
-        let killer_name = world.entity(shooter).get::<Player>().map(|p| p.name.clone()).unwrap_or_default();
-        for v in killed {
-            handle_death(world, v, KillCause::Weapon(weapon), Some((killer_name.clone(), weapon, shooter, shooter_net_id)));
-        }
     }
 }
 
@@ -2232,10 +2620,10 @@ fn jitter_dir(rng: &mut SplitMix64, dir: Vec3, spread: f32) -> Vec3 {
     (dir + right * (a.cos() * r) + up2 * (a.sin() * r)).normalize_or_zero()
 }
 
-fn on_reload(trigger: On<FromClient<Reload>>, cfg: Res<ServerCfg>, mut players: Query<(&Sim, &mut Loadout)>) {
+fn on_reload(trigger: On<FromClient<Reload>>, cfg: Res<ServerCfg>, mut players: Query<(&Sim, &PlayerState, &mut Loadout)>) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (sim, mut loadout) in &mut players {
-        if sim.client_entity != client_entity {
+    for (sim, state, mut loadout) in &mut players {
+        if sim.client_entity != client_entity || *state == PlayerState::Downed {
             continue;
         }
         let Some(weapon) = loadout.active_weapon() else { continue };
@@ -2253,14 +2641,26 @@ fn on_pickup(
     mut runtime: ResMut<EsportsRuntime>,
     relays: Query<&RelayCore>,
     ports: Query<&RelayPort>,
+    mut players: Query<(
+        Entity,
+        &Sim,
+        &NetTransform,
+        &PlayerState,
+        &mut Loadout,
+        Option<&Squad>,
+        Option<&CarryingCore>,
+        Option<&PlayerChannel>,
+    )>,
     carriers: Query<(Entity, &Player, &Sim, &PlayerState, &Squad, &NetTransform, &CarryingCore)>,
-    mut players: Query<(Entity, &Sim, &NetTransform, &PlayerState, &mut Loadout, Option<&Squad>, Option<&CarryingCore>)>,
     loot: Query<(Entity, &LootItem)>,
 ) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (entity, sim, net, state, mut loadout, squad, carrying) in &mut players {
+    for (entity, sim, net, state, mut loadout, squad, carrying, player_channel) in &mut players {
         if sim.client_entity != client_entity || *state != PlayerState::Alive {
             continue;
+        }
+        if player_channel.is_some() {
+            return;
         }
         // Crownfall objectives share the interact key and take priority over floor loot.
         if cfg.mode.esports() && sim.in_match
@@ -2357,17 +2757,22 @@ fn on_pickup(
                 }
             }
             LootKind::Ammo(n) => loadout.reserve = loadout.reserve.saturating_add(n),
-            LootKind::Medkit => loadout.medkits = loadout.medkits.saturating_add(1),
+            LootKind::Medkit => {
+                if cfg.mode.esports() && loadout.medkits >= 2 {
+                    return;
+                }
+                loadout.medkits = loadout.medkits.saturating_add(1);
+            }
         }
         commands.entity(loot_e).despawn();
         return;
     }
 }
 
-fn on_switch_weapon(trigger: On<FromClient<SwitchWeapon>>, mut players: Query<(&Sim, &mut Loadout)>) {
+fn on_switch_weapon(trigger: On<FromClient<SwitchWeapon>>, mut players: Query<(&Sim, &PlayerState, &mut Loadout)>) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (sim, mut loadout) in &mut players {
-        if sim.client_entity == client_entity {
+    for (sim, state, mut loadout) in &mut players {
+        if sim.client_entity == client_entity && *state != PlayerState::Downed {
             let slot = trigger.message.0;
             if slot < 2 && loadout.slots[slot as usize].is_some() {
                 loadout.active = slot;
@@ -2377,13 +2782,36 @@ fn on_switch_weapon(trigger: On<FromClient<SwitchWeapon>>, mut players: Query<(&
     }
 }
 
-fn on_use_medkit(trigger: On<FromClient<UseMedkit>>, clock: Res<SimClock>, mut players: Query<(&mut Sim, &PlayerState, &mut Health, &mut Loadout)>) {
+fn on_use_medkit(
+    trigger: On<FromClient<UseMedkit>>,
+    mut commands: Commands,
+    cfg: Res<ServerCfg>,
+    clock: Res<SimClock>,
+    runtime: Res<EsportsRuntime>,
+    mut players: Query<(Entity, &mut Sim, &PlayerState, &mut Health, &mut Loadout, Option<&PlayerChannel>)>,
+) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (mut sim, state, mut health, mut loadout) in &mut players {
+    for (entity, mut sim, state, mut health, mut loadout, channel) in &mut players {
         if sim.client_entity != client_entity || *state != PlayerState::Alive {
             continue;
         }
         if loadout.medkits > 0 && clock.now >= sim.medkit_ready_at && health.0 < MAX_HP {
+            if cfg.mode.esports() {
+                if channel.is_some() || runtime.channels.iter().any(|channel| channel.player == entity) {
+                    return;
+                }
+                loadout.medkits -= 1;
+                sim.medkit_ready_at = clock.now + MEDKIT_COOLDOWN;
+                sim.channel_started_damage_serial = sim.damage_serial;
+                sim.channel_started_shot_at = sim.last_shot;
+                commands.entity(entity).insert(PlayerChannel {
+                    kind: PlayerChannelKind::Medkit,
+                    progress: 0.0,
+                    total: HEAL_CHANNEL_SECONDS,
+                    target_client_id: None,
+                });
+                return;
+            }
             loadout.medkits -= 1;
             health.0 = (health.0 + MEDKIT_HEAL).min(MAX_HP);
             sim.medkit_ready_at = clock.now + MEDKIT_COOLDOWN;

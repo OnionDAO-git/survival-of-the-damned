@@ -42,6 +42,7 @@ pub(super) struct LocalControls {
     pub(super) move_dir: Vec2,
     pub(super) sprint: bool,
     pub(super) jump: bool,
+    pub(super) interact: bool,
     /// Seconds until the active weapon may fire again (local gate).
     fire_cooldown: f32,
     /// Pending Geiger follow-ups, tied to the slot that started the burst.
@@ -205,6 +206,7 @@ fn actions(
     camera: Query<&GlobalTransform, With<MainCamera>>,
     esports_info: Query<(), With<EsportsInfo>>,
 ) {
+    controls.interact = keys.pressed(KeyCode::KeyE) && !config.broadcast;
     controls.fire_cooldown = (controls.fire_cooldown - time.delta_secs()).max(-1.0);
     if controls.guide_open || config.broadcast {
         controls.burst_remaining = 0;
@@ -240,7 +242,7 @@ fn actions(
     if matches!(state, PlayerState::Dead | PlayerState::Spectating) {
         if mouse.just_pressed(MouseButton::Left) {
             let mut alive: Vec<Entity> =
-                players.iter().filter(|(e, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping)).map(|(e, _)| e).collect();
+                players.iter().filter(|(e, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)).map(|(e, _)| e).collect();
             alive.sort();
             if !alive.is_empty() {
                 let next = match spectate.0.and_then(|cur| alive.iter().position(|e| *e == cur)) {
@@ -413,7 +415,7 @@ fn broadcast_controls(
     // client_id/name ordering instead. Dropping players are still match-alive.
     let mut alive: Vec<(Entity, u64, &str)> = players
         .iter()
-        .filter(|(_, _, state)| matches!(state, PlayerState::Alive | PlayerState::Dropping))
+        .filter(|(_, _, state)| matches!(state, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed))
         .map(|(entity, player, _)| (entity, player.client_id, player.name.as_str()))
         .collect();
     alive.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
@@ -447,11 +449,11 @@ fn maintain_spectate(
     players: Query<(Entity, &Player, &PlayerState), With<Player>>,
 ) {
     if config.broadcast {
-        let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping)));
+        let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)));
         if !valid {
             let mut alive: Vec<(Entity, u64, &str)> = players
                 .iter()
-                .filter(|(_, _, state)| matches!(*state, PlayerState::Alive | PlayerState::Dropping))
+                .filter(|(_, _, state)| matches!(*state, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed))
                 .map(|(entity, player, _)| (entity, player.client_id, player.name.as_str()))
                 .collect();
             alive.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
@@ -470,9 +472,9 @@ fn maintain_spectate(
         }
         return;
     };
-    let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping)));
+    let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)));
     if !valid {
-        let next = players.iter().filter(|(e, _, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping)).map(|(e, _, _)| e).min();
+        let next = players.iter().filter(|(e, _, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)).map(|(e, _, _)| e).min();
         if spectate.0 != next {
             spectate.0 = next;
         }

@@ -303,6 +303,7 @@ fn movement_is_deterministic() {
                 pitch: 0.0,
                 sprint: rng.chance(0.5),
                 jump: rng.chance(0.05),
+                interact: false,
             };
             step_player(&mut s, &inp, rng.range_f32(0.01, 0.12), m);
             trace.push((s.pos.x.to_bits(), s.pos.y.to_bits(), s.pos.z.to_bits(), s.vel_y.to_bits(), s.grounded));
