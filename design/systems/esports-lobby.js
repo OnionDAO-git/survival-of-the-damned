@@ -829,6 +829,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
     deaths: 0,
     objectives: 0,
     zone: 'Chicago Loop',
+    weapon: '',
     matchSeconds: 0,
     externalClockSynced: false,
     nextPowerWeaponSec: TOURNAMENT_WEAPON_TIMERS.powerWeaponSec,
@@ -1154,20 +1155,31 @@ export function createEsportsLobby(containerEl, onConfigChange) {
           return;
         }
         if (msg.type === 'heartbeat' || msg.type === 'hello') {
-          state.peerRoster.set(msg.peerId, {
+          const prevPeer = state.peerRoster.get(msg.peerId);
+          const nextPeer = {
             id: msg.peerId,
             name: msg.name || msg.peerId,
             kills: Number(msg.kills) || 0,
             objectives: Number(msg.objectives) || 0,
             zone: msg.zone || 'Chicago Loop',
+            weapon: typeof msg.weapon === 'string' ? msg.weapon : '',
             isHuman: true,
             isLocal: false,
             lastSeen: Date.now()
-          });
+          };
+          const peerChanged = !prevPeer ||
+            prevPeer.name !== nextPeer.name ||
+            prevPeer.kills !== nextPeer.kills ||
+            prevPeer.objectives !== nextPeer.objectives ||
+            prevPeer.zone !== nextPeer.zone ||
+            prevPeer.weapon !== nextPeer.weapon;
+          state.peerRoster.set(msg.peerId, nextPeer);
           if (msg.type === 'hello') {
             broadcastPeer('heartbeat');
           }
-          renderRoster();
+          if (peerChanged) {
+            renderRoster();
+          }
         }
       };
       broadcastPeer('hello');
@@ -1186,6 +1198,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
         kills: state.kills,
         objectives: state.objectives,
         zone: state.zone,
+        weapon: state.weapon,
         teamCode: state.teamCode
       });
     } catch (_) {
@@ -1215,8 +1228,8 @@ export function createEsportsLobby(containerEl, onConfigChange) {
         const cycle = TOURNAMENT_WEAPON_TIMERS.powerWeaponSec;
         const rem = cycle - (state.matchSeconds % cycle);
         state.nextPowerWeaponSec = rem === cycle ? cycle : rem;
+        renderClockAndStats();
       }
-      renderClockAndStats();
     }, 1000);
   }
 
@@ -1244,6 +1257,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
           kills: Number(entry.kills) || 0,
           objectives: Number(entry.objectives ?? entry.captures ?? 0) || 0,
           zone: entry.zone ? String(entry.zone) : state.zone,
+          weapon: entry.weapon ? String(entry.weapon) : (isLocal ? state.weapon : ''),
           isLocal,
           isHuman: entry.isHuman !== false
         });
@@ -1256,6 +1270,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
           kills: state.kills,
           objectives: state.objectives,
           zone: state.zone,
+          weapon: state.weapon,
           isLocal: true,
           isHuman: true
         });
@@ -1270,6 +1285,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
       kills: state.kills,
       objectives: state.objectives,
       zone: state.zone,
+      weapon: state.weapon,
       isLocal: true,
       isHuman: true
     });
@@ -1282,6 +1298,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
         kills: peer.kills,
         objectives: peer.objectives,
         zone: peer.zone,
+        weapon: peer.weapon || '',
         isLocal: false,
         isHuman: true
       });
@@ -1326,99 +1343,239 @@ export function createEsportsLobby(containerEl, onConfigChange) {
     }
   }
 
-  // --- Rendering ---
+  // --- Rendering (Cached DOM text writes to prevent 60fps DOM thrashing) ---
+  const renderedCache = {
+    matchSeconds: -1,
+    nextPowerWeaponSec: -1,
+    kills: -1,
+    objectives: -1,
+    hudClock: hudClock.textContent,
+    matchClock: matchClockVal.textContent,
+    powerTimer: powerTimerVal.textContent,
+    hudKills: hudKillsVal.textContent,
+    hudObj: hudObjVal.textContent,
+    triggerChip: triggerChip.textContent,
+    hudTeamPill: hudTeamPill.textContent,
+    linkPreview: linkPreviewCode.textContent,
+    teamActiveStatus: teamActiveStatus.textContent,
+    rosterCount: rosterCountEl.textContent,
+    rosterHint: null
+  };
+  const rosterRowCache = [];
+  let rosterHintEl = null;
+
+  function setCachedText(el, cacheKey, nextText) {
+    if (renderedCache[cacheKey] !== nextText) {
+      renderedCache[cacheKey] = nextText;
+      el.textContent = nextText;
+    }
+  }
+
   function renderClockAndStats() {
-    const formattedClock = formatClock(state.matchSeconds);
-    hudClock.textContent = formattedClock;
-    matchClockVal.textContent = formattedClock;
-    powerTimerVal.textContent = formatClock(state.nextPowerWeaponSec);
-    hudKillsVal.textContent = String(state.kills);
-    hudObjVal.textContent = String(state.objectives);
+    if (renderedCache.matchSeconds !== state.matchSeconds) {
+      renderedCache.matchSeconds = state.matchSeconds;
+      const formattedClock = formatClock(state.matchSeconds);
+      setCachedText(hudClock, 'hudClock', formattedClock);
+      setCachedText(matchClockVal, 'matchClock', formattedClock);
+    }
+
+    if (renderedCache.nextPowerWeaponSec !== state.nextPowerWeaponSec) {
+      renderedCache.nextPowerWeaponSec = state.nextPowerWeaponSec;
+      const formattedPower = formatClock(state.nextPowerWeaponSec);
+      setCachedText(powerTimerVal, 'powerTimer', formattedPower);
+    }
+
+    if (renderedCache.kills !== state.kills) {
+      renderedCache.kills = state.kills;
+      setCachedText(hudKillsVal, 'hudKills', String(state.kills));
+    }
+
+    if (renderedCache.objectives !== state.objectives) {
+      renderedCache.objectives = state.objectives;
+      setCachedText(hudObjVal, 'hudObj', String(state.objectives));
+    }
+  }
+
+  function buildMemberMetaText(member) {
+    return member.weapon
+      ? `${member.role} · ${member.zone} · ${member.weapon}`
+      : `${member.role} · ${member.zone}`;
+  }
+
+  function createRosterRow(member, metaText, statsText, badgeLabel) {
+    const row = document.createElement('div');
+    row.className = 'sotd-esp-member';
+
+    const left = document.createElement('div');
+    left.className = 'sotd-esp-member-left';
+
+    const aura = document.createElement('span');
+    aura.className = 'sotd-esp-human-aura';
+    aura.title = 'Red Human Aura (#ef4444)';
+
+    const info = document.createElement('div');
+    info.className = 'sotd-esp-member-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'sotd-esp-member-name';
+    nameEl.textContent = member.name;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'sotd-esp-member-meta';
+    metaEl.textContent = metaText;
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    left.appendChild(aura);
+    left.appendChild(info);
+
+    const right = document.createElement('div');
+    right.className = 'sotd-esp-member-right';
+
+    const statsEl = document.createElement('span');
+    statsEl.className = 'sotd-esp-member-stats';
+    statsEl.textContent = statsText;
+
+    const badge = document.createElement('span');
+    badge.className = 'sotd-esp-human-badge';
+    const badgeDot = document.createElement('span');
+    badgeDot.className = 'sotd-esp-human-badge-dot';
+    const badgeText = document.createElement('span');
+    badgeText.textContent = badgeLabel;
+    badge.appendChild(badgeDot);
+    badge.appendChild(badgeText);
+
+    right.appendChild(statsEl);
+    right.appendChild(badge);
+
+    row.appendChild(left);
+    row.appendChild(right);
+
+    return {
+      id: member.id,
+      row,
+      nameEl,
+      metaEl,
+      statsEl,
+      badgeText,
+      name: member.name,
+      meta: metaText,
+      stats: statsText,
+      badge: badgeLabel
+    };
   }
 
   function renderRoster() {
     const members = getActiveSquadMembers();
-    rosterList.textContent = '';
-
-    rosterCountEl.textContent = state.teamCode
+    const nextCountText = state.teamCode
       ? `${members.length} Human${members.length === 1 ? '' : 's'} · ${state.teamCode}`
       : 'Solo · Enter a Team Code to link squad';
 
-    for (const member of members) {
-      const row = document.createElement('div');
-      row.className = 'sotd-esp-member';
+    setCachedText(rosterCountEl, 'rosterCount', nextCountText);
 
-      const left = document.createElement('div');
-      left.className = 'sotd-esp-member-left';
+    const nextHintText = state.teamCode && members.length === 1
+      ? `Awaiting human teammates on ${state.teamCode}. Share your Copy Link (?team=${state.teamCode}&esports=1) so squadmates spawn with the matching red human badge.`
+      : null;
 
-      const aura = document.createElement('span');
-      aura.className = 'sotd-esp-human-aura';
-      aura.title = 'Red Human Aura (#ef4444)';
-
-      const info = document.createElement('div');
-      info.className = 'sotd-esp-member-info';
-      const nameEl = document.createElement('span');
-      nameEl.className = 'sotd-esp-member-name';
-      nameEl.textContent = member.name;
-      const metaEl = document.createElement('span');
-      metaEl.className = 'sotd-esp-member-meta';
-      metaEl.textContent = `${member.role} · ${member.zone}`;
-      info.appendChild(nameEl);
-      info.appendChild(metaEl);
-
-      left.appendChild(aura);
-      left.appendChild(info);
-
-      const right = document.createElement('div');
-      right.className = 'sotd-esp-member-right';
-
-      const statsEl = document.createElement('span');
-      statsEl.className = 'sotd-esp-member-stats';
-      statsEl.textContent = `${member.kills}K · ${member.objectives}O`;
-
-      const badge = document.createElement('span');
-      badge.className = 'sotd-esp-human-badge';
-      const badgeDot = document.createElement('span');
-      badgeDot.className = 'sotd-esp-human-badge-dot';
-      const badgeText = document.createElement('span');
-      badgeText.textContent = member.isLocal ? 'HUMAN · YOU' : 'HUMAN';
-      badge.appendChild(badgeDot);
-      badge.appendChild(badgeText);
-
-      right.appendChild(statsEl);
-      right.appendChild(badge);
-
-      row.appendChild(left);
-      row.appendChild(right);
-      rosterList.appendChild(row);
+    // Fast path: patch existing row text nodes in place when squad member IDs are unchanged
+    let canPatchInPlace = rosterRowCache.length === members.length;
+    if (canPatchInPlace) {
+      for (let i = 0; i < members.length; i++) {
+        if (rosterRowCache[i].id !== members[i].id) {
+          canPatchInPlace = false;
+          break;
+        }
+      }
     }
 
-    if (state.teamCode && members.length === 1) {
-      const hint = document.createElement('div');
-      hint.className = 'sotd-esp-roster-empty';
-      hint.textContent = `Awaiting human teammates on ${state.teamCode}. Share your Copy Link (?team=${state.teamCode}&esports=1) so squadmates spawn with the matching red human badge.`;
-      rosterList.appendChild(hint);
+    if (canPatchInPlace) {
+      for (let i = 0; i < members.length; i++) {
+        const member = members[i];
+        const cached = rosterRowCache[i];
+        const metaText = buildMemberMetaText(member);
+        const statsText = `${member.kills}K · ${member.objectives}O`;
+        const badgeLabel = member.isLocal ? 'HUMAN · YOU' : 'HUMAN';
+
+        if (cached.name !== member.name) {
+          cached.name = member.name;
+          cached.nameEl.textContent = member.name;
+        }
+        if (cached.meta !== metaText) {
+          cached.meta = metaText;
+          cached.metaEl.textContent = metaText;
+        }
+        if (cached.stats !== statsText) {
+          cached.stats = statsText;
+          cached.statsEl.textContent = statsText;
+        }
+        if (cached.badge !== badgeLabel) {
+          cached.badge = badgeLabel;
+          cached.badgeText.textContent = badgeLabel;
+        }
+      }
+
+      if (renderedCache.rosterHint !== nextHintText) {
+        renderedCache.rosterHint = nextHintText;
+        if (nextHintText) {
+          if (!rosterHintEl) {
+            rosterHintEl = document.createElement('div');
+            rosterHintEl.className = 'sotd-esp-roster-empty';
+            rosterList.appendChild(rosterHintEl);
+          }
+          rosterHintEl.textContent = nextHintText;
+        } else if (rosterHintEl) {
+          if (rosterHintEl.parentNode === rosterList) {
+            rosterList.removeChild(rosterHintEl);
+          }
+          rosterHintEl = null;
+        }
+      }
+      return;
     }
+
+    // Structural rebuild using a DocumentFragment for a single DOM commit
+    rosterRowCache.length = 0;
+    rosterHintEl = null;
+    const frag = document.createDocumentFragment();
+
+    for (let i = 0; i < members.length; i++) {
+      const member = members[i];
+      const metaText = buildMemberMetaText(member);
+      const statsText = `${member.kills}K · ${member.objectives}O`;
+      const badgeLabel = member.isLocal ? 'HUMAN · YOU' : 'HUMAN';
+      const entry = createRosterRow(member, metaText, statsText, badgeLabel);
+      rosterRowCache.push(entry);
+      frag.appendChild(entry.row);
+    }
+
+    renderedCache.rosterHint = nextHintText;
+    if (nextHintText) {
+      rosterHintEl = document.createElement('div');
+      rosterHintEl.className = 'sotd-esp-roster-empty';
+      rosterHintEl.textContent = nextHintText;
+      frag.appendChild(rosterHintEl);
+    }
+
+    rosterList.textContent = '';
+    rosterList.appendChild(frag);
   }
 
   function renderUI() {
     // Trigger button state
     triggerBtn.classList.toggle('is-esports-on', state.esportsMode);
     if (state.teamCode) {
-      triggerChip.textContent = state.teamCode;
+      setCachedText(triggerChip, 'triggerChip', state.teamCode);
       triggerChip.classList.remove('is-empty');
     } else if (state.esportsMode) {
-      triggerChip.textContent = 'LIVE';
+      setCachedText(triggerChip, 'triggerChip', 'LIVE');
       triggerChip.classList.remove('is-empty');
     } else {
-      triggerChip.textContent = '';
+      setCachedText(triggerChip, 'triggerChip', '');
       triggerChip.classList.add('is-empty');
     }
 
     // HUD badge visibility
     hudBadge.classList.toggle('is-visible', state.esportsMode);
     if (state.teamCode) {
-      hudTeamPill.textContent = state.teamCode;
+      setCachedText(hudTeamPill, 'hudTeamPill', state.teamCode);
       hudTeamPill.style.display = 'inline-flex';
     } else {
       hudTeamPill.style.display = 'none';
@@ -1434,10 +1591,12 @@ export function createEsportsLobby(containerEl, onConfigChange) {
 
     // Team section
     const previewCode = sanitizeTeamCode(codeInput.value) || state.teamCode || 'LOOP-07';
-    linkPreviewCode.textContent = `?team=${previewCode}&esports=1`;
-    teamActiveStatus.textContent = state.teamCode
-      ? `Active Squad: ${state.teamCode}`
-      : 'Not in a team';
+    setCachedText(linkPreviewCode, 'linkPreview', `?team=${previewCode}&esports=1`);
+    setCachedText(
+      teamActiveStatus,
+      'teamActiveStatus',
+      state.teamCode ? `Active Squad: ${state.teamCode}` : 'Not in a team'
+    );
 
     renderClockAndStats();
     renderRoster();
@@ -1498,46 +1657,130 @@ export function createEsportsLobby(containerEl, onConfigChange) {
     emitConfigChange();
   }
 
+  function hasExternalRosterChanged(prev, next) {
+    if (prev === next) return false;
+    if (!Array.isArray(prev) || !Array.isArray(next)) return true;
+    if (prev.length !== next.length) return true;
+    for (let i = 0; i < next.length; i++) {
+      const a = prev[i];
+      const b = next[i];
+      if (a === b) continue;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return true;
+      if (
+        a.id !== b.id ||
+        a.name !== b.name ||
+        a.role !== b.role ||
+        a.kills !== b.kills ||
+        a.objectives !== b.objectives ||
+        a.captures !== b.captures ||
+        a.zone !== b.zone ||
+        a.weapon !== b.weapon ||
+        a.isLocal !== b.isLocal ||
+        a.isHuman !== b.isHuman
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function updateScoreboard(stats) {
     if (!stats || typeof stats !== 'object') return;
 
+    let statsChanged = false;
+    let clockChanged = false;
+    let rosterChanged = false;
+    let peerStateChanged = false;
+
     if (typeof stats.kills === 'number' && Number.isFinite(stats.kills)) {
-      state.kills = Math.max(0, Math.floor(stats.kills));
+      const nextKills = Math.max(0, Math.floor(stats.kills));
+      if (nextKills !== state.kills) {
+        state.kills = nextKills;
+        statsChanged = true;
+        rosterChanged = true;
+        peerStateChanged = true;
+      }
     }
     if (typeof stats.deaths === 'number' && Number.isFinite(stats.deaths)) {
-      state.deaths = Math.max(0, Math.floor(stats.deaths));
+      const nextDeaths = Math.max(0, Math.floor(stats.deaths));
+      if (nextDeaths !== state.deaths) {
+        state.deaths = nextDeaths;
+      }
     }
     const objVal = stats.objectives ?? stats.captures ?? stats.score;
     if (typeof objVal === 'number' && Number.isFinite(objVal)) {
-      state.objectives = Math.max(0, Math.floor(objVal));
+      const nextObjectives = Math.max(0, Math.floor(objVal));
+      if (nextObjectives !== state.objectives) {
+        state.objectives = nextObjectives;
+        statsChanged = true;
+        rosterChanged = true;
+        peerStateChanged = true;
+      }
     }
-    if (typeof stats.zone === 'string' && stats.zone.trim()) {
-      state.zone = stats.zone.trim();
+    if (typeof stats.zone === 'string' && stats.zone !== state.zone) {
+      const nextZone = stats.zone.trim();
+      if (nextZone && nextZone !== state.zone) {
+        state.zone = nextZone;
+        rosterChanged = true;
+        peerStateChanged = true;
+      }
+    }
+    if (typeof stats.weapon === 'string' && stats.weapon !== state.weapon) {
+      const nextWeapon = stats.weapon.trim();
+      if (nextWeapon && nextWeapon !== state.weapon) {
+        state.weapon = nextWeapon;
+        rosterChanged = true;
+        peerStateChanged = true;
+      }
     }
 
     const clockVal = stats.matchTime ?? stats.elapsedSec ?? stats.clockSec;
-    if (typeof clockVal === 'number' && Number.isFinite(clockVal)) {
-      state.matchSeconds = Math.max(0, Math.floor(clockVal));
+    const hasClockVal = typeof clockVal === 'number' && Number.isFinite(clockVal);
+    if (hasClockVal) {
+      const nextMatchSeconds = Math.max(0, Math.floor(clockVal));
       state.externalClockSynced = true;
+      if (nextMatchSeconds !== state.matchSeconds) {
+        state.matchSeconds = nextMatchSeconds;
+        clockChanged = true;
+      }
     }
 
     const weaponVal = stats.nextPowerWeaponSec ?? stats.weaponTimerSec;
     if (typeof weaponVal === 'number' && Number.isFinite(weaponVal)) {
-      state.nextPowerWeaponSec = Math.max(0, Math.floor(weaponVal));
-    } else if (state.externalClockSynced) {
+      const nextPowerWeaponSec = Math.max(0, Math.floor(weaponVal));
+      if (nextPowerWeaponSec !== state.nextPowerWeaponSec) {
+        state.nextPowerWeaponSec = nextPowerWeaponSec;
+        clockChanged = true;
+      }
+    } else if (state.externalClockSynced && hasClockVal) {
       const cycle = TOURNAMENT_WEAPON_TIMERS.powerWeaponSec;
       const rem = cycle - (state.matchSeconds % cycle);
-      state.nextPowerWeaponSec = rem === cycle ? cycle : rem;
+      const nextPowerWeaponSec = rem === cycle ? cycle : rem;
+      if (nextPowerWeaponSec !== state.nextPowerWeaponSec) {
+        state.nextPowerWeaponSec = nextPowerWeaponSec;
+        clockChanged = true;
+      }
     }
 
     const incomingRoster = stats.roster || stats.squad || stats.teammates || stats.players;
-    if (Array.isArray(incomingRoster)) {
+    if (Array.isArray(incomingRoster) && hasExternalRosterChanged(state.externalRoster, incomingRoster)) {
       state.externalRoster = incomingRoster;
+      rosterChanged = true;
     }
 
-    renderClockAndStats();
-    renderRoster();
-    broadcastPeer('heartbeat');
+    if (!statsChanged && !clockChanged && !rosterChanged) {
+      return;
+    }
+
+    if (statsChanged || clockChanged) {
+      renderClockAndStats();
+    }
+    if (rosterChanged) {
+      renderRoster();
+    }
+    if (peerStateChanged) {
+      broadcastPeer('heartbeat');
+    }
   }
 
   // --- Event Listeners ---
@@ -1565,7 +1808,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
       codeInput.value = cleaned;
     }
     const previewCode = sanitizeTeamCode(cleaned) || state.teamCode || 'LOOP-07';
-    linkPreviewCode.textContent = `?team=${previewCode}&esports=1`;
+    setCachedText(linkPreviewCode, 'linkPreview', `?team=${previewCode}&esports=1`);
   });
 
   codeInput.addEventListener('keydown', (ev) => {
@@ -1588,7 +1831,7 @@ export function createEsportsLobby(containerEl, onConfigChange) {
   generateBtn.addEventListener('click', () => {
     const fresh = generateTeamCode();
     codeInput.value = fresh;
-    linkPreviewCode.textContent = `?team=${fresh}&esports=1`;
+    setCachedText(linkPreviewCode, 'linkPreview', `?team=${fresh}&esports=1`);
     codeInput.focus();
   });
 

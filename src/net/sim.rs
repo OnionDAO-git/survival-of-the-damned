@@ -3,34 +3,21 @@
 use bevy::prelude::*;
 use sotd_shared::{
     combat,
-    downed::CRAWL_SPEED,
     map::WorldMap,
-    movement::{MoveState, PlayerInput, step_drop, step_player},
+    movement::{MoveState, MovementModifiers, PlayerInput, step_drop, step_player_modified},
     protocol::PlayerState,
 };
 
 /// Advances `state` by one tick for a player in `player_state`. No-op for Dead/Spectating.
-pub(super) fn step(state: &mut MoveState, input: &PlayerInput, player_state: PlayerState, healing_channel: bool, dt: f32, map: &WorldMap) {
+pub(super) fn step(state: &mut MoveState, input: &PlayerInput, player_state: PlayerState, modifiers: MovementModifiers, dt: f32, map: &WorldMap) {
     match player_state {
         PlayerState::Dropping => {
-            step_drop(state, input, dt, map);
+            modifiers.constrain(state, input);
+            step_drop(state, &modifiers.input(*input), dt, map);
+            modifiers.constrain(state, input);
         }
         PlayerState::Alive | PlayerState::Lobby | PlayerState::Downed => {
-            let mut input = *input;
-            let speed_scale = if player_state == PlayerState::Downed { CRAWL_SPEED / 5.0 } else if healing_channel { 0.8 } else { 1.0 };
-            if speed_scale < 1.0 {
-                if input.move_dir.length_squared() > 1.0 {
-                    input.move_dir = input.move_dir.normalize();
-                }
-                input.move_dir *= speed_scale;
-            }
-            if player_state == PlayerState::Downed {
-                input.sprint = false;
-                input.jump = false;
-            } else if healing_channel {
-                input.sprint = false;
-            }
-            step_player(state, &input, dt, map)
+            step_player_modified(state, input, modifiers, dt, map)
         }
         PlayerState::Dead | PlayerState::Spectating => {}
     }

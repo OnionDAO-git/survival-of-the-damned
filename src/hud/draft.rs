@@ -13,6 +13,7 @@ use sotd_shared::{
 struct Board;
 #[derive(Component)]
 enum Field {
+    Arena,
     Turn,
     Order,
     Gate(u8),
@@ -84,6 +85,7 @@ fn spawn(mut commands: Commands) {
         .with_children(|p| {
             p.spawn(label("CROWNFALL CIRCUIT     /     LAUNCH CONTROL", 13., ACCENT));
             p.spawn(label("TRIBUTE GATE DRAFT", 32., WHITE));
+            p.spawn((Field::Arena, label("", 19., WHITE)));
             p.spawn((Field::Turn, label("", 19., AMBER)));
             p.spawn((Node {
                 width: vmin(62),
@@ -193,6 +195,7 @@ fn update(
     }
     for (field, mut text, mut color) in &mut fields {
         match *field {
+            Field::Arena => set_text(&mut text, format!("FINAL ARENA   /   {}", b.final_arena)),
             Field::Turn => {
                 let line = if mine {
                     format!("YOUR PICK   /   ← → SELECT   ·   ENTER LOCKS GATE {:02}", *cursor + 1)

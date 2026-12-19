@@ -68,6 +68,8 @@ pub struct WorldMap {
     pub seed: u64,
     pub obstacles: Vec<Obstacle>,
     pub landmarks: Vec<Landmark>,
+    /// First generated wasteland crater; kept outside the normal random loot anchor pool.
+    pub ground_zero: Vec2,
     pub prefabs: Vec<PrefabPlacement>,
     /// Collision proxies rendered via `prefabs`, not standalone obstacles.
     pub prefab_obstacles: std::ops::Range<usize>,
@@ -409,8 +411,10 @@ impl WorldMap {
         }
 
         // ---- Wasteland crater rings ----
-        for _ in 0..14 {
+        let mut ground_zero = Vec2::ZERO;
+        for i in 0..14 {
             let c = sample_outer(&mut rng, Biome::Wasteland);
+            if i == 0 { ground_zero = c; }
             let ring = rng.range_f32(5.0, 9.0);
             let n = rng.range_u32(8, 13);
             let a0 = rng.range_f32(0.0, std::f32::consts::TAU);
@@ -429,7 +433,7 @@ impl WorldMap {
         Self::scatter(&mut b, &mut rng, Biome::Desert, 380, 5000);
         Self::scatter(&mut b, &mut rng, Biome::Wasteland, 380, 5000);
 
-        WorldMap { seed, obstacles: b.obstacles, landmarks, prefabs, prefab_obstacles, grid: b.grid }
+        WorldMap { seed, obstacles: b.obstacles, landmarks, ground_zero, prefabs, prefab_obstacles, grid: b.grid }
     }
 
     fn scatter(b: &mut Builder, rng: &mut SplitMix64, biome: Biome, target: usize, attempts: usize) {
@@ -607,7 +611,7 @@ impl WorldMap {
             let (mn, mx) = o.shape.footprint_aabb();
             grid.insert(i as u32, mn, mx);
         }
-        WorldMap { seed, obstacles, landmarks, prefabs: Vec::new(), prefab_obstacles: 0..0, grid }
+        WorldMap { seed, obstacles, landmarks, ground_zero: Vec2::ZERO, prefabs: Vec::new(), prefab_obstacles: 0..0, grid }
     }
 
     /// Indices of obstacles whose XZ footprint may overlap the circle (from the grid, may include

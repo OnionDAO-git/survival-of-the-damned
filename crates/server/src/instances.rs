@@ -11,7 +11,12 @@ use std::{
 
 const MAX_MATCHES: usize = 8;
 const MAX_BOTS: usize = 64;
-const MAX_LIFETIME: Duration = Duration::from_secs(90 * 60);
+const STANDARD_LIFETIME: Duration = Duration::from_secs(90 * 60);
+// Private workers always run the competitive clock at 1x. Mirror endgame's
+// 740s regulation + 60s overtime and series::intermission's 16s break.
+const GAME_CAP_SECS: u64 = 740 + 60;
+const INTERMISSION_SECS: u64 = 16;
+const LAUNCH_BUFFER_SECS: u64 = 5 * 60; // admissions, countdown, final results and tick slack
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -23,9 +28,33 @@ pub(crate) struct Instances {
 struct Instance {
     port: u16,
     started: Instant,
+    lifetime: Duration,
     worker: Child,
     bots: Option<Child>,
     bot_count: usize,
+}
+
+fn worker_lifetime(games: u32, draft_secs: u8) -> Duration {
+    // Single, non-Circuit and legacy out-of-range environment configurations
+    // keep their existing limit. Never multiply by an unbounded env value.
+    if !(2..=10).contains(&games) {
+        return STANDARD_LIFETIME;
+    }
+    let n = u64::from(games);
+    Duration::from_secs(LAUNCH_BUFFER_SECS + n * (GAME_CAP_SECS + u64::from(draft_secs.clamp(1, 60)))
+        + (n - 1) * INTERMISSION_SECS)
+}
+
+fn configure_series(command: &mut Command, mode: &str, series: Option<crate::rooms::RoomSeries>) -> Duration {
+    if mode != "esports" {
+        return STANDARD_LIFETIME;
+    }
+    if let Some(series) = series {
+        command.env("SOTD_SERIES_LENGTH", series.games.to_string())
+            .env("SOTD_SERIES_FINALS", if series.finals { "1" } else { "0" });
+    }
+    let plan = series.unwrap_or_else(crate::rooms::RoomSeries::inherited);
+    worker_lifetime(plan.games, crate::env_var("SOTD_DRAFT_SECONDS", 60u8))
 }
 
 impl Instances {
@@ -52,6 +81,7 @@ impl Instances {
 
         // Inherit SOTD_TLS_PROXY: the public proxy terminates TLS for private games too.
         let mut command = Command::new(&exe);
+        let lifetime = configure_series(&mut command, &launch.mode, launch.series);
         command
             .env_remove("SOTD_ROOM_MANIFEST")
             .env_remove("SOTD_BOT_ROOM_CLAIMS")
@@ -73,6 +103,7 @@ impl Instances {
         let mut instance = Instance {
             port,
             started: Instant::now(),
+            lifetime,
             worker,
             bots: None,
             bot_count: launch.bots,
@@ -114,7 +145,7 @@ impl Instances {
     pub fn reap(&mut self) -> Vec<u16> {
         let mut finished = Vec::new();
         self.active.retain_mut(|instance| {
-            if instance.started.elapsed() >= MAX_LIFETIME
+            if instance.started.elapsed() >= instance.lifetime
                 || !matches!(instance.worker.try_wait(), Ok(None))
             {
                 finished.push(instance.port);
@@ -155,6 +186,45 @@ impl Drop for Instance {
         for child in self.bots.iter_mut().chain([&mut self.worker]) {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rooms::RoomSeries;
+
+    #[test]
+    fn worker_lifetime_covers_scheduled_rounds_but_is_always_bounded() {
+        assert_eq!(worker_lifetime(2, 30).as_secs(), 300 + 2 * (30 + 800) + 16);
+        assert_eq!(worker_lifetime(6, 60).as_secs(), 5540);
+        assert_eq!(worker_lifetime(10, 255).as_secs(), 9044);
+        for games in [0, 1, 11, u32::MAX] {
+            assert_eq!(worker_lifetime(games, 60), STANDARD_LIFETIME);
+        }
+    }
+
+    #[test]
+    fn worker_overrides_both_series_vars_only_for_explicit_circuit_plan() {
+        for (mode, plan) in [
+            ("classic", None), ("esports", None),
+            ("esports", Some(RoomSeries { games: 1, finals: false })),
+            ("esports", Some(RoomSeries { games: 8, finals: true })),
+        ] {
+            let mut command = Command::new("unused");
+            let lifetime = configure_series(&mut command, mode, plan);
+            let vars: std::collections::HashMap<_,_> = command.get_envs()
+                .map(|(k,v)| (k.to_str().unwrap(), v.unwrap().to_str().unwrap())).collect();
+            if let Some(plan) = plan {
+                assert_eq!(vars["SOTD_SERIES_LENGTH"], plan.games.to_string());
+                assert_eq!(vars["SOTD_SERIES_FINALS"], if plan.finals { "1" } else { "0" });
+            } else {
+                assert!(vars.is_empty());
+            }
+            if mode != "esports" {
+                assert_eq!(lifetime, STANDARD_LIFETIME);
+            }
         }
     }
 }

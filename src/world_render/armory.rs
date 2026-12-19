@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use sotd_shared::weapons::WeaponKind;
 
-use super::{RenderKit, weapon_index};
+use super::kit::{RenderKit, weapon_index};
 
 pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, kind: WeaponKind, pose: Transform) -> Entity {
     use WeaponKind::*;
@@ -28,15 +28,21 @@ pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, ki
         (Mesh3d(kit.cylinder.clone()), MeshMaterial3d(mat.clone()), tr, ChildOf(root))
     };
 
-    let trim = if matches!(kind, Smg | Rifle | RocketLauncher) { steel } else { wood };
+    let trim = if matches!(kind, Smg | Rifle) { steel } else { wood };
     commands.spawn(block(trim, -0.085, -0.025, 0.078, 0.19, 0.095, 0.30));
-    if matches!(kind, Shotgun | HeavyShotgun | Rifle | Sniper | RailSniper) {
+    if matches!(kind, Shotgun | Rifle | Sniper | RailSniper | HeavyShotgun | TacticalDmr | IncendiaryHeavy) {
         commands.spawn(block(trim, -0.015, -0.16, 0.092, 0.12, 0.32, 0.21));
         commands.spawn(block(steel, -0.045, -0.32, 0.10, 0.16, 0.035, 0.0));
         commands.spawn(block(steel, 0.025, 0.12, 0.105, 0.13, 0.34, 0.0));
         commands.spawn(block(accent, 0.025, 0.25, 0.113, 0.14, 0.045, 0.0));
     }
     match kind {
+        CompoundBow => {
+            commands.spawn(block(wood, 0., 0.14, 0.07, 0.7, 0.065, 0.));
+            commands.spawn(block(accent, 0.35, 0.20, 0.08, 0.22, 0.055, -0.5));
+            commands.spawn(block(accent, -0.35, 0.20, 0.08, 0.22, 0.055, 0.5));
+            commands.spawn(block(steel, 0., 0.30, 0.012, 0.85, 0.012, 0.));
+        }
         Pistol => {
             commands.spawn(block(steel, 0.035, 0.06, 0.082, 0.11, 0.22, 0.0));
             commands.spawn(pipe(accent, 0.025, 0.04, 0.155, 0.077));
@@ -50,6 +56,11 @@ pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, ki
             commands.spawn(pipe(steel, 0.045, 0.28, 0.48, 0.058));
             commands.spawn(pipe(accent, 0.045, 0.32, 0.36, 0.062));
         }
+        RocketLauncher => {
+            commands.spawn(pipe(steel, 0.1,-0.31,0.67,0.12));
+            commands.spawn(pipe(accent, 0.1,0.56,0.7,0.135));
+            commands.spawn(block(steel,0.25,0.12,0.06,0.14,0.09,0.0));
+        }
         Shotgun | HeavyShotgun => {
             commands.spawn(pipe(steel, 0.055, 0.28, 0.78, 0.043));
             commands.spawn(pipe(steel, -0.025, 0.28, 0.69, 0.032));
@@ -58,8 +69,12 @@ pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, ki
                 commands.spawn(block(steel, -0.045, forward, 0.13, 0.105, 0.018, 0.0));
             }
             commands.spawn(pipe(accent, 0.055, 0.71, 0.74, 0.049));
+            if kind == HeavyShotgun {
+                commands.spawn(block(accent, 0.045, 0.54, 0.16, 0.15, 0.31, 0.0));
+                commands.spawn(pipe(steel, 0.055, 0.69, 0.82, 0.08));
+            }
         }
-        Rifle => {
+        Rifle | IncendiaryHeavy => {
             commands.spawn(block(steel, -0.13, 0.19, 0.088, 0.23, 0.12, -0.24));
             commands.spawn(block(accent, -0.22, 0.212, 0.095, 0.04, 0.13, -0.24));
             commands.spawn(pipe(steel, 0.04, 0.28, 0.65, 0.035));
@@ -69,7 +84,7 @@ pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, ki
             }
             commands.spawn(block(steel, 0.125, 0.065, 0.07, 0.085, 0.08, 0.0));
         }
-        Sniper | RailSniper => {
+        Sniper | RailSniper | TacticalDmr => {
             commands.spawn(pipe(steel, 0.045, 0.28, 0.94, 0.037));
             commands.spawn(block(wood, -0.015, 0.39, 0.098, 0.085, 0.22, 0.0));
             commands.spawn(pipe(steel, 0.045, 0.85, 0.96, 0.058));
@@ -78,12 +93,11 @@ pub(super) fn spawn(commands: &mut Commands, kit: &RenderKit, parent: Entity, ki
             commands.spawn(pipe(steel, 0.18, -0.07, 0.30, 0.048));
             commands.spawn(pipe(steel, 0.18, 0.22, 0.32, 0.075));
             commands.spawn(pipe(accent, 0.18, 0.315, 0.325, 0.065));
-        }
-        RocketLauncher => {
-            commands.spawn(pipe(steel, 0.045, 0.12, 0.82, 0.105));
-            commands.spawn(pipe(accent, 0.045, 0.32, 0.72, 0.12));
-            commands.spawn(block(steel, -0.10, 0.36, 0.14, 0.20, 0.18, 0.0));
-            commands.spawn(block(accent, 0.14, 0.20, 0.18, 0.06, 0.10, 0.0));
+            if kind == RailSniper {
+                for start in [0.45, 0.58, 0.71] {
+                    commands.spawn(pipe(&kit.port_light, 0.045, start, start + 0.045, 0.068));
+                }
+            }
         }
     }
     root

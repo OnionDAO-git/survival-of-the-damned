@@ -104,7 +104,7 @@ pub fn fuzz_with_radius(p: Vec2, radius: f32) -> Vec2 {
     let cell_size = radius * 1.2;
     let center = (p / cell_size).floor() * cell_size + Vec2::splat(cell_size * 0.5);
     if center.distance_squared(p) < 1. {
-        center + Vec2::X * 0.5
+        center + Vec2::X * 2.
     } else {
         center
     }
@@ -114,9 +114,10 @@ pub fn in_range(source: Vec2, listener: Vec2, radius: f32) -> bool {
 }
 pub fn noise_radius(w: WeaponKind) -> f32 {
     match w {
-        WeaponKind::Sniper | WeaponKind::Shotgun => 60.,
-        WeaponKind::HeavyShotgun => 60.,
-        WeaponKind::RailSniper | WeaponKind::RocketLauncher => 100.,
+        WeaponKind::CompoundBow => 0.,
+        WeaponKind::TacticalDmr => 40.,
+        WeaponKind::IncendiaryHeavy => 60.,
+        WeaponKind::RailSniper | WeaponKind::HeavyShotgun | WeaponKind::RocketLauncher | WeaponKind::Sniper | WeaponKind::Shotgun => 60.,
         WeaponKind::Pistol | WeaponKind::Rifle => 40.,
         WeaponKind::Smg => 30.,
     }
@@ -355,6 +356,11 @@ mod tests {
             let p = Vec2::splat(i as f32);
             assert!(p.distance(fuzz_with_radius(p, FUZZ_RADIUS)) <= FUZZ_RADIUS);
             assert!(p.distance(fuzz_with_radius(p, TIGHT_FUZZ_RADIUS)) <= TIGHT_FUZZ_RADIUS);
+        }
+        // A point just off a cell center must not equal the displaced public ping.
+        for radius in [FUZZ_RADIUS, TIGHT_FUZZ_RADIUS] {
+            let p = Vec2::splat(radius * 0.6) + Vec2::X * 0.5;
+            assert!((1.0..=radius).contains(&p.distance(fuzz_with_radius(p, radius))));
         }
     }
 

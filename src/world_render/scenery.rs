@@ -5,10 +5,15 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::gltf::GltfAssetLabel;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sotd_shared::consts::{MAP_HALF, RIVER_OUTER};
 use sotd_shared::map::{Biome, Obstacle, ObstacleKind as K, Shape, WorldMap, biome_at};
 use sotd_shared::rng::SplitMix64;
+
+/// Flat ground decals, road tiles, junctions, and low non-silhouette clutter below this
+/// height skip directional shadow-map rendering.
+const MIN_SHADOW_CASTER_HEIGHT: f32 = 0.5;
 
 pub(super) struct Scenery<'a> {
     root: Entity,
@@ -30,32 +35,63 @@ pub(super) fn spawn<'a>(
         root,
         server,
         material,
-        meshes: HashMap::new(),
+        meshes: HashMap::with_capacity(96),
         compound_parts: vec![false; map.obstacles.len()],
         entities: 0,
     };
     scenery.landmarks(commands, map);
     scenery.compound_parts[map.prefab_obstacles.clone()].fill(true);
+    let mut last_mesh: Option<(&'static str, Handle<Mesh>)> = None;
     for p in &map.prefabs {
-        scenery.place(commands, p.name, p.base, p.size, p.turns as f32 * FRAC_PI_2);
+        let mesh = match &last_mesh {
+            Some((name, handle)) if *name == p.name => handle.clone(),
+            _ => {
+                let handle = scenery.mesh(p.name);
+                last_mesh = Some((p.name, handle.clone()));
+                handle
+            }
+        };
+        scenery.spawn_mesh(commands, mesh, p.base, p.size, p.turns as f32 * FRAC_PI_2, p.size.y > MIN_SHADOW_CASTER_HEIGHT);
     }
     scenery.ground_details(commands, map);
     scenery
 }
 
 impl Scenery<'_> {
-    fn place(&mut self, commands: &mut Commands, name: &'static str, base: Vec3, size: Vec3, yaw: f32) {
-        let mesh = self.meshes.entry(name).or_insert_with(|| {
-            let label = GltfAssetLabel::Primitive { mesh: 0, primitive: 0 };
-            self.server.load(label.from_asset(format!("world/{name}.glb")))
-        });
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(self.material.clone()),
-            Transform::from_translation(base).with_scale(size).with_rotation(Quat::from_rotation_y(yaw)),
-            ChildOf(self.root),
-        ));
+    fn mesh(&mut self, name: &'static str) -> Handle<Mesh> {
+        if let Some(handle) = self.meshes.get(name) {
+            return handle.clone();
+        }
+        let label = GltfAssetLabel::Primitive { mesh: 0, primitive: 0 };
+        let handle = self.server.load(label.from_asset(format!("world/{name}.glb")));
+        self.meshes.insert(name, handle.clone());
+        handle
+    }
+
+    fn spawn_mesh(&mut self, commands: &mut Commands, mesh: Handle<Mesh>, base: Vec3, size: Vec3, yaw: f32, cast_shadows: bool) {
+        let transform = Transform::from_translation(base).with_scale(size).with_rotation(Quat::from_rotation_y(yaw));
+        if cast_shadows {
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(self.material.clone()),
+                transform,
+                ChildOf(self.root),
+            ));
+        } else {
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(self.material.clone()),
+                transform,
+                NotShadowCaster,
+                ChildOf(self.root),
+            ));
+        }
         self.entities += 1;
+    }
+
+    fn place(&mut self, commands: &mut Commands, name: &'static str, base: Vec3, size: Vec3, yaw: f32) {
+        let mesh = self.mesh(name);
+        self.spawn_mesh(commands, mesh, base, size, yaw, size.y > MIN_SHADOW_CASTER_HEIGHT);
     }
 
     fn landmarks(&mut self, commands: &mut Commands, map: &WorldMap) {
@@ -161,7 +197,7 @@ impl Scenery<'_> {
                 self.place_directional(commands, name, base, size, hash, false);
                 return true;
             }
-            K::Crate if o.biome == Biome::Wasteland && hash % 5 == 0 => {
+            K::Crate if o.biome == Biome::Wasteland && hash.is_multiple_of(5) => {
                 // Grow through existing cover; retain the crate at its base.
                 self.place(commands, "dead-tree", base, Vec3::new(3., 7., 2.), yaw);
                 return false;
@@ -184,14 +220,17 @@ impl Scenery<'_> {
             (Biome::Wasteland, "crater", Vec3::new(10., 0.18, 10.), 12),
             (Biome::Wasteland, "radioactive-puddle", Vec3::new(5., 0.08, 5.), 18),
         ] {
+            let clear = size.x * 0.5;
+            let min_r_sq = (RIVER_OUTER + clear) * (RIVER_OUTER + clear);
+            let mut mesh: Option<Handle<Mesh>> = None;
             let mut placed = 0;
             for _ in 0..400 {
                 let p = Vec2::new(rng.range_f32(-MAP_HALF, MAP_HALF), rng.range_f32(-MAP_HALF, MAP_HALF));
-                let clear = size.x * 0.5;
-                if biome_at(p) != biome || p.length() < RIVER_OUTER + clear || super::surface::near_town(p) || !map.is_open_spot(p, clear) {
+                if biome_at(p) != biome || p.length_squared() < min_r_sq || super::surface::near_town(p) || !map.is_open_spot(p, clear) {
                     continue;
                 }
-                self.place(commands, name, p.extend(0.01).xzy(), size, rng.range_f32(0., TAU));
+                let handle = mesh.get_or_insert_with(|| self.mesh(name)).clone();
+                self.spawn_mesh(commands, handle, p.extend(0.01).xzy(), size, rng.range_f32(0., TAU), false);
                 placed += 1;
                 if placed >= count {
                     break;

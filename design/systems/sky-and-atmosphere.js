@@ -49,6 +49,8 @@ const MOOD_PRESETS = {
   },
 };
 
+const STAR_PALETTE_HEX = ['#ffffff', '#dbeafe', '#bfdbfe', '#fef3c7', '#e0f2fe'];
+
 function createSeededRandom(seed) {
   let state = seed >>> 0;
   return function next() {
@@ -78,9 +80,19 @@ function createRadialTexture(THREE, size, stops) {
   return texture;
 }
 
+function colorsClose(a, b) {
+  return (
+    Math.abs(a.r - b.r) +
+    Math.abs(a.g - b.g) +
+    Math.abs(a.b - b.b)
+  ) < 3e-4;
+}
+
 export function buildAtmosphere(THREE, scene) {
   const group = new THREE.Group();
   group.name = 'sky-and-atmosphere';
+  group.matrixAutoUpdate = false;
+  group.updateMatrix();
 
   const initial = MOOD_PRESETS.dusk;
 
@@ -119,26 +131,30 @@ export function buildAtmosphere(THREE, scene) {
     fog: false,
   });
 
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(235, 32, 18), skyMat);
+  const skyGeo = new THREE.SphereGeometry(235, 28, 16);
+  const skyDome = new THREE.Mesh(skyGeo, skyMat);
   skyDome.name = 'atmosphere-sky-dome';
   skyDome.renderOrder = -3;
+  skyDome.matrixAutoUpdate = false;
+  skyDome.updateMatrix();
   group.add(skyDome);
 
   // ---------------------------------------------------------
-  // 2. Crisp Starfield Dome (400 stars)
+  // 2. Crisp Starfield Dome (400 stars, zero per-star CPU loop)
   // ---------------------------------------------------------
   const STAR_COUNT = 400;
   const rand = createSeededRandom(90421);
   const starPositions = new Float32Array(STAR_COUNT * 3);
   const starColors = new Float32Array(STAR_COUNT * 3);
 
-  const starPalette = [
-    new THREE.Color('#ffffff'),
-    new THREE.Color('#dbeafe'),
-    new THREE.Color('#bfdbfe'),
-    new THREE.Color('#fef3c7'),
-    new THREE.Color('#e0f2fe'),
-  ];
+  const scratchColor = new THREE.Color();
+  const paletteRgb = new Float32Array(STAR_PALETTE_HEX.length * 3);
+  for (let i = 0; i < STAR_PALETTE_HEX.length; i++) {
+    scratchColor.set(STAR_PALETTE_HEX[i]);
+    paletteRgb[i * 3] = scratchColor.r;
+    paletteRgb[i * 3 + 1] = scratchColor.g;
+    paletteRgb[i * 3 + 2] = scratchColor.b;
+  }
 
   for (let i = 0; i < STAR_COUNT; i++) {
     // Upper hemisphere distribution, kept cleanly above horizon
@@ -149,16 +165,17 @@ export function buildAtmosphere(THREE, scene) {
     const cosPhi = minCos + v * (1 - minCos);
     const sinPhi = Math.sqrt(Math.max(0, 1 - cosPhi * cosPhi));
     const radius = 206 + rand() * 18;
+    const base = i * 3;
 
-    starPositions[i * 3] = Math.cos(theta) * sinPhi * radius;
-    starPositions[i * 3 + 1] = cosPhi * radius;
-    starPositions[i * 3 + 2] = Math.sin(theta) * sinPhi * radius;
+    starPositions[base] = Math.cos(theta) * sinPhi * radius;
+    starPositions[base + 1] = cosPhi * radius;
+    starPositions[base + 2] = Math.sin(theta) * sinPhi * radius;
 
-    const baseCol = starPalette[Math.floor(rand() * starPalette.length)];
+    const palOff = Math.floor(rand() * STAR_PALETTE_HEX.length) * 3;
     const brightness = 0.65 + rand() * 0.35;
-    starColors[i * 3] = baseCol.r * brightness;
-    starColors[i * 3 + 1] = baseCol.g * brightness;
-    starColors[i * 3 + 2] = baseCol.b * brightness;
+    starColors[base] = paletteRgb[palOff] * brightness;
+    starColors[base + 1] = paletteRgb[palOff + 1] * brightness;
+    starColors[base + 2] = paletteRgb[palOff + 2] * brightness;
   }
 
   const starGeo = new THREE.BufferGeometry();
@@ -187,17 +204,24 @@ export function buildAtmosphere(THREE, scene) {
   const starField = new THREE.Points(starGeo, starMat);
   starField.name = 'atmosphere-starfield';
   starField.renderOrder = -2;
+  starField.matrixAutoUpdate = false;
+  starField.updateMatrix();
   group.add(starField);
 
   // ---------------------------------------------------------
-  // 3. Subtle Moon / Sun Celestial Disc
+  // 3. Subtle Moon / Sun Celestial Disc (single shared CircleGeometry)
   // ---------------------------------------------------------
   const celestialGroup = new THREE.Group();
   celestialGroup.name = 'atmosphere-celestial-disc';
   const celestialAzimuthX = -68;
   const celestialAzimuthZ = -172;
   celestialGroup.position.set(celestialAzimuthX, initial.discY, celestialAzimuthZ);
+  celestialGroup.scale.setScalar(initial.discScale);
   celestialGroup.lookAt(0, 0, 0);
+  celestialGroup.matrixAutoUpdate = false;
+  celestialGroup.updateMatrix();
+
+  const unitCircleGeo = new THREE.CircleGeometry(1, 32);
 
   const discMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(initial.discColor),
@@ -206,8 +230,11 @@ export function buildAtmosphere(THREE, scene) {
     fog: false,
     depthWrite: false,
   });
-  const discMesh = new THREE.Mesh(new THREE.CircleGeometry(6.8, 32), discMat);
+  const discMesh = new THREE.Mesh(unitCircleGeo, discMat);
+  discMesh.scale.set(6.8, 6.8, 1);
   discMesh.renderOrder = -1;
+  discMesh.matrixAutoUpdate = false;
+  discMesh.updateMatrix();
   celestialGroup.add(discMesh);
 
   const haloTex = createRadialTexture(THREE, 64, [
@@ -226,9 +253,12 @@ export function buildAtmosphere(THREE, scene) {
     fog: false,
     depthWrite: false,
   });
-  const haloMesh = new THREE.Mesh(new THREE.CircleGeometry(19, 32), haloMat);
+  const haloMesh = new THREE.Mesh(unitCircleGeo, haloMat);
+  haloMesh.scale.set(19, 19, 1);
   haloMesh.position.z = -0.15;
   haloMesh.renderOrder = -1;
+  haloMesh.matrixAutoUpdate = false;
+  haloMesh.updateMatrix();
   celestialGroup.add(haloMesh);
 
   const coronaMat = new THREE.MeshBasicMaterial({
@@ -240,9 +270,12 @@ export function buildAtmosphere(THREE, scene) {
     fog: false,
     depthWrite: false,
   });
-  const coronaMesh = new THREE.Mesh(new THREE.CircleGeometry(34, 32), coronaMat);
+  const coronaMesh = new THREE.Mesh(unitCircleGeo, coronaMat);
+  coronaMesh.scale.set(34, 34, 1);
   coronaMesh.position.z = -0.3;
   coronaMesh.renderOrder = -1;
+  coronaMesh.matrixAutoUpdate = false;
+  coronaMesh.updateMatrix();
   celestialGroup.add(coronaMesh);
 
   group.add(celestialGroup);
@@ -254,7 +287,11 @@ export function buildAtmosphere(THREE, scene) {
   rimLight.name = 'atmosphere-rim-light';
   rimLight.position.set(-52, 42, -46);
   rimLight.castShadow = false;
+  rimLight.matrixAutoUpdate = false;
+  rimLight.updateMatrix();
   rimLight.target.position.set(0, 0, 0);
+  rimLight.target.matrixAutoUpdate = false;
+  rimLight.target.updateMatrix();
   group.add(rimLight);
   group.add(rimLight.target);
 
@@ -263,7 +300,7 @@ export function buildAtmosphere(THREE, scene) {
   }
 
   // ---------------------------------------------------------
-  // 5. Smooth Mood Transition State
+  // 5. Smooth Mood Transition State (zero-work fast path once settled)
   // ---------------------------------------------------------
   const target = {
     zenith: new THREE.Color(initial.zenith),
@@ -281,14 +318,28 @@ export function buildAtmosphere(THREE, scene) {
     rimIntensity: initial.rimIntensity,
   };
 
+  let activeMoodKey = 'dusk';
+  let moodSettled = true;
   let currentHaloOpacity = initial.haloOpacity;
   let currentCoronaOpacity = initial.coronaOpacity;
   let currentDiscY = initial.discY;
   let currentDiscScale = initial.discScale;
   let lastT = null;
+  let disposed = false;
+
+  function syncCelestialTransform() {
+    celestialGroup.position.set(celestialAzimuthX, currentDiscY, celestialAzimuthZ);
+    celestialGroup.scale.setScalar(currentDiscScale);
+    celestialGroup.updateMatrix();
+    celestialGroup.lookAt(0, 0, 0);
+    celestialGroup.updateMatrix();
+  }
 
   function setMood(moodKey) {
-    const preset = MOOD_PRESETS[moodKey] || MOOD_PRESETS.dusk;
+    const resolvedKey = MOOD_PRESETS[moodKey] ? moodKey : 'dusk';
+    if (resolvedKey === activeMoodKey && moodSettled) return;
+    activeMoodKey = resolvedKey;
+    const preset = MOOD_PRESETS[resolvedKey];
     target.zenith.set(preset.zenith);
     target.mid.set(preset.mid);
     target.horizon.set(preset.horizon);
@@ -302,48 +353,124 @@ export function buildAtmosphere(THREE, scene) {
     target.discScale = preset.discScale;
     target.rimColor.set(preset.rimColor);
     target.rimIntensity = preset.rimIntensity;
+    moodSettled = false;
   }
 
   function update(t) {
+    if (disposed) return;
     const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+    const isSameTime = lastT !== null && time === lastT;
     const rawDt = lastT === null ? 1 / 60 : time - lastT;
     lastT = time;
-    const dt = rawDt > 0 ? Math.min(rawDt, 0.1) : 1 / 60;
-    const alpha = 1 - Math.exp(-dt * 4.5);
 
-    // Smoothly interpolate sky dome gradient
-    skyUniforms.uZenithColor.value.lerp(target.zenith, alpha);
-    skyUniforms.uMidColor.value.lerp(target.mid, alpha);
-    skyUniforms.uHorizonColor.value.lerp(target.horizon, alpha);
+    if (!moodSettled) {
+      const dt = rawDt > 0 ? Math.min(rawDt, 0.1) : 1 / 60;
+      const alpha = 1 - Math.exp(-dt * 4.5);
 
-    // Smoothly interpolate starfield visibility & gently rotate
-    starMat.opacity += (target.starOpacity - starMat.opacity) * alpha;
-    starField.visible = starMat.opacity > 0.005;
-    starField.rotation.y = time * 0.008;
-    starField.rotation.z = Math.sin(time * 0.04) * 0.012;
+      // Smoothly interpolate sky dome gradient
+      skyUniforms.uZenithColor.value.lerp(target.zenith, alpha);
+      skyUniforms.uMidColor.value.lerp(target.mid, alpha);
+      skyUniforms.uHorizonColor.value.lerp(target.horizon, alpha);
 
-    // Smoothly interpolate celestial disc & halo
-    discMat.color.lerp(target.discColor, alpha);
-    discMat.opacity += (target.discOpacity - discMat.opacity) * alpha;
-    haloMat.color.lerp(target.haloColor, alpha);
-    coronaMat.color.lerp(target.haloColor, alpha);
+      // Smoothly interpolate starfield visibility
+      starMat.opacity += (target.starOpacity - starMat.opacity) * alpha;
+      starField.visible = starMat.opacity > 0.005;
 
-    currentHaloOpacity += (target.haloOpacity - currentHaloOpacity) * alpha;
-    currentCoronaOpacity += (target.coronaOpacity - currentCoronaOpacity) * alpha;
-    const pulse = 1 + Math.sin(time * 0.9) * 0.05;
-    haloMat.opacity = currentHaloOpacity * pulse;
-    coronaMat.opacity = currentCoronaOpacity * (1 + Math.sin(time * 0.6 + 1.1) * 0.06);
+      // Smoothly interpolate celestial disc & halo colors/opacities
+      discMat.color.lerp(target.discColor, alpha);
+      discMat.opacity += (target.discOpacity - discMat.opacity) * alpha;
+      haloMat.color.lerp(target.haloColor, alpha);
+      coronaMat.color.lerp(target.haloColor, alpha);
 
-    currentDiscY += (target.discY - currentDiscY) * alpha;
-    currentDiscScale += (target.discScale - currentDiscScale) * alpha;
-    celestialGroup.position.set(celestialAzimuthX, currentDiscY, celestialAzimuthZ);
-    celestialGroup.scale.setScalar(currentDiscScale);
-    celestialGroup.lookAt(0, 0, 0);
+      currentHaloOpacity += (target.haloOpacity - currentHaloOpacity) * alpha;
+      currentCoronaOpacity += (target.coronaOpacity - currentCoronaOpacity) * alpha;
 
-    // Smoothly interpolate cool rim light
-    rimLight.color.lerp(target.rimColor, alpha);
-    rimLight.intensity += (target.rimIntensity - rimLight.intensity) * alpha;
+      const prevDiscY = currentDiscY;
+      const prevDiscScale = currentDiscScale;
+      currentDiscY += (target.discY - currentDiscY) * alpha;
+      currentDiscScale += (target.discScale - currentDiscScale) * alpha;
+      if (
+        Math.abs(currentDiscY - prevDiscY) > 1e-5 ||
+        Math.abs(currentDiscScale - prevDiscScale) > 1e-5
+      ) {
+        syncCelestialTransform();
+      }
+
+      // Smoothly interpolate cool rim light
+      rimLight.color.lerp(target.rimColor, alpha);
+      rimLight.intensity += (target.rimIntensity - rimLight.intensity) * alpha;
+
+      // Snap cleanly & enter zero-overhead settled state once converged
+      if (
+        colorsClose(skyUniforms.uZenithColor.value, target.zenith) &&
+        colorsClose(skyUniforms.uMidColor.value, target.mid) &&
+        colorsClose(skyUniforms.uHorizonColor.value, target.horizon) &&
+        colorsClose(discMat.color, target.discColor) &&
+        colorsClose(haloMat.color, target.haloColor) &&
+        colorsClose(rimLight.color, target.rimColor) &&
+        Math.abs(starMat.opacity - target.starOpacity) < 1e-4 &&
+        Math.abs(discMat.opacity - target.discOpacity) < 1e-4 &&
+        Math.abs(currentHaloOpacity - target.haloOpacity) < 1e-4 &&
+        Math.abs(currentCoronaOpacity - target.coronaOpacity) < 1e-4 &&
+        Math.abs(currentDiscY - target.discY) < 1e-3 &&
+        Math.abs(currentDiscScale - target.discScale) < 1e-4 &&
+        Math.abs(rimLight.intensity - target.rimIntensity) < 1e-4
+      ) {
+        skyUniforms.uZenithColor.value.copy(target.zenith);
+        skyUniforms.uMidColor.value.copy(target.mid);
+        skyUniforms.uHorizonColor.value.copy(target.horizon);
+        starMat.opacity = target.starOpacity;
+        starField.visible = starMat.opacity > 0.005;
+        discMat.color.copy(target.discColor);
+        discMat.opacity = target.discOpacity;
+        haloMat.color.copy(target.haloColor);
+        coronaMat.color.copy(target.haloColor);
+        currentHaloOpacity = target.haloOpacity;
+        currentCoronaOpacity = target.coronaOpacity;
+        currentDiscY = target.discY;
+        currentDiscScale = target.discScale;
+        syncCelestialTransform();
+        rimLight.color.copy(target.rimColor);
+        rimLight.intensity = target.rimIntensity;
+        moodSettled = true;
+      }
+    } else if (isSameTime) {
+      return;
+    }
+
+    // Gently rotate starfield only while visible (zero work during daytime)
+    if (starField.visible) {
+      starField.rotation.y = time * 0.008;
+      starField.rotation.z = Math.sin(time * 0.04) * 0.012;
+      starField.updateMatrix();
+    }
+
+    // Smooth atmospheric halo & corona breathing
+    if (currentHaloOpacity > 0) {
+      haloMat.opacity = currentHaloOpacity * (1 + Math.sin(time * 0.9) * 0.05);
+    }
+    if (currentCoronaOpacity > 0) {
+      coronaMat.opacity = currentCoronaOpacity * (1 + Math.sin(time * 0.6 + 1.1) * 0.06);
+    }
   }
 
-  return { group, setMood, update };
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    if (group.parent) {
+      group.parent.remove(group);
+    }
+    skyGeo.dispose();
+    skyMat.dispose();
+    starGeo.dispose();
+    starMat.dispose();
+    if (starTex) starTex.dispose();
+    unitCircleGeo.dispose();
+    discMat.dispose();
+    haloMat.dispose();
+    coronaMat.dispose();
+    if (haloTex) haloTex.dispose();
+  }
+
+  return { group, setMood, update, dispose };
 }

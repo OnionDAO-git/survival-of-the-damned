@@ -233,15 +233,6 @@ fn squad_name(squad: u8) -> String {
     format!("S{:02}", squad + 1)
 }
 
-fn power_name(id: Option<u8>) -> &'static str {
-    match id {
-        Some(0) => "Heavy Shotgun",
-        Some(1) => "Rail Sniper",
-        Some(2) => "Rocket Launcher",
-        _ => "Power Weapon",
-    }
-}
-
 fn update_status(
     info: Query<&EsportsInfo>,
     eclipse: Query<&sotd_shared::pressure::Eclipse>,
@@ -527,8 +518,6 @@ fn on_esports_event(ev: On<EsportsEvent>, mut commands: Commands, list: Query<(E
         EsportsEventKind::BeaconActive => ("Final beacon active".into(), AMBER),
         EsportsEventKind::BeaconClaimed => (format!("{squad} claimed the beacon"), AMBER),
         EsportsEventKind::ChampionCrown => (format!("{squad} takes the Crown"), ZONE),
-        EsportsEventKind::PowerWeaponAnnounced => (format!("{} spawning in 15s", power_name(ev.relay)), AMBER),
-        EsportsEventKind::PowerWeaponAvailable => (format!("{} available", power_name(ev.relay)), ACCENT),
     };
     let row = commands
         .spawn((

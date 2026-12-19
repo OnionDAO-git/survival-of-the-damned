@@ -26,8 +26,8 @@ export function createThrowablesSystem(
       stunDuration: 0,
       burnDuration: 0,
       burnDps: 0,
-      startingAmmo: 5,
-      maxAmmo: 9,
+      startingAmmo: 8,
+      maxAmmo: 12,
       description: 'High-explosive fragmentation blast'
     },
     {
@@ -44,8 +44,8 @@ export function createThrowablesSystem(
       stunDuration: 3.5,
       burnDuration: 0,
       burnDps: 0,
-      startingAmmo: 4,
-      maxAmmo: 8,
+      startingAmmo: 6,
+      maxAmmo: 12,
       description: 'Concussive white-out flash that blinds & stuns nearby mobs'
     },
     {
@@ -62,24 +62,32 @@ export function createThrowablesSystem(
       stunDuration: 0,
       burnDuration: 5.5,
       burnDps: 22,
-      startingAmmo: 4,
-      maxAmmo: 8,
+      startingAmmo: 6,
+      maxAmmo: 12,
       description: 'Shatters into a directional trail & wall of fire along the throw path'
     }
   ];
 
   const FUSE_DURATION = 1.1;
+  const ENEMY_FUSE_DURATION = 1.45;
   const GRAVITY = 26.0;
   const DEFAULT_THROW_DIST = 13.5;
+  const ENEMY_DEFAULT_THROW_DIST = 15.5;
   const MIN_THROW_DIST = 5.5;
   const MAX_THROW_DIST = 19.0;
+  const ENEMY_MAX_THROW_DIST = 26.5;
   const LAUNCH_VY = 8.4;
+  const ENEMY_LAUNCH_VY = 10.2;
   const BOUNCE_RESTITUTION_Y = 0.42;
   const BOUNCE_DAMPING_XZ = 0.44;
   const GROUND_FRICTION = 5.5;
   const GRENADE_RADIUS = 0.24;
   const THROW_COOLDOWN = 0.22;
   const FRAG_REGEN_INTERVAL = 12.0;
+  const PASSIVE_RESUPPLY_INTERVAL = 25.0;
+  const PASSIVE_RESUPPLY_THRESHOLD = 3;
+  const BURN_TICK_INTERVAL = 0.5;
+  const MOLOTOV_NODE_RADIUS = 3.2;
 
   // ---------------------------------------------------------
   // 2. INTERNAL STATE & SCENE ROOT
@@ -89,9 +97,11 @@ export function createThrowablesSystem(
   if (scene) scene.add(root);
 
   const ammoById = Object.create(null);
+  const resupplyTimersById = Object.create(null);
   for (let i = 0; i < THROWABLE_TYPES.length; i += 1) {
     const def = THROWABLE_TYPES[i];
     ammoById[def.id] = def.startingAmmo;
+    resupplyTimersById[def.id] = 0;
   }
 
   let activeIndex = 0;
@@ -125,8 +135,12 @@ export function createThrowablesSystem(
 
     glowHalo: new THREE.SphereGeometry(0.34, 10, 8),
 
+    bottleNeck: new THREE.CylinderGeometry(0.06, 0.11, 0.22, 8),
+    wickFlame: new THREE.ConeGeometry(0.09, 0.22, 5),
+
     // Telegraph & ground zone geometries (XZ plane)
     outerRing: new THREE.RingGeometry(0.94, 1.0, 48),
+    warningRing: new THREE.RingGeometry(0.84, 0.93, 44),
     innerFill: new THREE.CircleGeometry(0.96, 36),
     fuseRing: new THREE.RingGeometry(0.88, 0.98, 40),
     hexRing: new THREE.RingGeometry(0.76, 0.83, 6),
@@ -140,6 +154,7 @@ export function createThrowablesSystem(
   };
 
   sharedGeo.outerRing.rotateX(-Math.PI / 2);
+  sharedGeo.warningRing.rotateX(-Math.PI / 2);
   sharedGeo.innerFill.rotateX(-Math.PI / 2);
   sharedGeo.fuseRing.rotateX(-Math.PI / 2);
   sharedGeo.hexRing.rotateX(-Math.PI / 2);
@@ -196,6 +211,36 @@ export function createThrowablesSystem(
     };
   }
 
+  function computeAoEFalloff(dist, radius) {
+    if (!(radius > 0) || !Number.isFinite(dist)) return 0;
+    const d = Math.max(0, dist);
+    return d >= radius ? 0 : (Math.pow(1 - d / radius, 1.35) * 0.85 + 0.15);
+  }
+
+  function evaluateExplosionAt(pos, radius, baseDamage, fireNodes, targetPos) {
+    const tPos = readVec3(targetPos, NaN, 0, NaN);
+    if (!Number.isFinite(tPos.x) || !Number.isFinite(tPos.z)) {
+      return { damage: 0, falloff: 0, dist: Infinity };
+    }
+    let minDist = Infinity;
+    if (Array.isArray(fireNodes) && fireNodes.length > 0) {
+      for (let i = 0; i < fireNodes.length; i += 1) {
+        const n = readVec3(fireNodes[i], 0, 0, 0);
+        const d = Math.hypot(tPos.x - n.x, tPos.z - n.z);
+        if (d < minDist) minDist = d;
+      }
+    } else {
+      const c = readVec3(pos, 0, 0, 0);
+      minDist = Math.hypot(tPos.x - c.x, tPos.z - c.z);
+    }
+    const falloff = computeAoEFalloff(minDist, radius);
+    return {
+      damage: Math.max(0, Number(baseDamage) || 0) * falloff,
+      falloff,
+      dist: minDist
+    };
+  }
+
   function resolveTypeIndex(typeIndex) {
     if (typeof typeIndex === 'number' && Number.isFinite(typeIndex)) {
       const idx = Math.floor(typeIndex);
@@ -208,6 +253,20 @@ export function createThrowablesSystem(
       }
     }
     return activeIndex;
+  }
+
+  function resolveEnemyType(typeId) {
+    if (typeof typeId === 'number' && Number.isFinite(typeId)) {
+      const idx = Math.floor(typeId);
+      if (idx >= 0 && idx < THROWABLE_TYPES.length) return THROWABLE_TYPES[idx];
+    }
+    if (typeof typeId === 'string') {
+      const lower = typeId.toLowerCase();
+      for (let i = 0; i < THROWABLE_TYPES.length; i += 1) {
+        if (THROWABLE_TYPES[i].id === lower) return THROWABLE_TYPES[i];
+      }
+    }
+    return THROWABLE_TYPES[0];
   }
 
   function emitVfxBurst(pos, color, count) {
@@ -252,14 +311,15 @@ export function createThrowablesSystem(
   // ---------------------------------------------------------
   // 5. LOW-POLY 3D GRENADE MESH BUILDER
   // ---------------------------------------------------------
-  function buildGrenadeMesh(type) {
+  function buildGrenadeMesh(type, isEnemy = false) {
     const group = new THREE.Group();
     const disposables = [];
 
+    const accentHex = isEnemy ? 0xef4444 : type.colorHex;
     const accentMat = new THREE.MeshStandardMaterial({
-      color: type.colorHex,
-      emissive: type.colorHex,
-      emissiveIntensity: 0.9,
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: isEnemy ? 1.35 : 0.9,
       roughness: 0.25,
       metalness: 0.3,
       flatShading: true
@@ -267,16 +327,16 @@ export function createThrowablesSystem(
     disposables.push(accentMat);
 
     const beaconMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: isEnemy ? 0xfef08a : 0xffffff,
       transparent: true,
       opacity: 0.95
     });
     disposables.push(beaconMat);
 
     const haloMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: isEnemy ? 0xef4444 : type.colorHex,
       transparent: true,
-      opacity: 0.24,
+      opacity: isEnemy ? 0.38 : 0.24,
       blending: THREE.AdditiveBlending,
       depthWrite: false
     });
@@ -300,7 +360,7 @@ export function createThrowablesSystem(
       lever.position.set(0.11, 0.24, 0);
       lever.rotation.z = -0.25;
       group.add(lever);
-    } else if (type.id === 'cryo') {
+    } else if (type.id === 'flashbang' || type.id === 'cryo') {
       const core = new THREE.Mesh(sharedGeo.cryoCore, accentMat);
       core.castShadow = true;
       group.add(core);
@@ -319,26 +379,32 @@ export function createThrowablesSystem(
       const finB = new THREE.Mesh(sharedGeo.cryoFin, darkMetalMat);
       finB.rotation.y = Math.PI / 2;
       group.add(finB);
-    } else if (type.id === 'thermite') {
-      const body = new THREE.Mesh(sharedGeo.thermiteBody, darkMetalMat);
+    } else if (type.id === 'molotov' || type.id === 'thermite') {
+      const body = new THREE.Mesh(sharedGeo.thermiteBody, accentMat);
       body.castShadow = true;
       group.add(body);
 
-      const ribTop = new THREE.Mesh(sharedGeo.thermiteRib, accentMat);
+      const neck = new THREE.Mesh(sharedGeo.bottleNeck, darkMetalMat);
+      neck.position.y = 0.27;
+      group.add(neck);
+
+      const ribTop = new THREE.Mesh(sharedGeo.thermiteRib, gunmetalMat);
       ribTop.rotation.x = Math.PI / 2;
-      ribTop.position.y = 0.1;
+      ribTop.position.y = 0.08;
       group.add(ribTop);
 
-      const ribBot = new THREE.Mesh(sharedGeo.thermiteRib, accentMat);
-      ribBot.rotation.x = Math.PI / 2;
-      ribBot.position.y = -0.1;
-      group.add(ribBot);
-
-      const cap = new THREE.Mesh(sharedGeo.cap, gunmetalMat);
-      cap.position.y = 0.25;
-      group.add(cap);
+      const wickMat = new THREE.MeshBasicMaterial({
+        color: 0xfde047,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      disposables.push(wickMat);
+      const wick = new THREE.Mesh(sharedGeo.wickFlame, wickMat);
+      wick.position.y = 0.46;
+      group.add(wick);
     } else {
-      // EMP / Seismic Charge
       const core = new THREE.Mesh(sharedGeo.empCore, gunmetalMat);
       core.castShadow = true;
       group.add(core);
@@ -366,38 +432,42 @@ export function createThrowablesSystem(
   // ---------------------------------------------------------
   // 6. MAGICKA 2-STYLE LANDING TELEGRAPH RING
   // ---------------------------------------------------------
-  function buildTelegraph(type, x, z) {
+  function buildTelegraph(type, x, z, isEnemy = false) {
     const group = new THREE.Group();
     const disposables = [];
 
+    const ringHex = isEnemy ? 0xef4444 : type.colorHex;
+    const fillHex = isEnemy ? 0xdc2626 : type.colorHex;
+    const hexSigilColor = isEnemy ? 0xf97316 : type.colorHex;
+
     const outerMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: ringHex,
       transparent: true,
-      opacity: 0.9,
+      opacity: isEnemy ? 0.96 : 0.9,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
     const fillMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: fillHex,
       transparent: true,
-      opacity: 0.14,
+      opacity: isEnemy ? 0.22 : 0.14,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
     const fuseMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
+      color: isEnemy ? 0xfef08a : 0xffffff,
       transparent: true,
-      opacity: 0.72,
+      opacity: isEnemy ? 0.85 : 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
     const hexMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: hexSigilColor,
       transparent: true,
-      opacity: 0.58,
+      opacity: isEnemy ? 0.78 : 0.58,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
@@ -418,17 +488,37 @@ export function createThrowablesSystem(
     outerMesh.position.y = 0.05;
 
     fuseMesh.scale.set(0.1, 1, 0.1);
-
     group.add(fillMesh, hexOuter, hexInner, fuseMesh, outerMesh);
+
+    let warningRingMesh = null;
+    let warningRingMat = null;
+    if (isEnemy) {
+      warningRingMat = new THREE.MeshBasicMaterial({
+        color: 0xff2a2a,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+      disposables.push(warningRingMat);
+      warningRingMesh = new THREE.Mesh(sharedGeo.warningRing, warningRingMat);
+      warningRingMesh.position.y = 0.065;
+      group.add(warningRingMesh);
+    }
+
     group.scale.set(type.radius, 1, type.radius);
     group.position.set(x, sampleTerrainY(x, z) + 0.09, z);
 
     return {
       group,
+      isEnemy,
       outerMat,
       fillMat,
       fuseMat,
       hexMat,
+      warningRingMesh,
+      warningRingMat,
       fuseMesh,
       hexOuter,
       hexInner,
@@ -481,8 +571,12 @@ export function createThrowablesSystem(
     });
   }
 
-  function spawnLingeringZone(pos, type, dirX = 0, dirZ = 1) {
+  function spawnLingeringZone(pos, type, dirX = 0, dirZ = 1, isEnemy = false) {
     if (type.id !== 'molotov') return;
+
+    const dirLen = Math.hypot(dirX, dirZ);
+    const ndx = dirLen > 1e-4 ? dirX / dirLen : 0;
+    const ndz = dirLen > 1e-4 ? dirZ / dirLen : 1;
 
     const isThermite = true;
     const duration = type.burnDuration;
@@ -521,10 +615,20 @@ export function createThrowablesSystem(
     const rune = new THREE.Group();
     const segCount = 7;
     const stepDist = 1.85;
+    const baseGroundY = sampleTerrainY(pos.x, pos.z);
+    const fireNodes = [];
+    const flameOuters = [];
+    const flameCores = [];
+
     for (let s = -2; s < segCount - 2; s += 1) {
-      const ox = dirX * s * stepDist;
-      const oz = dirZ * s * stepDist;
-      const gy = sampleTerrainY(pos.x + ox, pos.z + oz) - sampleTerrainY(pos.x, pos.z);
+      const ox = ndx * s * stepDist;
+      const oz = ndz * s * stepDist;
+      const wx = pos.x + ox;
+      const wz = pos.z + oz;
+      const wy = sampleTerrainY(wx, wz);
+      const gy = wy - baseGroundY;
+
+      fireNodes.push({ x: wx, y: wy, z: wz });
 
       const pool = new THREE.Mesh(sharedGeo.burnCore, coreMat);
       pool.scale.set(1.75, 1, 1.75);
@@ -534,21 +638,30 @@ export function createThrowablesSystem(
       const flameOuter = new THREE.Mesh(flameGeo, ringMat);
       flameOuter.position.set(ox, gy + 1.15, oz);
       ring.add(flameOuter);
+      flameOuters.push(flameOuter);
 
       const flameCore = new THREE.Mesh(flameGeo, runeMat);
       flameCore.scale.set(0.55, 0.7, 0.55);
       flameCore.position.set(ox, gy + 0.85, oz);
       rune.add(flameCore);
+      flameCores.push(flameCore);
     }
 
     group.add(ring, rune);
-    group.position.set(pos.x, sampleTerrainY(pos.x, pos.z) + 0.08, pos.z);
+    group.position.set(pos.x, baseGroundY + 0.08, pos.z);
     root.add(group);
 
     activeZones.push({
       type,
       isThermite,
+      isEnemy: Boolean(isEnemy),
       pos: pos.clone(),
+      dirX: ndx,
+      dirZ: ndz,
+      fireNodes,
+      fireNodeRadius: MOLOTOV_NODE_RADIUS,
+      flameOuters,
+      flameCores,
       group,
       ring,
       rune,
@@ -579,7 +692,7 @@ export function createThrowablesSystem(
   // ---------------------------------------------------------
   // 8. BALLISTIC PREDICTION FOR INITIAL TELEGRAPH PLACEMENT
   // ---------------------------------------------------------
-  function predictLandingPos(startX, startY, startZ, vx, vy, vz) {
+  function predictLandingPos(startX, startY, startZ, vx, vy, vz, fuseDuration = FUSE_DURATION) {
     let x = startX;
     let y = startY;
     let z = startZ;
@@ -589,7 +702,7 @@ export function createThrowablesSystem(
     let bounced = false;
     const step = 0.04;
 
-    for (let elapsed = 0; elapsed < FUSE_DURATION; elapsed += step) {
+    for (let elapsed = 0; elapsed < fuseDuration; elapsed += step) {
       curVy -= GRAVITY * step;
       x += curVx * step;
       y += curVy * step;
@@ -614,6 +727,79 @@ export function createThrowablesSystem(
     return { x, z };
   }
 
+  function launchGrenade(origin, targetDir, type, isEnemy = false) {
+    const orig = readVec3(origin, 0, 1.2, 0);
+    const groundAtOrigin = sampleTerrainY(orig.x, orig.z);
+    const startX = orig.x;
+    const startY = orig.y <= groundAtOrigin + 0.35 ? groundAtOrigin + 1.15 : orig.y;
+    const startZ = orig.z;
+
+    const dirRaw = readVec3(targetDir, 0, 0, 1);
+    const horizLen = Math.hypot(dirRaw.x, dirRaw.z);
+    const dirX = horizLen > 1e-4 ? dirRaw.x / horizLen : 0;
+    const dirZ = horizLen > 1e-4 ? dirRaw.z / horizLen : 1;
+
+    const maxDist = isEnemy ? ENEMY_MAX_THROW_DIST : MAX_THROW_DIST;
+    const defaultDist = isEnemy ? ENEMY_DEFAULT_THROW_DIST : DEFAULT_THROW_DIST;
+    const fuseDuration = isEnemy ? ENEMY_FUSE_DURATION : FUSE_DURATION;
+    const launchVy = isEnemy ? ENEMY_LAUNCH_VY : LAUNCH_VY;
+    const speedDivisor = isEnemy ? 0.98 : 0.85;
+
+    // If caller passes a world offset vector (length > 1.5), aim toward that distance;
+    // otherwise treat it as a unit direction and use the default throw distance.
+    const desiredDist =
+      horizLen > 1.5
+        ? Math.min(maxDist, Math.max(MIN_THROW_DIST, horizLen))
+        : defaultDist;
+
+    const horizSpeed = desiredDist / speedDivisor;
+    const vx = dirX * horizSpeed;
+    const vy = launchVy;
+    const vz = dirZ * horizSpeed;
+
+    const predicted = predictLandingPos(startX, startY, startZ, vx, vy, vz, fuseDuration);
+    const visual = buildGrenadeMesh(type, isEnemy);
+    visual.group.position.set(startX, startY, startZ);
+    root.add(visual.group);
+
+    const telegraph = buildTelegraph(type, predicted.x, predicted.z, isEnemy);
+    root.add(telegraph.group);
+
+    const grenade = {
+      type,
+      isEnemy: Boolean(isEnemy),
+      dirX,
+      dirZ,
+      pos: new THREE.Vector3(startX, startY, startZ),
+      vel: new THREE.Vector3(vx, vy, vz),
+      spin: new THREE.Vector3(
+        6.5 + Math.random() * 4.0,
+        4.0 + Math.random() * 4.0,
+        (Math.random() - 0.5) * 6.0
+      ),
+      bounced: false,
+      grounded: false,
+      fuse: fuseDuration,
+      fuseDuration,
+      age: 0,
+      trailAccum: 0,
+      visual,
+      telegraph
+    };
+
+    activeGrenades.push(grenade);
+    playThrowAudio(type.id);
+
+    return {
+      predictedLanding: new THREE.Vector3(
+        predicted.x,
+        sampleTerrainY(predicted.x, predicted.z),
+        predicted.z
+      ),
+      fuseDuration
+    };
+  }
+
   // ---------------------------------------------------------
   // 9. PUBLIC API METHODS
   // ---------------------------------------------------------
@@ -629,69 +815,24 @@ export function createThrowablesSystem(
     ammoById[type.id] -= 1;
     throwCooldownTimer = THROW_COOLDOWN;
 
-    const orig = readVec3(origin, 0, 1.2, 0);
-    const groundAtOrigin = sampleTerrainY(orig.x, orig.z);
-    const startX = orig.x;
-    const startY = orig.y <= groundAtOrigin + 0.35 ? groundAtOrigin + 1.15 : orig.y;
-    const startZ = orig.z;
-
-    const dirRaw = readVec3(targetDir, 0, 0, 1);
-    const horizLen = Math.hypot(dirRaw.x, dirRaw.z);
-    const dirX = horizLen > 1e-4 ? dirRaw.x / horizLen : 0;
-    const dirZ = horizLen > 1e-4 ? dirRaw.z / horizLen : 1;
-
-    // If caller passes a world offset vector (length > 1.5), aim toward that distance;
-    // otherwise treat it as a unit direction and use the default throw distance.
-    const desiredDist =
-      horizLen > 1.5
-        ? Math.min(MAX_THROW_DIST, Math.max(MIN_THROW_DIST, horizLen))
-        : DEFAULT_THROW_DIST;
-
-    // Flight time to first bounce ~0.65s + short post-bounce roll ~0.3s
-    const horizSpeed = desiredDist / 0.85;
-    const vx = dirX * horizSpeed;
-    const vy = LAUNCH_VY;
-    const vz = dirZ * horizSpeed;
-
-    const predicted = predictLandingPos(startX, startY, startZ, vx, vy, vz);
-    const visual = buildGrenadeMesh(type);
-    visual.group.position.set(startX, startY, startZ);
-    root.add(visual.group);
-
-    const telegraph = buildTelegraph(type, predicted.x, predicted.z);
-    root.add(telegraph.group);
-
-    const grenade = {
-      type,
-      dirX,
-      dirZ,
-      pos: new THREE.Vector3(startX, startY, startZ),
-      vel: new THREE.Vector3(vx, vy, vz),
-      spin: new THREE.Vector3(
-        6.5 + Math.random() * 4.0,
-        4.0 + Math.random() * 4.0,
-        (Math.random() - 0.5) * 6.0
-      ),
-      bounced: false,
-      grounded: false,
-      fuse: FUSE_DURATION,
-      age: 0,
-      trailAccum: 0,
-      visual,
-      telegraph
-    };
-
-    activeGrenades.push(grenade);
-    playThrowAudio(type.id);
-
+    const launched = launchGrenade(origin, targetDir, type, false);
     return {
       type,
       remaining: ammoById[type.id],
-      predictedLanding: new THREE.Vector3(
-        predicted.x,
-        sampleTerrainY(predicted.x, predicted.z),
-        predicted.z
-      )
+      predictedLanding: launched.predictedLanding
+    };
+  }
+
+  function throwEnemyGrenade(origin, targetDir, typeId = 'frag') {
+    const type = resolveEnemyType(typeId);
+    if (!type) return null;
+
+    const launched = launchGrenade(origin, targetDir, type, true);
+    return {
+      type,
+      isEnemy: true,
+      fuseDuration: launched.fuseDuration,
+      predictedLanding: launched.predictedLanding
     };
   }
 
@@ -700,16 +841,25 @@ export function createThrowablesSystem(
     return getActiveType();
   }
 
+  function computeRegenProgress(def) {
+    const ammo = ammoById[def.id] || 0;
+    const passiveProg =
+      ammo < PASSIVE_RESUPPLY_THRESHOLD
+        ? Math.min(1, (resupplyTimersById[def.id] || 0) / PASSIVE_RESUPPLY_INTERVAL)
+        : 0;
+    if (def.id === 'frag' && ammo === 0) {
+      return Math.max(Math.min(1, fragRegenTimer / FRAG_REGEN_INTERVAL), passiveProg);
+    }
+    return passiveProg;
+  }
+
   function getActiveType() {
     const def = THROWABLE_TYPES[activeIndex];
     return {
       ...def,
       index: activeIndex,
       ammo: ammoById[def.id] || 0,
-      regenProgress:
-        def.id === 'frag' && ammoById.frag === 0
-          ? Math.min(1, fragRegenTimer / FRAG_REGEN_INTERVAL)
-          : 0
+      regenProgress: computeRegenProgress(def)
     };
   }
 
@@ -727,10 +877,7 @@ export function createThrowablesSystem(
       ammo: ammoById[def.id] || 0,
       maxAmmo: def.maxAmmo,
       active: idx === activeIndex,
-      regenProgress:
-        def.id === 'frag' && ammoById.frag === 0
-          ? Math.min(1, fragRegenTimer / FRAG_REGEN_INTERVAL)
-          : 0
+      regenProgress: computeRegenProgress(def)
     }));
   }
 
@@ -750,6 +897,9 @@ export function createThrowablesSystem(
     if (def.id === 'frag' && next > 0) {
       fragRegenTimer = 0;
     }
+    if (next >= PASSIVE_RESUPPLY_THRESHOLD) {
+      resupplyTimersById[def.id] = 0;
+    }
     return next;
   }
 
@@ -759,37 +909,46 @@ export function createThrowablesSystem(
     const { type } = g;
 
     // Rich Magicka 2-style VFX burst & rune pulse
-    const sparkCount = type.id === 'frag' ? 42 : type.id === 'emp' ? 46 : 36;
+    const sparkCount = type.id === 'frag' ? 42 : type.id === 'flashbang' ? 48 : 38;
     emitVfxBurst(blastPos, type.color, sparkCount);
     emitVfxBurst(
       new THREE.Vector3(blastPos.x, blastPos.y + 0.6, blastPos.z),
-      type.id === 'cryo' ? '#e0f2fe' : '#fef3c7',
-      18
+      type.id === 'flashbang' ? '#ffffff' : '#fef3c7',
+      type.id === 'flashbang' ? 28 : 18
     );
     emitVfxRunePulse(blastPos, type.color, type.radius);
-    if (type.id === 'emp') {
+    if (type.id === 'flashbang') {
       emitVfxRunePulse(
         new THREE.Vector3(blastPos.x, blastPos.y + 0.25, blastPos.z),
-        '#e9d5ff',
-        type.radius * 0.65
+        '#ffffff',
+        type.radius * 0.72
       );
     }
 
-    // 3D shockwave dome + lingering elemental zone
+    // 3D shockwave dome + lingering directional fire wall (Molotov)
     spawnBlastVisual(blastPos, type);
-    spawnLingeringZone(blastPos, type, g.dirX, g.dirZ);
+    spawnLingeringZone(blastPos, type, g.dirX, g.dirZ, g.isEnemy);
 
     // Audio
     playExplosionAudio(type.id);
 
-    // Gameplay callback for pve-combat.js
+    // Gameplay callback for pve-combat.js & player hazard handling
     if (typeof onExplode === 'function') {
       try {
+        const blastCopy = blastPos.clone();
         onExplode({
-          pos: blastPos.clone(),
+          pos: blastCopy,
           radius: type.radius,
           damage: type.damage,
           knockback: type.knockback,
+          color: type.colorHex,
+          isBurnTick: false,
+          isEnemy: Boolean(g.isEnemy),
+          source: g.isEnemy ? 'enemy' : 'player',
+          dir: { x: g.dirX, z: g.dirZ },
+          computeFalloff: computeAoEFalloff,
+          getDamageAt: (targetPos) =>
+            evaluateExplosionAt(blastCopy, type.radius, type.damage, null, targetPos),
           type
         });
       } catch (_) {}
@@ -810,7 +969,7 @@ export function createThrowablesSystem(
       throwCooldownTimer = Math.max(0, throwCooldownTimer - step);
     }
 
-    // Auto-regenerate 1 Frag every 12s when empty
+    // Emergency Frag regen (+1 after 12s when completely empty)
     if ((ammoById.frag || 0) <= 0) {
       fragRegenTimer += step;
       if (fragRegenTimer >= FRAG_REGEN_INTERVAL) {
@@ -819,6 +978,28 @@ export function createThrowablesSystem(
       }
     } else {
       fragRegenTimer = 0;
+    }
+
+    // Subtle passive tactical resupply (+1 every 25s for any throwable below 3)
+    for (let i = 0; i < THROWABLE_TYPES.length; i += 1) {
+      const def = THROWABLE_TYPES[i];
+      const cur = ammoById[def.id] || 0;
+      if (cur < PASSIVE_RESUPPLY_THRESHOLD) {
+        resupplyTimersById[def.id] = (resupplyTimersById[def.id] || 0) + step;
+        if (resupplyTimersById[def.id] >= PASSIVE_RESUPPLY_INTERVAL) {
+          resupplyTimersById[def.id] -= PASSIVE_RESUPPLY_INTERVAL;
+          const updated = Math.min(def.maxAmmo, cur + 1);
+          ammoById[def.id] = updated;
+          if (def.id === 'frag' && updated > 0) {
+            fragRegenTimer = 0;
+          }
+          if (updated >= PASSIVE_RESUPPLY_THRESHOLD) {
+            resupplyTimersById[def.id] = 0;
+          }
+        }
+      } else {
+        resupplyTimersById[def.id] = 0;
+      }
     }
 
     // 1. Update active arcing grenades
@@ -849,7 +1030,7 @@ export function createThrowablesSystem(
           // Tiny impact spark puff on bounce
           emitVfxBurst(
             new THREE.Vector3(g.pos.x, groundY, g.pos.z),
-            g.type.color,
+            g.isEnemy ? '#ef4444' : g.type.color,
             6
           );
         } else {
@@ -873,21 +1054,22 @@ export function createThrowablesSystem(
         g.trailAccum += step;
         if (g.trailAccum >= 0.09) {
           g.trailAccum = 0;
-          emitVfxTrail(g.pos, g.type.color);
+          emitVfxTrail(g.pos, g.isEnemy ? '#ef4444' : g.type.color);
         }
       }
 
       // Fuse progress (0 -> 1)
-      const progress = Math.min(1, Math.max(0, g.age / FUSE_DURATION));
-      const blinkFreq = 8 + progress * 28;
+      const totalFuse = g.fuseDuration || FUSE_DURATION;
+      const progress = Math.min(1, Math.max(0, g.age / totalFuse));
+      const blinkFreq = (g.isEnemy ? 12 : 8) + progress * 28;
       const blink = 0.5 + 0.5 * Math.sin(internalClock * blinkFreq);
 
       g.visual.beaconMat.opacity = 0.35 + blink * 0.65;
-      g.visual.haloMat.opacity = 0.16 + progress * 0.28 + blink * 0.14;
-      const haloScale = 0.85 + progress * 0.55 + blink * 0.2;
+      g.visual.haloMat.opacity = (g.isEnemy ? 0.28 : 0.16) + progress * 0.3 + blink * 0.16;
+      const haloScale = (g.isEnemy ? 1.0 : 0.85) + progress * 0.55 + blink * 0.22;
       g.visual.halo.scale.setScalar(haloScale);
 
-      // Update Magicka 2-style landing telegraph ring
+      // Update Magicka 2-style landing telegraph ring (with bold warning pulse for enemy grenades)
       const tele = g.telegraph;
       if (g.bounced) {
         // Smoothly lock telegraph onto actual resting position after bounce
@@ -903,11 +1085,24 @@ export function createThrowablesSystem(
       tele.hexOuter.rotation.y += step * (1.2 + progress * 2.2);
       tele.hexInner.rotation.y -= step * (1.8 + progress * 2.8);
 
-      const urgency = progress > 0.72 ? 0.5 + 0.5 * Math.sin(internalClock * 36) : 0;
-      tele.outerMat.opacity = 0.68 + progress * 0.25 + urgency * 0.12;
-      tele.fillMat.opacity = 0.1 + progress * 0.14 + urgency * 0.08;
-      tele.fuseMat.opacity = 0.45 + progress * 0.45;
-      tele.hexMat.opacity = 0.42 + progress * 0.38;
+      const urgency = progress > 0.68 ? 0.5 + 0.5 * Math.sin(internalClock * 36) : 0;
+      if (g.isEnemy) {
+        const warnPulse = 0.5 + 0.5 * Math.sin(internalClock * (14 + progress * 24));
+        tele.outerMat.opacity = Math.min(1, 0.78 + warnPulse * 0.22);
+        tele.fillMat.opacity = 0.16 + progress * 0.16 + warnPulse * 0.12;
+        tele.fuseMat.opacity = 0.58 + progress * 0.42;
+        tele.hexMat.opacity = 0.55 + progress * 0.35 + warnPulse * 0.1;
+        if (tele.warningRingMesh && tele.warningRingMat) {
+          const pulseScale = 0.94 + warnPulse * 0.16;
+          tele.warningRingMesh.scale.set(pulseScale, 1, pulseScale);
+          tele.warningRingMat.opacity = 0.45 + warnPulse * 0.52;
+        }
+      } else {
+        tele.outerMat.opacity = 0.68 + progress * 0.25 + urgency * 0.12;
+        tele.fillMat.opacity = 0.1 + progress * 0.14 + urgency * 0.08;
+        tele.fuseMat.opacity = 0.45 + progress * 0.45;
+        tele.hexMat.opacity = 0.42 + progress * 0.38;
+      }
 
       if (g.fuse <= 0) {
         activeGrenades.splice(i, 1);
@@ -933,45 +1128,77 @@ export function createThrowablesSystem(
       }
     }
 
-    // 3. Update lingering elemental zones (Thermite burn ring & Cryo frost patch)
+    // 3. Update lingering Molotov directional fire walls
     for (let i = activeZones.length - 1; i >= 0; i -= 1) {
       const z = activeZones[i];
       z.age += step;
       const u = Math.min(1, z.age / z.duration);
       const fade = u > 0.75 ? Math.max(0, 1 - (u - 0.75) / 0.25) : 1;
-      const pulse = 0.85 + 0.15 * Math.sin(internalClock * (z.isThermite ? 12 : 5));
+      const pulse = 0.85 + 0.15 * Math.sin(internalClock * 12);
 
-      z.rune.rotation.y += step * (z.isThermite ? 1.4 : -0.6);
-      z.ringMat.opacity = (z.isThermite ? 0.72 : 0.55) * fade * pulse;
-      z.coreMat.opacity = (z.isThermite ? 0.25 : 0.18) * fade * pulse;
-      z.runeMat.opacity = 0.48 * fade;
+      z.ringMat.opacity = 0.74 * fade * pulse;
+      z.coreMat.opacity = 0.28 * fade * pulse;
+      z.runeMat.opacity = 0.56 * fade * pulse;
+
+      // Animate each fire-wall flame node flickering in place along the throw trail
+      if (z.flameOuters && z.flameCores) {
+        for (let k = 0; k < z.flameOuters.length; k += 1) {
+          const flk = 0.84 + 0.26 * Math.sin(internalClock * 15 + k * 1.45);
+          const flkInner = 0.82 + 0.28 * Math.cos(internalClock * 19 + k * 1.85);
+          z.flameOuters[k].scale.set(0.95 + (flk - 0.84) * 0.35, flk * (0.55 + 0.45 * fade), 0.95 + (flk - 0.84) * 0.35);
+          z.flameOuters[k].rotation.y += step * (1.8 + (k % 2) * 0.7);
+          z.flameCores[k].scale.set(0.55, 0.7 * flkInner * (0.55 + 0.45 * fade), 0.55);
+          z.flameCores[k].rotation.y -= step * 2.4;
+        }
+      }
 
       if (z.isThermite) {
-        // Periodic rising embers
+        // Periodic rising embers distributed across all directional fire-wall nodes
         z.vfxAccum += step;
-        if (z.vfxAccum >= 0.42 && fade > 0.2) {
+        if (z.vfxAccum >= 0.36 && fade > 0.2) {
           z.vfxAccum = 0;
-          const angle = Math.random() * Math.PI * 2;
-          const dist = Math.random() * z.type.radius * 0.75;
-          const fx = z.pos.x + Math.cos(angle) * dist;
-          const fz = z.pos.z + Math.sin(angle) * dist;
+          const nodes = z.fireNodes;
+          const pick = nodes && nodes.length > 0 ? nodes[Math.floor(Math.random() * nodes.length)] : z.pos;
+          const jitterX = (Math.random() - 0.5) * 1.5;
+          const jitterZ = (Math.random() - 0.5) * 1.5;
+          const fx = pick.x + jitterX;
+          const fz = pick.z + jitterZ;
           emitVfxBurst(
-            new THREE.Vector3(fx, sampleTerrainY(fx, fz) + 0.1, fz),
+            new THREE.Vector3(fx, sampleTerrainY(fx, fz) + 0.15, fz),
             '#f97316',
             8
           );
         }
 
-        // Lingering burn damage ticks every 0.5s
+        // Lingering directional fire-wall burn ticks every 0.5s with fireNodes positions
         z.tickAccum += step;
-        if (z.tickAccum >= 0.5 && typeof onExplode === 'function') {
-          z.tickAccum -= 0.5;
+        if (z.tickAccum >= BURN_TICK_INTERVAL && typeof onExplode === 'function') {
+          z.tickAccum -= BURN_TICK_INTERVAL;
           try {
+            const tickDamage = z.type.burnDps * BURN_TICK_INTERVAL;
+            const nodeRadius = z.fireNodeRadius || MOLOTOV_NODE_RADIUS;
+            const nodesPayload = (z.fireNodes || []).map(
+              (n) => new THREE.Vector3(n.x, n.y, n.z)
+            );
+            const posCopy = z.pos.clone();
             onExplode({
-              pos: z.pos.clone(),
-              radius: z.type.radius * 0.94,
-              damage: Math.round(z.type.burnDps * 0.5),
+              pos: posCopy,
+              radius: nodeRadius,
+              nodeRadius,
+              trailRadius: z.type.radius,
+              damage: tickDamage,
+              burnDps: z.type.burnDps,
+              tickInterval: BURN_TICK_INTERVAL,
               knockback: 0,
+              color: z.type.colorHex,
+              isBurnTick: true,
+              isEnemy: Boolean(z.isEnemy),
+              source: z.isEnemy ? 'enemy' : 'player',
+              fireNodes: nodesPayload,
+              dir: { x: z.dirX, z: z.dirZ },
+              computeFalloff: computeAoEFalloff,
+              getDamageAt: (targetPos) =>
+                evaluateExplosionAt(posCopy, nodeRadius, tickDamage, nodesPayload, targetPos),
               type: { ...z.type, isBurnTick: true }
             });
           } catch (_) {}
@@ -987,10 +1214,12 @@ export function createThrowablesSystem(
 
   return {
     throwGrenade,
+    throwEnemyGrenade,
     cycleType,
     getActiveType,
     getInventory,
     addAmmo,
+    computeFalloff: computeAoEFalloff,
     update
   };
 }

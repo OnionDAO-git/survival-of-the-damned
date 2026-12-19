@@ -20,8 +20,8 @@ export function createPlayableController(
   const BRIDGE_HALF_W = BRIDGE_WIDTH * 0.5;
   const BRIDGE_DECK_Y = 1.45;
 
-  const MOVE_SPEED = 11.5;
-  const SPRINT_SPEED = 16.5;
+  const MOVE_SPEED = 12.5;
+  const SPRINT_SPEED = 21.0;
   const DASH_SPEED = 30.0;
   const DASH_DURATION = 0.22;
   const DASH_COOLDOWN = 1.6;
@@ -794,10 +794,30 @@ export function createPlayableController(
     emitBurst(player.x, player.y + 1.0, player.z, accentColor, 20);
   }
 
+  const RANDOM_DROP_SPOTS = [
+    [0, 10], [-8, -6], [9, -4],
+    [-34, 4], [-28, -9], [-40, 10],
+    [0, -34], [-10, -30], [10, -36],
+    [0, 32], [-10, 36], [12, 34],
+    [32, 0], [36, 10], [30, -10]
+  ];
+  let lastDropIdx = -1;
+
   function setEnabled(bool) {
     const next = Boolean(bool);
     if (next === enabled) return;
     enabled = next;
+
+    if (enabled) {
+      let idx = Math.floor(Math.random() * RANDOM_DROP_SPOTS.length);
+      if (idx === lastDropIdx) idx = (idx + 1) % RANDOM_DROP_SPOTS.length;
+      lastDropIdx = idx;
+      const [sx, sz] = RANDOM_DROP_SPOTS[idx];
+      player.x = sx;
+      player.z = sz;
+      player.y = computePlayerY(sx, sz);
+      syncPlayerTransform();
+    }
 
     playerRoot.visible = enabled;
 

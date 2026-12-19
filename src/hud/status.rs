@@ -323,8 +323,8 @@ fn update_weapons(
         }
     }
     for (slot, mut text, mut color) in &mut ammo {
-        if lo.slots[slot.0].is_some() {
-            set_text(&mut text, format!("{} / {}", lo.mags[slot.0], lo.reserve));
+        if let Some(w) = lo.slots[slot.0] {
+            set_text(&mut text, if w.limited() { format!("{} · LIMITED",lo.mags[slot.0]) } else { format!("{} / {}", lo.mags[slot.0], lo.reserve) });
             let c = ammo_color(slot.0);
             set_color(&mut color, if slot.0 == active { c } else { c.with_alpha(0.55) });
         } else {
@@ -340,7 +340,7 @@ fn update_weapons(
             let dots = ".".repeat(1 + (time.elapsed_secs() * 3.0) as usize % 3);
             set_text(&mut text, format!("RELOADING{dots:<3}"));
             set_color(&mut color, ACCENT);
-        } else if empty_mag && lo.reserve > 0 {
+        } else if empty_mag && lo.reserve > 0 && !lo.slots[active].is_some_and(|w|w.limited()) {
             set_text(&mut text, "[R] RELOAD");
             set_color(&mut color, RED);
         } else if empty_mag {

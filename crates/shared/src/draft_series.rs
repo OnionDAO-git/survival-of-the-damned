@@ -4,7 +4,7 @@ use bevy_replicon::prelude::Replicated;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    esports::{self, SQUAD_COUNT},
+    esports::{self, FinalArena, SQUAD_COUNT},
     rng::SplitMix64,
 };
 
@@ -12,18 +12,41 @@ use crate::{
 pub fn seeded_first_match_draft_order(seed: u64, squads: &[u8]) -> Vec<u8> {
     let mut order = squads.to_vec();
     order.sort_unstable();
-    let mut rng = SplitMix64::new(seed);
-    for i in (1..order.len()).rev() {
-        let j = (rng.next_u64() % (i as u64 + 1)) as usize;
-        order.swap(i, j);
-    }
+    shuffle(&mut order, &mut SplitMix64::new(seed));
     order
+}
+
+fn shuffle<T>(items: &mut [T], rng: &mut SplitMix64) {
+    for i in (1..items.len()).rev() {
+        let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+        items.swap(i, j);
+    }
+}
+
+/// `played` counts completed games in THIS series, not in the lifetime of the server.
+pub fn series_arena(seed: u64, played: u32) -> FinalArena {
+    use FinalArena::*;
+    let mut rng = SplitMix64::new(seed);
+    let mut outer = [Forest, Snow, Desert, Wasteland];
+    shuffle(&mut outer, &mut rng);
+    let six = [Loop, outer[0], outer[1], Loop, outer[2], outer[3]];
+    if let Some(&arena) = six.get(played as usize) {
+        return arena;
+    }
+    // Draw extras without replacement. Rotate past a collision at the 6→7 boundary.
+    let mut extras = FinalArena::ALL;
+    shuffle(&mut extras, &mut rng);
+    if extras[0] == outer[3] {
+        extras.rotate_left(1);
+    }
+    extras[(played as usize - six.len()) % extras.len()]
 }
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize)]
 #[require(Replicated)]
 pub struct DraftBoard {
     pub round: u64, // Monotonic across series: stale client requests cannot claim a later pick.
+    pub final_arena: FinalArena, // Public declaration; also the authority for launch.
     pub order: Vec<u8>,
     pub gates: [Option<u8>; SQUAD_COUNT], // indexed by squad
     pub captains: [Option<u64>; SQUAD_COUNT],
@@ -127,7 +150,11 @@ impl SeriesTable {
     pub fn finish(&mut self, lines: &[RoundResult], winner: Option<u8>) {
         // Eligibility is locked BEFORE this match's points. Crossing 60 and winning
         // the same match isn't a Crown Point victory.
-        let crown = winner.filter(|s| self.finals && self.standings.iter().any(|r| r.squad == *s && r.eligible()));
+        let crown = winner.filter(|s| {
+            self.finals
+                && self.played >= FINALS_MIN_GAMES - 1
+                && self.standings.iter().any(|r| r.squad == *s && r.eligible())
+        });
         for line in lines {
             if let Some(row) = self.standings.iter_mut().find(|s| s.squad == line.squad) {
                 row.record(line, winner);
@@ -139,9 +166,33 @@ impl SeriesTable {
     }
 }
 
+pub const FINALS_MIN_GAMES: u32 = 6;
+pub const FINALS_MAX_GAMES: u32 = 10;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeded_arena_schedule_and_extras() {
+        use FinalArena::*;
+        let eight = |seed| std::array::from_fn(|i| series_arena(seed, i as u32));
+        assert_eq!(eight(42), [Loop, Desert, Forest, Loop, Wasteland, Snow, Desert, Forest]);
+        let mut extra_pairs = std::collections::HashSet::new();
+        for seed in 0..256 {
+            let games = eight(seed);
+            assert!(games.windows(2).all(|w| w[0] != w[1]));
+            for arena in FinalArena::ALL {
+                assert_eq!(
+                    games[..6].iter().filter(|&&a| a == arena).count(),
+                    if arena == Loop { 2 } else { 1 }
+                );
+            }
+            extra_pairs.insert((games[6], games[7]));
+        }
+        assert!(extra_pairs.len() > 1);
+    }
+
     #[test]
     fn seed_and_timeout() {
         let ids = [2, 5, 1, 8, 3];
@@ -153,6 +204,7 @@ mod tests {
         assert_eq!(order, seeded_first_match_draft_order(7, &[2, 3, 1]));
         let mut b = DraftBoard {
             round: 4,
+            final_arena: FinalArena::Loop,
             order,
             gates: [None; 16],
             captains: [Some(11); 16],
@@ -229,9 +281,9 @@ mod tests {
         );
         for finals in [true, false] {
             let mut t = SeriesTable {
-                length: 3,
+                length: 8,
                 finals,
-                played: 0,
+                played: 5,
                 standings: vec![default()],
                 champion: None,
             };
@@ -254,6 +306,21 @@ mod tests {
                 t.finish(&lines, None);
                 assert_eq!(t.champion, Some(0));
             }
+        }
+    }
+
+    #[test]
+    fn eligible_winner_cannot_clinch_until_game_six() {
+        let mut t = SeriesTable {
+            length: 10,
+            finals: true,
+            played: 0,
+            standings: vec![SeriesStanding { total: 60., ..default() }],
+            champion: None,
+        };
+        for game in 1..=6 {
+            t.finish(&[], Some(0));
+            assert_eq!(t.champion, (game == 6).then_some(0));
         }
     }
 }

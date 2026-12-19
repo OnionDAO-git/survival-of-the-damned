@@ -137,6 +137,9 @@ pub struct EsportsRuntime {
     pub beacon_claimed: Option<u8>,
     pub beacon_announced: bool,
     pub relays_unlocked: bool,
+    /// Private carrier samples for precise disconnect drops; never replicated.
+    pub last_carried_pos: [Option<Vec3>; RELAY_COUNT],
+    pub next_carrier_ping: [f32; RELAY_COUNT],
     pub dropped_at: [Option<f32>; RELAY_COUNT],
     pub outside_since: [Option<f32>; RELAY_COUNT],
     pub channels: Vec<RelayChannel>,
@@ -156,6 +159,8 @@ impl Default for EsportsRuntime {
             beacon_claimed: None,
             beacon_announced: false,
             relays_unlocked: false,
+            last_carried_pos: [None; RELAY_COUNT],
+            next_carrier_ping: [0.0; RELAY_COUNT],
             dropped_at: [None; RELAY_COUNT],
             outside_since: [None; RELAY_COUNT],
             channels: Vec::new(),

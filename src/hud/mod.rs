@@ -18,9 +18,11 @@ mod feed;
 mod lobby;
 mod minimap;
 mod pressure;
-mod overlays;
 mod power;
+mod utility;
+mod overlays;
 mod status;
+mod throwables_hud;
 
 use bevy::prelude::*;
 use sotd_shared::consts::{MAX_HP, PICKUP_RANGE};
@@ -139,12 +141,14 @@ impl Plugin for HudPlugin {
         crosshair::build(app);
         status::build(app);
         esports::build(app);
-        power::build(app);
         draft::build(app);
         series::build(app);
         feed::build(app);
         minimap::build(app);
         pressure::build(app);
+        power::build(app);
+        utility::build(app);
+        throwables_hud::build(app);
         overlays::build(app);
         if app.world().get_resource::<ClientConfig>().is_some_and(|config| config.broadcast) {
             app.init_resource::<BroadcastRoster>().add_systems(

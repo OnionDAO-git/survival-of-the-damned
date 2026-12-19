@@ -108,8 +108,20 @@ canvas {
                 </div>
             </div>
             <div class="actions">
+                <fieldset id="aim-settings" aria-label="Aim settings">
+                    <legend>Aim settings</legend>
+                    <div>
+                        <label for="aim-sensitivity">Sensitivity</label>
+                        <input id="aim-sensitivity" type="number" min="0.1" max="5" step="0.05" inputmode="decimal">
+                    </div>
+                    <div>
+                        <label for="aim-fov">Field of view</label>
+                        <input id="aim-fov" type="number" min="45" max="120" step="1" inputmode="numeric">
+                    </div>
+                    <label class="toggle"><input id="aim-invert-y" type="checkbox"> Invert Y axis</label>
+                </fieldset>
                 <button id="quick" class="primary">Quick Play <span>»</span></button>
-                <button id="esports">Host Crownfall Circuit <span>Esports</span></button>
+                <button id="esports">Host Crownfall Circuit</button>
                 <button id="create">Create Lobby <span>+</span></button>
                 <form id="join-form" class="strip">
                     <input id="code" maxlength="6" aria-label="Lobby code" placeholder="6-char code" autocomplete="off" autocapitalize="characters" spellcheck="false">
@@ -154,9 +166,23 @@ canvas {
                         <button data-mode="classic">Classic</button>
                         <button data-mode="blitz">Blitz</button>
                         <button data-mode="snipers">Snipers</button>
-                        <button data-mode="esports">Esports</button>
+                        <button data-mode="esports">Crownfall Circuit</button>
                     </div>
                     <p id="description"></p>
+                    <div id="series-controls" hidden>
+                        <label for="series-format">Tournament format</label>
+                        <select id="series-format" aria-describedby="series-description">
+                            <option value="inherit">Server default</option>
+                            <option value="single">Single game</option>
+                            <option value="regular">Regular series</option>
+                            <option value="finals">Crown Point finals</option>
+                        </select>
+                        <span id="series-length" hidden>
+                            <label for="series-games">Game cap</label>
+                            <select id="series-games" aria-describedby="series-description"></select>
+                        </span>
+                        <p id="series-description"></p>
+                    </div>
                     <div class="strip">
                         <label for="target">Target</label>
                         <button id="lower" aria-label="Lower target">−</button>
@@ -212,20 +238,155 @@ const sotdParams = new URLSearchParams(location.search);
 const sotdSpectate = sotdParams.get('spectate');
 const sotdBroadcast = sotdParams.get('broadcast');
 const broadcastMode = () => window.__sotdBroadcast || (sotdBroadcast !== null && sotdBroadcast !== '0');
-document.addEventListener('pointerdown', (e) => {
-    if (window.__sotdMenu || window.__sotdGuideOpen || window.__sotdSpectate || broadcastMode() ||
-        (sotdSpectate !== null && sotdSpectate !== '0')) return;
-    if (e.button === 0 && e.target instanceof HTMLCanvasElement && !document.pointerLockElement) {
-        try {
-            e.target.requestPointerLock()?.catch(err => console.warn('Pointer lock refused', err));
-        } catch (err) {
-            console.warn('Pointer lock unavailable', err);
-        }
+const mouseState = window.__sotdMouse = {
+    dx: 0,
+    dy: 0,
+    raw: false,
+    fallbackAvailable: false,
+    lockClick: false,
+    dragging: false,
+    canvasFocused: false,
+    pointerLocked: false,
+};
+const spectateMode = () => window.__sotdSpectate || (sotdSpectate !== null && sotdSpectate !== '0');
+const normalPlayMode = () => !window.__sotdMenu && !window.__sotdGuideOpen && !spectateMode() && !broadcastMode();
+
+function pointerLockFallback(err) {
+    mouseState.raw = false;
+    mouseState.fallbackAvailable = true;
+    console.warn('Pointer lock unavailable; drag-to-aim fallback enabled', err);
+}
+
+function requestPlainPointerLock(canvas) {
+    if (typeof canvas.requestPointerLock !== 'function') {
+        pointerLockFallback(new Error('requestPointerLock is not supported'));
+        return;
     }
+    try {
+        const request = canvas.requestPointerLock();
+        if (request && typeof request.catch === 'function') request.catch(pointerLockFallback);
+    } catch (err) {
+        pointerLockFallback(err);
+    }
+}
+
+function requestRawPointerLock(canvas) {
+    if (typeof canvas.requestPointerLock !== 'function') {
+        pointerLockFallback(new Error('requestPointerLock is not supported'));
+        return;
+    }
+    let retried = false;
+    const retryPlain = () => {
+        if (!retried) {
+            retried = true;
+            requestPlainPointerLock(canvas);
+        }
+    };
+    try {
+        const request = canvas.requestPointerLock({ unadjustedMovement: true });
+        if (request && typeof request.then === 'function') {
+            request.then(() => { mouseState.raw = true; }).catch(retryPlain);
+        }
+    } catch {
+        retryPlain();
+    }
+}
+
+document.addEventListener('pointerdown', (e) => {
+    const canvas = e.target instanceof HTMLCanvasElement ? e.target : null;
+    if (canvas) {
+        if (!canvas.hasAttribute('tabindex')) canvas.tabIndex = 0;
+        canvas.focus({ preventScroll: true });
+    }
+    mouseState.canvasFocused = !!canvas;
+    if (!canvas || e.button !== 0 || !normalPlayMode() || document.pointerLockElement) return;
+    mouseState.dragging = true;
+    if (!mouseState.fallbackAvailable) {
+        // This gesture is for input capture first. Rust suppresses it as a shot even when
+        // the lock request is asynchronous or eventually refused.
+        mouseState.lockClick = true;
+        requestRawPointerLock(canvas);
+    }
+}, true);
+
+function endMouseGesture(e) {
+    if (!e || e.button === 0) {
+        mouseState.dragging = false;
+        mouseState.lockClick = false;
+    }
+}
+document.addEventListener('pointerup', endMouseGesture, true);
+document.addEventListener('pointercancel', endMouseGesture, true);
+window.addEventListener('blur', () => {
+    mouseState.dragging = false;
+    mouseState.lockClick = false;
+    mouseState.canvasFocused = false;
+    mouseState.dx = mouseState.dy = 0;
 });
+
+document.addEventListener('pointermove', (e) => {
+    if (!document.pointerLockElement && !mouseState.dragging) return;
+    let events = [e];
+    if (typeof e.getCoalescedEvents === 'function') {
+        const coalesced = e.getCoalescedEvents();
+        if (coalesced.length) events = coalesced;
+    }
+    for (const event of events) {
+        mouseState.dx += event.movementX ?? 0;
+        mouseState.dy += event.movementY ?? 0;
+    }
+}, { capture: true, passive: true });
+
+document.addEventListener('pointerlockchange', () => {
+    const locked = !!document.pointerLockElement;
+    mouseState.pointerLocked = locked;
+    mouseState.dragging = false;
+    mouseState.dx = mouseState.dy = 0;
+    if (locked) mouseState.fallbackAvailable = false;
+});
+document.addEventListener('pointerlockerror', () => {
+    if (!document.pointerLockElement) mouseState.fallbackAvailable = true;
+});
+
 document.addEventListener('contextmenu', (e) => {
-    if (broadcastMode() && e.target instanceof HTMLCanvasElement) e.preventDefault();
+    if (e.target instanceof HTMLCanvasElement && (broadcastMode() || normalPlayMode())) e.preventDefault();
 });
+
+// Menu-local aim preferences. They are saved immediately, so every launch navigation picks
+// them up in Rust from the stable sotd.controls localStorage key.
+(function aimSettings() {
+    const sensitivity = document.getElementById('aim-sensitivity');
+    const fov = document.getElementById('aim-fov');
+    const invertY = document.getElementById('aim-invert-y');
+    if (!sensitivity || !fov || !invertY) return;
+    const clamp = (value, min, max, fallback) => Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+    let stored = {};
+    try {
+        stored = JSON.parse(localStorage.getItem('sotd.controls') || '{}') || {};
+    } catch {
+        stored = {};
+    }
+    sensitivity.value = clamp(Number(stored.sensitivity), 0.1, 5, 1).toFixed(2).replace(/\.00$/, '');
+    fov.value = Math.round(clamp(Number(stored.baseFov ?? stored.base_fov), 45, 120, 70));
+    invertY.checked = !!(stored.invertY ?? stored.invert_y);
+    const save = () => {
+        const settings = {
+            sensitivity: clamp(Number.parseFloat(sensitivity.value), 0.1, 5, 1),
+            baseFov: Math.round(clamp(Number.parseFloat(fov.value), 45, 120, 70)),
+            invertY: invertY.checked,
+        };
+        try {
+            localStorage.setItem('sotd.controls', JSON.stringify(settings));
+        } catch (err) {
+            console.warn('Aim settings could not be saved', err);
+        }
+    };
+    for (const input of [sensitivity, fov, invertY]) {
+        input.addEventListener('input', save);
+        input.addEventListener('change', save);
+    }
+    save();
+})();
 
 const showError = (msg) => {
     statusEl.classList.add("error");

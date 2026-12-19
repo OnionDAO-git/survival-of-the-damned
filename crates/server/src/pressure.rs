@@ -23,6 +23,23 @@ struct Hunt {
     axis: Vec2,
     coordinate: f32,
     next_bite: f32,
+    decoy: Option<(Vec2, f32)>,
+}
+
+#[cfg(test)]
+pub(super) fn queued_noise(world: &World) -> usize {
+    world.resource::<Pressure>().noise.len()
+}
+
+/// Lure the nearest *existing* hunter. Keep it on its traversable avenue: a
+/// decoy off the lane attracts it to the nearest point on the lane, not through walls.
+pub(super) fn divert(world: &mut World, pos: Vec2, until: f32) -> bool {
+    let Some(mut pressure) = world.get_resource_mut::<Pressure>() else { return false };
+    let Some(hunt) = pressure.hunts.values_mut().min_by(|a, b|
+        (a.axis * a.coordinate).distance_squared(pos).total_cmp(&(b.axis * b.coordinate).distance_squared(pos))
+    ) else { return false };
+    hunt.decoy = Some((pos, until));
+    true
 }
 fn team(world: &World, entity: Entity) -> Option<Team> {
     world
@@ -39,7 +56,7 @@ pub(super) fn pvp(world: &mut World, shooter: Entity, victim: Entity, amount: f3
     p.combat.entry(v).or_default().1 = true;
 }
 pub(super) fn gunshot(world: &mut World, shooter: Entity, pos: Vec2, weapon: WeaponKind) {
-    if !world.resource::<ServerCfg>().mode.esports() {
+    if weapon == WeaponKind::CompoundBow || !world.resource::<ServerCfg>().mode.esports() {
         return;
     }
     let at = world.resource::<EsportsRuntime>().match_time;
@@ -247,16 +264,19 @@ fn evaluate(world: &mut World, p: &mut Pressure, t: f32, phase: Eclipse, paced: 
                     axis,
                     coordinate,
                     next_bite: t + BITE_COOLDOWN,
+                    decoy: None,
                 }
             });
             // Sweep through the coarse contact instead of stopping on the exact target.
             let sweep = if (t / 4.) as u32 % 2 == 0 { 10. } else { -10. };
-            let goal = (fuzz(center).dot(hunt.axis) + sweep).clamp(HUNT_INNER, HUNT_REACH);
+            let decoy = hunt.decoy.filter(|(_, until)| t < *until);
+            let goal = decoy.map_or_else(|| fuzz(center).dot(hunt.axis) + sweep, |(pos, _)| pos.dot(hunt.axis))
+                .clamp(HUNT_INNER, HUNT_REACH);
             let step = HUNT_SPEED * SAMPLE;
             hunt.coordinate += (goal - hunt.coordinate).clamp(-step, step);
             let pos = hunt.axis * hunt.coordinate;
             world.entity_mut(hunt.entity).insert(Predator(pos));
-            if t >= hunt.next_bite {
+            if decoy.is_none() && t >= hunt.next_bite {
                 // Deterministic nearest marked squad member, using 3-D contact (no biting
                 // players on a roof above the avenue). Hazards aren't combat/score targets.
                 if let Some(victim) = members
@@ -399,24 +419,32 @@ mod tests {
             Stage::Exposed
         );
         for i in 211..=234 {
+            if i == 212 {
+                assert!(divert(w, Vec2::ZERO, 216. * SAMPLE));
+            }
             w.resource_scope(|w, mut pressure: Mut<Pressure>| {
                 evaluate(w, &mut pressure, i as f32 * SAMPLE, Eclipse::Night, 540.);
             });
             let Predator(pos) = w.query::<&Predator>().single(w).unwrap();
             assert_eq!(pos.y, 0.);
             assert!(pos.x.abs() <= HUNT_REACH);
+            if i == 215 {
+                assert!(pos.x < 137., "hunter should leave the marked squad for the thumper");
+            }
         }
         assert!(w.get::<Health>(actor).unwrap().0 < 100.);
         assert_eq!(w.get::<Shield>(actor).unwrap().0, 0.);
         assert!(w.resource::<DamageLedger>().by_victim.is_empty());
         assert_eq!(w.get::<PlayerScore>(actor).unwrap().damage_dealt, 0.);
-        // A recent attacker must not get a "zone grace" kill when the predator finishes.
+        // Old PvP damage cannot turn a later predator kill into elimination credit.
+        // Recent PvP attribution is covered by the lifecycle tests.
         w.get_mut::<Health>(actor).unwrap().0 = 1.;
+        w.resource_mut::<SimClock>().now = esports::DAMAGE_CREDIT_ZONE_GRACE + 0.1;
         w.resource_mut::<DamageLedger>().record(
             actor,
             DamageRecord {
-                attacker_client_id: 1,
-                attacker_squad: 1,
+                attacker_client_id: 3,
+                attacker_squad: 0,
                 amount: 5.,
                 at: 0.,
             },

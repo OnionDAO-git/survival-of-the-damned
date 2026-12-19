@@ -48,7 +48,9 @@ organizer credential on the same-origin HTTPS broadcast page. Use HTTPS/WSS
 in production. Seat claims and routing tickets expire with the worker.
 
 Each standard lobby runs one match, isolated from public play and other lobbies.
-After the match, players return to the menu.
+After the match, players return to the menu. For a multi-game event, see
+[Launch a private tournament series](CROWNFALL.md#launch-a-private-tournament-series)
+for the Crownfall Circuit host presets, game caps and private worker time limits.
 
 ## Run and deploy
 

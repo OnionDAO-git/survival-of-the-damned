@@ -72,6 +72,28 @@
 
     const botCount = () => room.players.filter(p => p.bot).length;
     const capacity = () => room?.mode === 'esports' ? 48 : 32;
+    const sameSeries = (a, b) => a?.games === b?.games && a?.finals === b?.finals;
+    function renderSeries(circuit) {
+        $('series-controls').hidden = !circuit;
+        if (!circuit) return;
+        const {games, finals} = room.effectiveSeries;
+        const format = !room.series ? 'inherit' : finals ? 'finals' : games === 1 ? 'single' : 'regular';
+        $('series-format').value = format;
+        const length = $('series-games');
+        $('series-length').hidden = format !== 'regular' && format !== 'finals';
+        if (!$('series-length').hidden) {
+            const min = finals ? 6 : 2;
+            if (length.options[0]?.value !== String(min)) {
+                length.replaceChildren(...Array.from({length: 11 - min}, (_, i) => new Option(min + i, min + i)));
+            }
+            length.value = games;
+        }
+        const description = finals
+            ? `Up to ${games} games. From game six, enter with at least 60 points and win to clinch; otherwise standings decide at the cap.`
+            : games === 1 ? 'One game; no series standings.' : `${games} games. Cumulative standings decide the champion.`;
+        $('series-description').textContent = (format === 'inherit' ? 'Server default: ' : '') + description +
+            (games > 10 ? ' This exceeds the private series range; the worker will stop after 90 minutes. Choose a shorter series here.' : '');
+    }
     function controls() {
         $('home').hidden = !!room;
         $('lobby').hidden = !room;
@@ -98,6 +120,7 @@
         const bots = botCount();
         $('room-code').textContent = room.code;
         const circuit = room.mode === 'esports';
+        renderSeries(circuit);
         const host = room.host === room.you;
         const desks = room.players.filter(p => p.role === 'caster').length;
         $('invite-caster').hidden = $('seat-controls').hidden = !circuit || !host;
@@ -175,7 +198,8 @@
     // A countdown tick or another player's arrival may precede our command's response.
     function acknowledged() {
         switch (pending?.type) {
-            case 'settings': return ['mode', 'target', 'auto', 'difficulty'].every(key => pending[key] === room[key]);
+            case 'settings': return ['mode', 'target', 'auto', 'difficulty'].every(key => pending[key] === room[key])
+                && sameSeries(pending.series, room.series);
             case 'bots': return pending.count === botCount();
             case 'start': return room.starting;
             case 'leave': return false;
@@ -261,7 +285,12 @@
     function settings(update) {
         if (Object.keys(update).every(key => update[key] === room[key])) return;
         const {mode, target, auto, difficulty} = room;
-        send({type: 'settings', mode, target, auto, difficulty, ...update});
+        const command = {type: 'settings', mode, target, auto, difficulty, series: room.series, ...update};
+        if (command.mode !== 'esports') {
+            delete command.series;
+            command.target = Math.min(32, command.target);
+        }
+        send(command);
     }
     for (const button of $('modes').children) button.onclick = () => {
         const mode = button.dataset.mode;
@@ -279,6 +308,12 @@
     };
     $('auto').onchange = () => settings({auto: $('auto').checked});
     $('difficulty').onchange = () => settings({difficulty: $('difficulty').value});
+    $('series-format').onchange = () => {
+        const format = $('series-format').value;
+        settings({series: format === 'inherit' ? null :
+            {games: {single: 1, regular: 3, finals: 10}[format], finals: format === 'finals'}});
+    };
+    $('series-games').onchange = () => settings({series: {...room.series, games: Number($('series-games').value)}});
     $('add').onclick = () => send({type: 'bots', count: botCount() + 1});
     $('remove').onclick = () => send({type: 'bots', count: botCount() - 1});
     $('fill').onclick = () => send({type: 'bots', count: room.target - room.competitors + botCount()});

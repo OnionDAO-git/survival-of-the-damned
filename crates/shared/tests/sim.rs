@@ -20,7 +20,7 @@ fn input_towards(from: Vec2, to: Vec2, sprint: bool) -> PlayerInput {
 }
 
 fn grounded(x: f32, z: f32) -> MoveState {
-    MoveState { pos: Vec3::new(x, 0.0, z), vel_y: 0.0, grounded: true }
+    MoveState { pos: Vec3::new(x, 0.0, z), vel_y: 0.0, grounded: true, ..Default::default() }
 }
 
 fn xz(v: Vec3) -> Vec2 {
@@ -210,19 +210,25 @@ fn sprint_and_walk_speed_in_open() {
         let mut s = grounded(0.0, 0.0);
         // yaw = 0 faces -Z.
         let inp = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint, ..Default::default() };
+        // 30 warm-up ticks to finish accelerating, then exactly `speed` over the next second.
         for _ in 0..30 {
             step_player(&mut s, &inp, dt, &m);
         }
-        assert!((s.pos.z + speed).abs() < 1e-3, "{:?}", s.pos);
+        assert!((s.vel_xz.length() - speed).abs() < 1e-3, "v={:?}", s.vel_xz);
+        let z0 = s.pos.z;
+        for _ in 0..30 {
+            step_player(&mut s, &inp, dt, &m);
+        }
+        assert!((s.pos.z - z0 + speed).abs() < 1e-3, "{:?}", s.pos);
         assert!(s.pos.x.abs() < 1e-4);
     }
     // Sprint does not apply when strafing; diagonal is normalized.
     let mut s = grounded(0.0, 0.0);
     let inp = PlayerInput { move_dir: Vec2::new(1.0, 1.0), sprint: false, ..Default::default() };
-    for _ in 0..30 {
+    for _ in 0..60 {
         step_player(&mut s, &inp, dt, &m);
     }
-    assert!((xz(s.pos).length() - WALK_SPEED).abs() < 1e-3);
+    assert!((s.vel_xz.length() - WALK_SPEED).abs() < 1e-3);
     assert!(s.pos.x > 0.0 && s.pos.z < 0.0);
 }
 
@@ -304,6 +310,7 @@ fn movement_is_deterministic() {
                 sprint: rng.chance(0.5),
                 jump: rng.chance(0.05),
                 interact: false,
+                slide: rng.chance(0.1),
             };
             step_player(&mut s, &inp, rng.range_f32(0.01, 0.12), m);
             trace.push((s.pos.x.to_bits(), s.pos.y.to_bits(), s.pos.z.to_bits(), s.vel_y.to_bits(), s.grounded));
@@ -338,7 +345,7 @@ fn drop_lands_and_is_clear() {
     let mut rng = SplitMix64::new(3);
     for k in 0..60 {
         let p = Vec2::new(rng.range_f32(-299.0, 299.0), rng.range_f32(-299.0, 299.0));
-        let mut s = MoveState { pos: Vec3::new(p.x, DROP_HEIGHT, p.y), vel_y: 0.0, grounded: false };
+        let mut s = MoveState { pos: Vec3::new(p.x, DROP_HEIGHT, p.y), vel_y: 0.0, grounded: false, ..Default::default() };
         let inp = PlayerInput { move_dir: Vec2::new(0.3, 1.0), yaw: k as f32, ..Default::default() };
         let mut landed = false;
         for _ in 0..(10 * 30) {
@@ -352,6 +359,260 @@ fn drop_lands_and_is_clear() {
         assert!(s.grounded && s.pos.y == 0.0);
         assert!(is_position_free(m, xz(s.pos), 0.0), "landed inside something at {:?}", s.pos);
     }
+}
+
+// ---------------- slide & acceleration ----------------
+
+fn sprint_input() -> PlayerInput {
+    PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, ..Default::default() }
+}
+
+/// Runs `s` at full sprint (warm-up) so velocity is at sprint speed, facing -Z.
+fn sprinting(mut s: MoveState, m: &WorldMap, ticks: usize) -> MoveState {
+    let dt = TICK_DT;
+    for _ in 0..ticks {
+        step_player(&mut s, &sprint_input(), dt, m);
+    }
+    s
+}
+
+#[test]
+fn slide_boosts_above_sprint_then_decays() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    assert!((s.vel_xz.length() - SPRINT_SPEED).abs() < 0.2, "warm-up v={}", s.vel_xz.length());
+
+    // Held slide while sprinting forward: first tick starts the slide.
+    let inp = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, slide: true, ..Default::default() };
+    step_player(&mut s, &inp, dt, &m);
+    assert!(s.slide_left > 0.0, "slide should be active");
+    assert!(s.vel_xz.length() > SPRINT_SPEED + 1.0, "boost above sprint: v={}", s.vel_xz.length());
+    assert!(s.slide_cd > SLIDE_DURATION, "cooldown running");
+
+    // Speed decays monotonically while sliding, and the slide ends at/below sprint speed.
+    let mut last = s.vel_xz.length();
+    let mut ticks = 0;
+    loop {
+        step_player(&mut s, &inp, dt, &m);
+        ticks += 1;
+        let v = s.vel_xz.length();
+        if s.slide_left > 0.0 {
+            assert!(v < last + 1e-4, "decay: {last} -> {v}");
+            assert!(v > SPRINT_SPEED - 0.5, "still fast while sliding: {v}");
+        } else {
+            break;
+        }
+        last = v;
+        assert!(ticks < 120, "slide must be finite");
+    }
+    assert!(ticks as f32 * dt <= SLIDE_DURATION + dt, "slide lasted too long: {ticks}");
+}
+
+#[test]
+fn no_slide_backward_idle_or_walking() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    // Backward movement + slide: never slides.
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    for _ in 0..30 {
+        step_player(&mut s, &PlayerInput { move_dir: Vec2::new(0.0, -1.0), sprint: true, slide: true, ..Default::default() }, dt, &m);
+        assert_eq!(s.slide_left, 0.0, "backward slide must not start");
+    }
+    // Idle (no move input) + slide: never slides.
+    let mut s = grounded(0.0, 200.0);
+    for _ in 0..30 {
+        step_player(&mut s, &PlayerInput { slide: true, ..Default::default() }, dt, &m);
+        assert_eq!(s.slide_left, 0.0, "idle slide must not start");
+        assert_eq!(s.slide_cd, 0.0);
+    }
+    // Walking (no sprint) + slide: never slides.
+    let mut s = grounded(0.0, 200.0);
+    for _ in 0..30 {
+        step_player(&mut s, &PlayerInput { move_dir: Vec2::new(0.0, 1.0), slide: true, ..Default::default() }, dt, &m);
+        assert_eq!(s.slide_left, 0.0, "walking slide must not start");
+    }
+    // Sprint-strafe (pure sideways) DOES slide per the sprint rules.
+    let mut s = grounded(0.0, 200.0);
+    let strafe = PlayerInput { move_dir: Vec2::new(1.0, 0.0), sprint: true, ..Default::default() };
+    for _ in 0..30 {
+        step_player(&mut s, &strafe, dt, &m);
+    }
+    let inp = PlayerInput { move_dir: Vec2::new(1.0, 0.0), sprint: true, slide: true, ..Default::default() };
+    step_player(&mut s, &inp, dt, &m);
+    assert!(s.slide_left > 0.0, "strafe-sprint slide should start");
+}
+
+#[test]
+fn slide_cooldown_prevents_spam() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    let inp = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, slide: true, ..Default::default() };
+    // Start + finish a slide (held input the whole time).
+    step_player(&mut s, &inp, dt, &m);
+    assert!(s.slide_left > 0.0);
+    let mut t = 0.0;
+    while s.slide_left > 0.0 {
+        step_player(&mut s, &inp, dt, &m);
+        t += dt;
+        assert!(t < SLIDE_DURATION + dt * 2.0, "first slide never ended");
+    }
+    t = 0.0;
+    // Keep holding slide through the inactive cooldown, not just the first slide.
+    while s.slide_left == 0.0 {
+        step_player(&mut s, &inp, dt, &m);
+        t += dt;
+        assert!(t < SLIDE_DURATION + SLIDE_COOLDOWN + 2.0, "second slide never started");
+    }
+    // Cooldown: second slide cannot start before SLIDE_COOLDOWN elapsed after the first ended.
+    assert!(t >= SLIDE_COOLDOWN - dt, "re-slid too early: t={t}");
+}
+
+#[test]
+fn slide_jump_out_preserves_momentum() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    let inp = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, slide: true, ..Default::default() };
+    step_player(&mut s, &inp, dt, &m);
+    assert!(s.slide_left > 0.0);
+    let v_before = s.vel_xz.length();
+    // Jump out of the slide: slide ends, airborne keeps horizontal momentum.
+    let jump = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, slide: true, jump: true, ..Default::default() };
+    step_player(&mut s, &jump, dt, &m);
+    assert!(!s.grounded);
+    assert_eq!(s.slide_left, 0.0, "jump ends the slide");
+    assert!(s.vel_xz.length() > SPRINT_SPEED + 0.5, "momentum kept: {} (was {v_before})", s.vel_xz.length());
+}
+
+#[test]
+fn slide_limited_steering() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    // Sprint forward (-Z), then slide while holding a hard right strafe.
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    let inp = PlayerInput { move_dir: Vec2::new(1.0, 0.0), sprint: true, slide: true, ..Default::default() };
+    step_player(&mut s, &inp, dt, &m);
+    assert!(s.slide_left > 0.0);
+    let start_z = s.pos.z;
+    let mut x_first = f32::NAN;
+    for i in 0..10 {
+        step_player(&mut s, &inp, dt, &m);
+        if i == 0 {
+            x_first = s.pos.x;
+        }
+    }
+    // Limited steering: after ~0.37s of sliding, direction rotated by at most
+    // SLIDE_STEER_RATE * t (~35 deg), so forward progress still dominates.
+    let fwd = start_z - s.pos.z;
+    let side = s.pos.x - x_first;
+    assert!(fwd > side, "steering too strong: fwd {fwd} side {side}");
+    assert!(side > 0.01, "steering should curve at least somewhat");
+}
+
+#[test]
+fn slide_collision_stays_robust_and_deterministic() {
+    // Sliding into a wall: no penetration, no tunnelling, deterministic.
+    let shape = Shape::Box { center: Vec3::new(0.0, 1.0, 150.0), half: Vec3::new(4.0, 1.0, 1.0) };
+    let run = || {
+        let m = test_map(vec![obstacle(shape)]);
+        let dt = TICK_DT;
+        let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+        let inp = PlayerInput { move_dir: Vec2::new(0.0, 1.0), sprint: true, slide: true, ..Default::default() };
+        for _ in 0..90 {
+            step_player(&mut s, &inp, dt, &m);
+        }
+        s
+    };
+    let a = run();
+    let b = run();
+    assert_eq!(a.pos, b.pos);
+    assert_eq!(a.vel_xz, b.vel_xz);
+    assert!(shape.footprint_distance(xz(a.pos)) >= PLAYER_RADIUS - 1e-3, "penetrated: {:?}", a.pos);
+    assert!(a.pos.z > 151.0, "tunnelled through wall: {:?}", a.pos);
+    // The wall killed the velocity into it — the player is slow at the wall.
+    assert!(a.vel_xz.length() < SPRINT_SPEED, "v={}", a.vel_xz.length());
+}
+
+#[test]
+fn acceleration_is_fast_and_stopping_is_fast() {
+    let m = test_map(Vec::new());
+    let dt = TICK_DT;
+    // From standstill to ~full sprint within a quarter second.
+    let mut s = grounded(0.0, 200.0);
+    let inp = sprint_input();
+    let mut reached = usize::MAX;
+    for i in 0..30 {
+        step_player(&mut s, &inp, dt, &m);
+        if s.vel_xz.length() >= SPRINT_SPEED - 1e-3 {
+            reached = i;
+            break;
+        }
+    }
+    assert!(reached < 8, "sprint reached after {} ticks", reached + 1);
+    // Walk accelerates even faster (lower target speed).
+    let mut s = grounded(0.0, 200.0);
+    for i in 0..30 {
+        step_player(&mut s, &PlayerInput { move_dir: Vec2::new(0.0, 1.0), ..Default::default() }, dt, &m);
+        if s.vel_xz.length() >= WALK_SPEED - 1e-3 {
+            assert!(i < 5, "walk reached after {} ticks", i + 1);
+            break;
+        }
+    }
+    // Stopping: from full sprint, no input, near-zero velocity within a quarter second.
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 30);
+    let idle = PlayerInput::default();
+    let mut stopped = usize::MAX;
+    for i in 0..30 {
+        step_player(&mut s, &idle, dt, &m);
+        if s.vel_xz.length() < 0.5 {
+            stopped = i;
+            break;
+        }
+    }
+    assert!(stopped < 8, "stopped after {} ticks (v={})", stopped + 1, s.vel_xz.length());
+    // Speed caps hold: sprint input never exceeds sprint cap in open ground.
+    let mut s = sprinting(grounded(0.0, 200.0), &m, 60);
+    assert!(s.vel_xz.length() <= SPRINT_SPEED + 1e-3);
+    let walk = PlayerInput { move_dir: Vec2::new(0.0, 1.0), ..Default::default() };
+    for _ in 0..30 {
+        step_player(&mut s, &walk, dt, &m);
+    }
+    assert!((s.vel_xz.length() - WALK_SPEED).abs() < 1e-2, "walk cap v={}", s.vel_xz.length());
+}
+
+#[test]
+fn movement_determinism_with_slide_and_accel() {
+    let m = map42();
+    let run = || {
+        let mut s = grounded(120.0, 15.0);
+        let mut rng = SplitMix64::new(99);
+        let mut trace = Vec::new();
+        for i in 0..400u32 {
+            let inp = PlayerInput {
+                seq: i,
+                move_dir: Vec2::new(rng.range_f32(-1.0, 1.0), rng.range_f32(-1.0, 1.0)),
+                yaw: rng.range_f32(-3.2, 3.2),
+                pitch: 0.0,
+                sprint: rng.chance(0.6),
+                jump: rng.chance(0.05),
+                interact: false,
+                slide: rng.chance(0.4),
+            };
+            step_player(&mut s, &inp, TICK_DT, m);
+            trace.push((
+                s.pos.x.to_bits(),
+                s.pos.z.to_bits(),
+                s.vel_xz.x.to_bits(),
+                s.vel_xz.y.to_bits(),
+                s.slide_left.to_bits(),
+                s.slide_cd.to_bits(),
+            ));
+        }
+        trace
+    };
+    assert_eq!(run(), run());
 }
 
 // ---------------- combat ----------------
@@ -510,20 +771,20 @@ fn zone_shrinks_correctly_for_many_seeds() {
 fn zone_large_dt_carries_over_and_is_deterministic() {
     let mut a = ZoneState::new(7);
     let mut b = ZoneState::new(7);
-    a.tick(60.0 + 45.0 + 10.0);
-    for _ in 0..230 {
+    a.tick(120.0 + 95.0 + 10.0);
+    for _ in 0..450 {
         b.tick(0.5);
     }
     assert_eq!(a.phase, 1);
     assert_eq!(b.phase, 1);
-    assert!(!a.shrinking && (a.timer - 35.0).abs() < 1e-3);
+    assert!(!a.shrinking && (a.timer - 80.0).abs() < 1e-3);
     assert_eq!(a.center, b.center);
     assert_eq!(a.next_center, b.next_center);
     assert!((a.radius - 220.0).abs() < 1e-4);
     // Mid-shrink lerp.
     let mut c = ZoneState::new(7);
     let (c0, r0, c1, r1) = (c.center, c.radius, c.next_center, c.next_radius);
-    c.tick(60.0 + 22.5);
+    c.tick(120.0 + 95.0 * 0.5);
     assert!(c.shrinking);
     assert!((c.radius - (r0 + r1) * 0.5).abs() < 1e-3);
     assert!(c.center.distance((c0 + c1) * 0.5) < 1e-3);

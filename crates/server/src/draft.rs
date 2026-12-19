@@ -70,13 +70,18 @@ pub fn begin(world: &mut World) {
     let seconds = env_var("SOTD_DRAFT_SECONDS", 60u8).clamp(1, 60);
     let now = world.get_resource_or_init::<Time<Real>>().elapsed_secs_f64();
     let allowance = f64::from(seconds) / 4.;
-    info!("draft {round} opened: order {order:?}, deadline {seconds}s");
+    let final_arena = match world.query::<&SeriesTable>().single(world) {
+        Ok(table) => series_arena(world.resource::<ServerCfg>().seed, table.played),
+        Err(_) => esports::final_arena_for_seed(seed),
+    };
+    info!("draft {round} opened: final arena {final_arena}, order {order:?}, deadline {seconds}s");
     world.insert_resource(Clock {
         deadline: now + f64::from(seconds),
         turn_deadline: now + allowance,
         allowance,
     });
     world.spawn(DraftBoard {
+        final_arena,
         order,
         captains,
         gates: [None; 16],
@@ -153,7 +158,7 @@ pub fn tick(world: &mut World) {
     let mut notifications = Vec::new();
     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
     let mut query = world.query::<(Entity, &mut DraftBoard)>();
-    let entity = world.resource_scope(|world, mut clock: Mut<Clock>| {
+    let completed = world.resource_scope(|world, mut clock: Mut<Clock>| {
         let (e, mut b) = query.single_mut(world).expect("draft board");
         // Replicate seconds/picks, not a mutation every simulation tick.
         let before = (b.total_seconds, b.turn_seconds, b.current());
@@ -161,7 +166,7 @@ pub fn tick(world: &mut World) {
         if before != (b.total_seconds, b.turn_seconds, b.current()) {
             b.set_changed();
         }
-        b.current().is_none().then_some(e)
+        b.current().is_none().then_some((e, b.final_arena))
     });
     for message in notifications {
         world.server_trigger(ToClients {
@@ -169,14 +174,14 @@ pub fn tick(world: &mut World) {
             message,
         });
     }
-    if let Some(board) = entity {
+    if let Some((board, final_arena)) = completed {
         if world
             .resource::<series::Tournament>()
             .roster
             .iter()
             .any(|(e, _)| world.get::<Player>(*e).is_some())
         {
-            start_match(world);
+            start_match(world, Some(final_arena));
         } else {
             series::clear(world);
             super::reset_to_lobby(world);
@@ -260,6 +265,7 @@ mod tests {
     fn full_lobby_with_no_picks_finishes_at_sixty_not_240_seconds() {
         let mut b = DraftBoard {
             round: 1,
+            final_arena: esports::FinalArena::Loop,
             order: (0..16).rev().collect(),
             gates: [None; 16],
             captains: [None; 16],

@@ -11,7 +11,7 @@ use sotd_shared::{
 };
 
 use super::{NetSystems, sim};
-use crate::common::{BroadcastCamera, BroadcastCameraMode, ClientConfig, LocalPlayer, LocalView, MainCamera, SpectateTarget};
+use crate::common::{AimSettings, BroadcastCamera, BroadcastCameraMode, ClientConfig, LocalPlayer, LocalView, MainCamera, SpectateTarget, weapon_ads_fov};
 
 const SHOULDER_OFFSET: f32 = 0.55;
 const SNIPER_SHOULDER_OFFSET: f32 = 0.22;
@@ -20,10 +20,6 @@ const AIM_DIST: f32 = 1.65;
 const RIFLE_AIM_DIST: f32 = 1.35;
 const SNIPER_AIM_DIST: f32 = 0.55;
 const DROP_DIST: f32 = 8.0;
-const FOV: f32 = 70.0;
-const AIM_FOV: f32 = 48.0;
-const RIFLE_AIM_FOV: f32 = 38.0;
-const SNIPER_AIM_FOV: f32 = 22.0;
 const DROP_FOV: f32 = 80.0;
 const DROP_PITCH_BIAS: f32 = -0.45;
 const SMOOTH: f32 = 12.0;
@@ -55,7 +51,7 @@ struct Rig {
 
 impl Default for Rig {
     fn default() -> Self {
-        Self { dist: DIST, fov: FOV, shoulder_offset: SHOULDER_OFFSET, orbit_angle: 0.0, watch: None }
+        Self { dist: DIST, fov: AimSettings::default().base_fov, shoulder_offset: SHOULDER_OFFSET, orbit_angle: 0.0, watch: None }
     }
 }
 
@@ -85,12 +81,12 @@ fn smooth_watch(previous: Option<WatchPose>, goal: Option<WatchPose>, dt: f32) -
     Some(pose)
 }
 
-fn spawn_camera(mut commands: Commands) {
+fn spawn_camera(mut commands: Commands, settings: Res<AimSettings>) {
     commands.spawn((
         Name::new("MainCamera"),
         Camera3d::default(),
         MainCamera,
-        Projection::Perspective(PerspectiveProjection { fov: FOV.to_radians(), ..default() }),
+        Projection::Perspective(PerspectiveProjection { fov: settings.base_fov.to_radians(), ..default() }),
         Transform::from_xyz(ORBIT_RADIUS, ORBIT_HEIGHT, 0.0).looking_at(Vec3::new(0.0, 4.0, 0.0), Vec3::Y),
     ));
 }
@@ -105,6 +101,7 @@ enum Mode {
 fn camera_rig(
     time: Res<Time>,
     view: Res<LocalView>,
+    settings: Res<AimSettings>,
     config: Res<ClientConfig>,
     spectate: Res<SpectateTarget>,
     caster: Res<BroadcastCamera>,
@@ -144,15 +141,7 @@ fn camera_rig(
         }
     } else {
         match local.single() {
-            Ok((t, PlayerState::Alive, loadout)) => Mode::Follow {
-                feet: t.translation,
-                yaw: view.yaw,
-                pitch: view.pitch,
-                dropping: false,
-                watching: None,
-                weapon: loadout.and_then(Loadout::active_weapon),
-            },
-            Ok((t, PlayerState::Downed, loadout)) => Mode::Follow {
+            Ok((t, PlayerState::Alive | PlayerState::Downed, loadout)) => Mode::Follow {
                 feet: t.translation,
                 yaw: view.yaw,
                 pitch: view.pitch,
@@ -180,28 +169,25 @@ fn camera_rig(
     rig.watch = smooth_watch(rig.watch, goal, dt);
 
     let first_person = view.first_person && matches!(mode, Mode::Follow { watching: None, dropping: false, .. });
+    let base_fov = settings.base_fov;
     let (target_dist, target_fov, target_shoulder) = match mode {
-        Mode::Follow { watching: Some(_), .. } => (WATCH_DIST, FOV, SHOULDER_OFFSET),
+        Mode::Follow { watching: Some(_), .. } => (WATCH_DIST, base_fov, SHOULDER_OFFSET),
         Mode::Follow { dropping: true, .. } => (DROP_DIST, DROP_FOV, SHOULDER_OFFSET),
         Mode::Follow { weapon, .. } if view.aiming => {
-            let aim_fov = match weapon {
-                Some(WeaponKind::Sniper | WeaponKind::RailSniper) => SNIPER_AIM_FOV,
-                Some(WeaponKind::Rifle) => RIFLE_AIM_FOV,
-                Some(WeaponKind::Pistol | WeaponKind::Smg | WeaponKind::Shotgun | WeaponKind::HeavyShotgun | WeaponKind::RocketLauncher) | None => AIM_FOV,
-            };
+            let aim_fov = weapon_ads_fov(base_fov, weapon);
             if first_person {
                 (0.0, aim_fov, 0.0)
             } else {
                 match weapon {
-                    Some(WeaponKind::Sniper | WeaponKind::RailSniper) => (SNIPER_AIM_DIST, SNIPER_AIM_FOV, SNIPER_SHOULDER_OFFSET),
-                    Some(WeaponKind::Rifle) => (RIFLE_AIM_DIST, RIFLE_AIM_FOV, SHOULDER_OFFSET),
-                    Some(WeaponKind::Pistol | WeaponKind::Smg | WeaponKind::Shotgun | WeaponKind::HeavyShotgun | WeaponKind::RocketLauncher) | None => (AIM_DIST, AIM_FOV, SHOULDER_OFFSET),
+                    Some(WeaponKind::Sniper | WeaponKind::RailSniper) => (SNIPER_AIM_DIST, aim_fov, SNIPER_SHOULDER_OFFSET),
+                    Some(WeaponKind::Rifle) => (RIFLE_AIM_DIST, aim_fov, SHOULDER_OFFSET),
+                    _ => (AIM_DIST, aim_fov, SHOULDER_OFFSET),
                 }
             }
         }
-        Mode::Follow { .. } if first_person => (0.0, 80.0, 0.0),
+        Mode::Follow { .. } if first_person => (0.0, base_fov, 0.0),
         Mode::Overview { .. } => (DIST, OVERVIEW_FOV, SHOULDER_OFFSET),
-        _ => (DIST, FOV, SHOULDER_OFFSET),
+        _ => (DIST, base_fov, SHOULDER_OFFSET),
     };
     let k = 1.0 - (-SMOOTH * dt).exp();
     rig.dist += (target_dist - rig.dist) * k;

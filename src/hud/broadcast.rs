@@ -413,9 +413,10 @@ fn update(
             TextPart::FocusStats => {
                 let s = focus.map_or(String::new(), |p| {
                     let weapon = p.loadout.active_weapon().map_or("UNARMED", |w| w.name());
-                    let ammo = if p.loadout.active_weapon().is_some() {
+                    let ammo = if let Some(w) = p.loadout.active_weapon() {
                         let slot = p.loadout.active as usize & 1;
-                        format!("  ·  {}/{}", p.loadout.mags[slot], p.loadout.reserve)
+                        if w.limited() { format!("  ·  {} LEFT", p.loadout.mags[slot]) }
+                        else { format!("  ·  {}/{}", p.loadout.mags[slot], p.loadout.reserve) }
                     } else {
                         String::new()
                     };

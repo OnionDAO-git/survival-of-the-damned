@@ -11,10 +11,9 @@ use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::movement::PlayerInput;
-use crate::power::{PowerPadState, PowerWeaponKind};
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0006;
+pub const PROTOCOL_ID: u64 = 0x507D_0008;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -37,6 +36,12 @@ pub struct NetTransform {
     pub pitch: f32,
     pub vel_y: f32,
     pub grounded: bool,
+    /// Horizontal velocity (deterministic movement model; client reconciliation).
+    pub vel_xz: Vec2,
+    /// Time left in the active slide, 0 = not sliding (client reconciliation).
+    pub slide_left: f32,
+    /// Slide cooldown remaining (client reconciliation).
+    pub slide_cd: f32,
     /// Last `PlayerInput::seq` the server applied for this player (client reconciliation).
     pub ack_seq: u32,
 }
@@ -160,7 +165,7 @@ pub enum RelayCoreState {
 }
 
 /// One stealable competitive objective. `home_pos` is the biome vault; `pos` is the current
-/// ground position when not carried. Channel fields let clients show extraction/deposit progress.
+/// ground position when not carried and only the latest public ping while carried.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Replicated)]
 pub struct RelayCore {
@@ -175,30 +180,18 @@ pub struct RelayCore {
     pub channel_squad: Option<u8>,
 }
 
+impl RelayCore {
+    pub fn attachment_pos(carrier_pos: Vec3) -> Vec3 {
+        carrier_pos + Vec3::Y * 0.9
+    }
+}
+
 /// Deposit location near Crown Spire. Four ports make end-game rotations less binary.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Replicated)]
 pub struct RelayPort {
     pub id: u8,
     pub pos: Vec3,
-}
-
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(Replicated)]
-pub struct PowerPad {
-    pub id: u8,
-    pub kind: PowerWeaponKind,
-    pub state: PowerPadState,
-    pub pos: Vec3,
-    pub next_spawn_at: f32,
-    pub time_remaining: f32,
-}
-
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(Replicated)]
-pub struct PowerProjectile {
-    pub pos: Vec3,
-    pub velocity: Vec3,
 }
 
 /// Singleton competitive scoreboard/status. The entity exists only in esports matches, so every
@@ -313,8 +306,6 @@ pub enum EsportsEventKind {
     BeaconActive,
     BeaconClaimed,
     ChampionCrown,
-    PowerWeaponAnnounced,
-    PowerWeaponAvailable,
 }
 
 #[derive(Event, Clone, Debug, Serialize, Deserialize)]
@@ -375,8 +366,6 @@ impl Plugin for ProtocolPlugin {
             .replicate::<LootItem>()
             .replicate::<RelayCore>()
             .replicate::<RelayPort>()
-            .replicate::<PowerPad>()
-            .replicate::<PowerProjectile>()
             .replicate::<EsportsInfo>()
             .replicate::<MatchInfo>()
             .replicate::<ZoneInfo>()
@@ -400,5 +389,10 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<crate::pressure::NoiseBatch>(Channel::Unreliable)
             .add_server_event::<EndgameStarted>(Channel::Ordered)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
+        crate::utility::register(app);
+        crate::throwables::register(app);
+        app.replicate::<crate::power::PowerPad>()
+            .replicate::<crate::power::RocketPos>()
+            .add_server_event::<crate::power::PadNotice>(Channel::Ordered);
     }
 }

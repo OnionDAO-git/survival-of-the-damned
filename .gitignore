@@ -1,4 +1,5 @@
 /target
 /dist
+review-*.jsonl
 .DS_Store
 tools/art/node_modules/

@@ -4,7 +4,7 @@
  *
  * Zero imports — receives THREE and containerEl directly.
  * Exports: createCharacterTurntable(THREE, containerEl)
- *   -> { setCharacter(charFactory, accentColor), dispose() }
+ *   -> { setCharacter(charFactory, accentColor), dispose(), setPaused(paused), isPaused() }
  */
 
 const TEXTURE_SLOTS = [
@@ -177,16 +177,22 @@ function buildRunePedestal(THREE, initialAccent) {
 }
 
 export function createCharacterTurntable(THREE, containerEl) {
-  const defaultWidth = 336;
-  const defaultHeight = 210;
+  const DEFAULT_WIDTH = 336;
+  const DEFAULT_HEIGHT = 210;
+  const TWO_PI = Math.PI * 2;
+  const MAX_DT = 0.05;
+  const INITIAL_ROTATION_Y = -0.35;
 
-  const getSize = () => ({
-    width: Math.max(1, (containerEl && containerEl.clientWidth) || defaultWidth),
-    height: Math.max(1, (containerEl && containerEl.clientHeight) || defaultHeight),
-  });
+  const getPixelRatio = () =>
+    Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2);
 
-  const initialSize = getSize();
   let disposed = false;
+  let manualPaused = false;
+  let isIntersecting = true;
+
+  let currentWidth = containerEl && containerEl.clientWidth > 0 ? containerEl.clientWidth : DEFAULT_WIDTH;
+  let currentHeight = containerEl && containerEl.clientHeight > 0 ? containerEl.clientHeight : DEFAULT_HEIGHT;
+  let currentDpr = getPixelRatio();
 
   // Renderer
   const renderer = new THREE.WebGLRenderer({
@@ -194,8 +200,8 @@ export function createCharacterTurntable(THREE, containerEl) {
     antialias: true,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 2));
-  renderer.setSize(initialSize.width, initialSize.height, false);
+  renderer.setPixelRatio(currentDpr);
+  renderer.setSize(currentWidth, currentHeight, false);
   renderer.setClearColor(0x000000, 0);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
@@ -221,7 +227,7 @@ export function createCharacterTurntable(THREE, containerEl) {
 
   const camera = new THREE.PerspectiveCamera(
     34,
-    initialSize.width / initialSize.height,
+    currentWidth / currentHeight,
     0.1,
     40
   );
@@ -265,20 +271,50 @@ export function createCharacterTurntable(THREE, containerEl) {
   // Turntable root (pedestal + active character spin together)
   const turntableGroup = new THREE.Group();
   turntableGroup.name = 'CharacterTurntableGroup';
-  turntableGroup.rotation.y = -0.35;
+  turntableGroup.rotation.y = INITIAL_ROTATION_Y;
   scene.add(turntableGroup);
 
   const defaultAccent = 0x38bdf8;
   const pedestal = buildRunePedestal(THREE, defaultAccent);
   turntableGroup.add(pedestal.group);
 
-  // Character state
+  // Character state + reusable bounding helpers
   let currentCharWrapper = null;
   let currentCharInstance = null;
   let currentUpdateFn = null;
 
   const tmpColor = new THREE.Color(defaultAccent);
   const rimBlendWhite = new THREE.Color(0xdbeafe);
+  const tmpBox = new THREE.Box3();
+  const tmpSize = new THREE.Vector3();
+  const tmpCenter = new THREE.Vector3();
+
+  // Pointer drag-to-spin + silky inertia damping & auto-rotation handoff
+  const AUTO_SPIN_SPEED = 0.46; // rad/s
+  const DRAG_SENSITIVITY = 0.0115; // rad/px
+  const MAX_DRAG_VELOCITY = 14.0; // rad/s
+  const INERTIA_DAMPING = 3.4; // viscous decay rate (1/s)
+  const AUTO_RESUME_RATE = 2.4; // smooth velocity blend into auto-spin (1/s)
+  const RESUME_COOLDOWN = 1.1; // seconds of pure coast before auto-spin resumes
+
+  let isDragging = false;
+  let activePointerId = null;
+  let lastPointerX = 0;
+  let lastMoveTime = 0;
+  let currentRotationY = INITIAL_ROTATION_Y;
+  let targetRotationY = INITIAL_ROTATION_Y;
+  let spinVelocity = AUTO_SPIN_SPEED;
+  let resumeCooldown = 0;
+
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+
+  function nowClockMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  }
 
   function applyAccentColor(accentColor) {
     try {
@@ -360,50 +396,46 @@ export function createCharacterTurntable(THREE, containerEl) {
     // Normalize scale & ground feet flush on the stone pedestal (y = 0)
     // Apply transforms to wrapper so charRoot's own local transforms remain free for update(t)
     wrapper.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(charRoot);
-    if (!box.isEmpty()) {
-      const size = new THREE.Vector3();
-      box.getSize(size);
+    tmpBox.setFromObject(charRoot);
+    if (!tmpBox.isEmpty()) {
+      tmpBox.getSize(tmpSize);
 
       const targetHeight = 1.92;
-      const scale = size.y > 0.01 ? targetHeight / size.y : 1;
+      const scale = tmpSize.y > 0.01 ? targetHeight / tmpSize.y : 1;
       wrapper.scale.setScalar(scale);
 
       wrapper.updateMatrixWorld(true);
-      const scaledBox = new THREE.Box3().setFromObject(wrapper);
-      const scaledCenter = new THREE.Vector3();
-      scaledBox.getCenter(scaledCenter);
+      tmpBox.setFromObject(wrapper);
+      tmpBox.getCenter(tmpCenter);
 
-      wrapper.position.x -= scaledCenter.x;
-      wrapper.position.z -= scaledCenter.z;
-      wrapper.position.y -= scaledBox.min.y;
+      wrapper.position.x -= tmpCenter.x;
+      wrapper.position.z -= tmpCenter.z;
+      wrapper.position.y -= tmpBox.min.y;
     }
 
     turntableGroup.add(wrapper);
-    turntableGroup.rotation.y = -0.35;
-    dragVelocity = 0;
+    currentRotationY = INITIAL_ROTATION_Y;
+    targetRotationY = INITIAL_ROTATION_Y;
+    turntableGroup.rotation.y = INITIAL_ROTATION_Y;
+    spinVelocity = AUTO_SPIN_SPEED * 0.35;
+    resumeCooldown = 0;
 
     currentCharWrapper = wrapper;
     currentCharInstance = instance;
     currentUpdateFn = updateFn;
+
+    syncPlaybackState();
   }
 
-  // Pointer drag-to-spin + smooth auto-rotation
-  const AUTO_SPIN_SPEED = 0.46; // rad/s
-  let isDragging = false;
-  let activePointerId = null;
-  let lastPointerX = 0;
-  let dragVelocity = 0;
-  let autoSpinBlend = 1;
-  let resumeCooldown = 0;
-
   function onPointerDown(e) {
+    if (disposed) return;
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
     isDragging = true;
     activePointerId = e.pointerId;
     lastPointerX = e.clientX;
-    dragVelocity = 0;
-    autoSpinBlend = 0;
+    lastMoveTime = nowClockMs();
+    targetRotationY = currentRotationY;
+    spinVelocity = 0;
     resumeCooldown = 0;
     canvas.style.cursor = 'grabbing';
     try {
@@ -411,15 +443,25 @@ export function createCharacterTurntable(THREE, containerEl) {
     } catch (_) {
       // Ignore if pointer capture is unsupported
     }
+    syncPlaybackState();
   }
 
   function onPointerMove(e) {
     if (!isDragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+    const now = nowClockMs();
     const dx = e.clientX - lastPointerX;
     lastPointerX = e.clientX;
-    const deltaAngle = dx * 0.012;
-    turntableGroup.rotation.y += deltaAngle;
-    dragVelocity = deltaAngle * 60; // approx rad/s
+
+    const moveDt = clamp((now - lastMoveTime) * 0.001, 0.004, 0.08);
+    lastMoveTime = now;
+
+    const deltaAngle = dx * DRAG_SENSITIVITY;
+    targetRotationY += deltaAngle;
+
+    // Frame-rate-independent EMA velocity estimator for silky flick inertia
+    const instantVel = clamp(deltaAngle / moveDt, -MAX_DRAG_VELOCITY, MAX_DRAG_VELOCITY);
+    const velAlpha = 1 - Math.exp(-22.0 * moveDt);
+    spinVelocity += (instantVel - spinVelocity) * velAlpha;
   }
 
   function endDrag(e) {
@@ -436,7 +478,18 @@ export function createCharacterTurntable(THREE, containerEl) {
     }
     isDragging = false;
     activePointerId = null;
-    resumeCooldown = 1.1;
+
+    // If pointer paused before release, bleed off stale impulse so drag-hold stops cleanly
+    const idleSinceMoveMs = nowClockMs() - lastMoveTime;
+    if (idleSinceMoveMs > 45) {
+      const holdDecay = Math.exp(-0.025 * (idleSinceMoveMs - 45));
+      spinVelocity *= holdDecay;
+    }
+    if (Math.abs(spinVelocity) < 0.04) {
+      spinVelocity = 0;
+    }
+
+    resumeCooldown = RESUME_COOLDOWN;
     canvas.style.cursor = 'grab';
   }
 
@@ -445,57 +498,224 @@ export function createCharacterTurntable(THREE, containerEl) {
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
 
-  // Responsive resizing
+  // Visibility & zero-size detection (skips GPU rendering whenever hidden/offscreen/collapsed)
+  function isRenderable() {
+    if (disposed || manualPaused) return false;
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    if (containerEl) {
+      if (!containerEl.isConnected || !canvas.isConnected) return false;
+      if (!isIntersecting) return false;
+      if (containerEl.clientWidth <= 0 || containerEl.clientHeight <= 0) return false;
+      if (canvas.clientWidth <= 0 || canvas.clientHeight <= 0) return false;
+    }
+    return true;
+  }
+
+  // Responsive resizing — avoids redundant WebGL buffer reallocations & skips zero-sized layouts
   function handleResize() {
     if (disposed) return;
-    const { width, height } = getSize();
-    camera.aspect = width / height;
-    camera.updateProjectionMatrix();
-    renderer.setSize(width, height, false);
+
+    const w = containerEl ? containerEl.clientWidth : DEFAULT_WIDTH;
+    const h = containerEl ? containerEl.clientHeight : DEFAULT_HEIGHT;
+    if (w <= 0 || h <= 0) {
+      syncPlaybackState();
+      return;
+    }
+
+    const dpr = getPixelRatio();
+    const dprChanged = dpr !== currentDpr;
+    const sizeChanged = w !== currentWidth || h !== currentHeight;
+
+    if (dprChanged) {
+      currentDpr = dpr;
+      renderer.setPixelRatio(currentDpr);
+    }
+    if (sizeChanged || dprChanged) {
+      currentWidth = w;
+      currentHeight = h;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+
+    syncPlaybackState();
   }
 
   let resizeObserver = null;
   if (typeof ResizeObserver !== 'undefined' && containerEl) {
     resizeObserver = new ResizeObserver(handleResize);
     resizeObserver.observe(containerEl);
+    resizeObserver.observe(canvas);
   } else if (typeof window !== 'undefined') {
     window.addEventListener('resize', handleResize);
   }
 
+  let intersectionObserver = null;
+  if (typeof IntersectionObserver !== 'undefined' && containerEl) {
+    intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          isIntersecting = Boolean(entries[i].isIntersecting);
+        }
+        if (!isIntersecting && isDragging) {
+          endDrag();
+        }
+        syncPlaybackState();
+      },
+      { threshold: 0 }
+    );
+    intersectionObserver.observe(canvas);
+  }
+
+  function onVisibilityChange() {
+    if (typeof document !== 'undefined' && document.hidden && isDragging) {
+      endDrag();
+    }
+    syncPlaybackState();
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
+  function canWakeFromPause() {
+    if (disposed || manualPaused) return true;
+    if (typeof document !== 'undefined' && document.hidden) return true;
+    if (!isIntersecting && intersectionObserver) return true;
+    if (containerEl) {
+      if ((!containerEl.isConnected || !canvas.isConnected) && (resizeObserver || intersectionObserver)) {
+        return true;
+      }
+      if ((containerEl.clientWidth <= 0 || containerEl.clientHeight <= 0 ||
+           canvas.clientWidth <= 0 || canvas.clientHeight <= 0) && resizeObserver) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Animation loop
   let rafId = null;
-  let startTime = 0;
+  let elapsedTime = 0;
   let lastFrameTime = 0;
 
+  function stopLoop() {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    lastFrameTime = 0;
+  }
+
+  function startLoop() {
+    if (disposed || rafId !== null) return;
+    lastFrameTime = 0;
+    rafId = requestAnimationFrame(animate);
+  }
+
+  function syncPlaybackState() {
+    if (disposed) {
+      stopLoop();
+      return;
+    }
+    if (isRenderable()) {
+      startLoop();
+    } else if (canWakeFromPause()) {
+      stopLoop();
+    }
+  }
+
+  function setPaused(paused) {
+    manualPaused = Boolean(paused);
+    if (manualPaused && isDragging) {
+      endDrag();
+    }
+    syncPlaybackState();
+  }
+
+  function isPaused() {
+    return disposed || manualPaused || !isRenderable();
+  }
+
   function animate(nowMs) {
-    if (disposed) return;
+    if (disposed) {
+      rafId = null;
+      return;
+    }
+
+    // Hard visibility / zero-size gate: zero GPU draw calls while hidden or collapsed
+    if (!isRenderable()) {
+      lastFrameTime = 0;
+      if (canWakeFromPause()) {
+        rafId = null;
+        return;
+      }
+      rafId = requestAnimationFrame(animate);
+      return;
+    }
+
     rafId = requestAnimationFrame(animate);
 
-    if (!startTime) {
-      startTime = nowMs;
-      lastFrameTime = nowMs;
+    // Sync canvas buffer if container resized before observer callback fired
+    if (containerEl) {
+      const cw = containerEl.clientWidth;
+      const ch = containerEl.clientHeight;
+      if (cw > 0 && ch > 0 && (cw !== currentWidth || ch !== currentHeight)) {
+        currentWidth = cw;
+        currentHeight = ch;
+        camera.aspect = cw / ch;
+        camera.updateProjectionMatrix();
+        renderer.setSize(cw, ch, false);
+      }
     }
 
-    const t = (nowMs - startTime) * 0.001;
-    const dt = Math.min((nowMs - lastFrameTime) * 0.001, 0.1);
+    // Strict dt clamping to [0, MAX_DT] + pause-safe elapsed timeline
+    let dt = 0;
+    if (lastFrameTime > 0) {
+      const rawDt = (nowMs - lastFrameTime) * 0.001;
+      dt = rawDt > 0 ? (rawDt > MAX_DT ? MAX_DT : rawDt) : 0;
+    }
     lastFrameTime = nowMs;
+    elapsedTime += dt;
+    const t = elapsedTime;
 
-    // Turntable rotation: inertia damping after drag, then smooth auto-rotation resume
-    if (!isDragging) {
-      if (Math.abs(dragVelocity) > 0.001) {
-        turntableGroup.rotation.y += dragVelocity * dt;
-        dragVelocity *= Math.exp(-4.8 * dt);
-      } else {
-        dragVelocity = 0;
+    // Turntable rotation: smooth sub-frame drag follow, viscous inertia glide, seamless auto-spin handoff
+    if (isDragging) {
+      // Bleed off stored velocity if pointer pauses while held down
+      if (dt > 0 && nowClockMs() - lastMoveTime > 35) {
+        spinVelocity *= Math.exp(-18.0 * dt);
+        if (Math.abs(spinVelocity) < 0.01) spinVelocity = 0;
       }
-
+      if (dt > 0) {
+        const dragFollow = 1 - Math.exp(-28.0 * dt);
+        currentRotationY += (targetRotationY - currentRotationY) * dragFollow;
+      }
+    } else if (dt > 0) {
       if (resumeCooldown > 0) {
-        resumeCooldown = Math.max(0, resumeCooldown - dt);
+        resumeCooldown = resumeCooldown > dt ? resumeCooldown - dt : 0;
+        // Pure silky viscous inertia damping during post-drag coast
+        spinVelocity *= Math.exp(-INERTIA_DAMPING * dt);
+        if (Math.abs(spinVelocity) < 0.002) {
+          spinVelocity = 0;
+        }
       } else {
-        autoSpinBlend = Math.min(1, autoSpinBlend + dt * 1.4);
-        turntableGroup.rotation.y += AUTO_SPIN_SPEED * autoSpinBlend * dt;
+        // Seamless exponential velocity blend into steady auto-rotation (C1 continuous)
+        const resumeAlpha = 1 - Math.exp(-AUTO_RESUME_RATE * dt);
+        spinVelocity += (AUTO_SPIN_SPEED - spinVelocity) * resumeAlpha;
       }
+
+      targetRotationY += spinVelocity * dt;
+      const coastFollow = 1 - Math.exp(-24.0 * dt);
+      currentRotationY += (targetRotationY - currentRotationY) * coastFollow;
     }
+
+    // Keep rotation angles bounded over long sessions without losing target delta
+    if (currentRotationY > TWO_PI || currentRotationY < -TWO_PI) {
+      const wrapOffset = Math.trunc(currentRotationY / TWO_PI) * TWO_PI;
+      currentRotationY -= wrapOffset;
+      targetRotationY -= wrapOffset;
+    }
+    turntableGroup.rotation.y = currentRotationY;
 
     // Subtle magical pulse on the stone pedestal runes & uplight
     const pulse = 0.5 + 0.5 * Math.sin(t * 2.4);
@@ -511,22 +731,28 @@ export function createCharacterTurntable(THREE, containerEl) {
     renderer.render(scene, camera);
   }
 
-  rafId = requestAnimationFrame(animate);
+  syncPlaybackState();
 
   function dispose() {
     if (disposed) return;
     disposed = true;
 
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+    stopLoop();
 
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
     } else if (typeof window !== 'undefined') {
       window.removeEventListener('resize', handleResize);
+    }
+
+    if (intersectionObserver) {
+      intersectionObserver.disconnect();
+      intersectionObserver = null;
+    }
+
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     }
 
     canvas.removeEventListener('pointerdown', onPointerDown);
@@ -546,5 +772,7 @@ export function createCharacterTurntable(THREE, containerEl) {
   return {
     setCharacter,
     dispose,
+    setPaused,
+    isPaused,
   };
 }
