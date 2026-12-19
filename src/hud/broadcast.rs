@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use sotd_shared::consts::{MAX_CLIENTS, MAX_HP};
-use sotd_shared::protocol::{MatchPhase, PlayerState};
+use sotd_shared::protocol::{MatchPhase, PlayerState, SeriesStandings};
 use sotd_shared::zone::ZONE_PHASES;
 
 use super::{
@@ -58,6 +58,9 @@ struct FocusPanel;
 
 #[derive(Component)]
 struct FocusHpFill;
+
+#[derive(Component)]
+struct SeriesHelp;
 
 fn standings_row(parent: &mut ChildSpawnerCommands, index: usize) {
     parent
@@ -213,6 +216,8 @@ fn spawn(mut commands: Commands) {
                     help.spawn(label(key, 10.0, ACCENT));
                     help.spawn(label(action, 10.0, DIM));
                 }
+                help.spawn((SeriesHelp, label("T", 10.0, ACCENT), Node::default()));
+                help.spawn((SeriesHelp, label("SERIES", 10.0, DIM), Node::default()));
             });
         });
     });
@@ -266,6 +271,8 @@ fn update(
     mut texts: Query<(&TextPart, &mut Text, &mut TextColor)>,
     mut hp_fill: Query<(&mut Node, &mut BackgroundColor), (With<FocusHpFill>, Without<Chip>, Without<VisibilityPart>)>,
     mut focus_panel: Query<&mut BorderColor, With<FocusPanel>>,
+    mut series_help: Query<&mut Node, (With<SeriesHelp>, Without<VisibilityPart>, Without<Chip>, Without<FocusHpFill>)>,
+    series: Query<&SeriesStandings>,
 ) {
     let active = config.broadcast && matches!(*conn, ConnStatus::Connected | ConnStatus::Offline);
     order.clear();
@@ -284,6 +291,14 @@ fn update(
     let focus = spectate.0.and_then(|entity| roster.players.iter().find(|p| p.entity == entity));
     let focus_entity = focus.map(|p| p.entity);
     let match_text = match_line(&ctx, config.private_match);
+
+    let has_series = series.iter().next().is_some();
+    for mut node in &mut series_help {
+        let display = if active && has_series { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
 
     for (part, mut vis, mut node, background) in &mut visibility {
         match *part {
