@@ -60,7 +60,7 @@ fn update(
     if !ended && !config.broadcast {
         return;
     }
-    if config.broadcast && keys.just_pressed(KeyCode::KeyJ) {
+    if config.broadcast && (keys.just_pressed(KeyCode::KeyJ) || keys.just_pressed(KeyCode::KeyT)) {
         *folded = !*folded;
     }
     let expanded = ended || !*folded;
@@ -77,7 +77,7 @@ fn update(
                         t.length
                     )
                 };
-                let toggle = if config.broadcast && !ended { "   [J]" } else { "" };
+                let toggle = if config.broadcast && !ended { "   [J/T]" } else { "" };
                 set_text(&mut text, format!("{title}{toggle}"));
             }
             Field::Row(i) => {
@@ -88,10 +88,15 @@ fn update(
                 }
                 if let Some(r) = row {
                     let crown = t.finals && r.eligible();
+                    let details = if ended {
+                        format!("   BEST {:.1}   ELIM {:.1}   OBJ {:.1}", r.best, r.elimination_credit, r.objectives)
+                    } else {
+                        String::new()
+                    };
                     set_text(
                         &mut text,
                         format!(
-                            "{:02}    S{:02}    {:5.1} pts    {} W{}",
+                            "{:02}    S{:02}    {:5.1} pts    {} W{}{details}",
                             i + 1,
                             r.squad + 1,
                             r.total,
@@ -103,6 +108,8 @@ fn update(
                         &mut color,
                         if crown || Some(r.squad) == t.champion {
                             AMBER
+                        } else if ctx.squad == Some(r.squad) {
+                            ACCENT
                         } else {
                             WHITE
                         },

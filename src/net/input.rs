@@ -10,6 +10,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_replicon::prelude::*;
 use sotd_shared::{
     consts::TICK_DT,
+    draft_series::DraftBoard,
     movement::{yaw_forward, yaw_right},
     protocol::{EsportsInfo, Fire, Loadout, Pickup, Player, PlayerState, Reload, SwitchWeapon, UseMedkit},
     throwables::{GrenadeStock, ThrowGrenade},
@@ -139,10 +140,11 @@ fn cursor_lock(
     mut controls: ResMut<LocalControls>,
     mut view: ResMut<LocalView>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    draft: Query<&DraftBoard>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else { return };
     let locked = cursor.grab_mode == CursorGrabMode::Locked;
-    if config.broadcast || config.spectate {
+    if config.broadcast || config.spectate || !draft.is_empty() {
         if locked || !cursor.visible {
             set_locked(&mut cursor, false);
         }
@@ -167,15 +169,19 @@ fn cursor_lock(
 /// user-gesture JS call). Here we only mirror the real lock state into `view.cursor_locked`;
 /// Bevy's `CursorOptions` grab mode is a no-op on wasm.
 #[cfg(target_arch = "wasm32")]
-fn cursor_lock(config: Res<ClientConfig>, mut controls: ResMut<LocalControls>, mut view: ResMut<LocalView>) {
+fn cursor_lock(config: Res<ClientConfig>, mut controls: ResMut<LocalControls>, mut view: ResMut<LocalView>, draft: Query<&DraftBoard>) {
     controls.guide_open = web_sys::window()
         .and_then(|w| js_sys::Reflect::get(&w, &"__sotdGuideOpen".into()).ok())
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let drafting = !draft.is_empty();
+    if let Some(window) = web_sys::window() {
+        let _ = js_sys::Reflect::set(&window, &"__sotdDrafting".into(), &drafting.into());
+    }
     let web_mouse = web_mouse_state(false);
     let document = web_sys::window().and_then(|w| w.document());
     let locked = document.as_ref().map(|d| d.pointer_lock_element().is_some()).unwrap_or(false);
-    if locked && (config.broadcast || config.spectate) {
+    if locked && (config.broadcast || config.spectate || drafting) {
         if let Some(document) = &document {
             document.exit_pointer_lock();
         }
