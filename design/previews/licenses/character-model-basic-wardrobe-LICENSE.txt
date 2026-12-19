@@ -1,0 +1,91 @@
+PACK COMMERCIAL LICENSE (tja-pack v1)
+ThreeJS Assets — https://threejsassets.com
+
+Product:   Basic Character — Wardrobe (character-model-basic-wardrobe), content version 1.0.0
+Covers:    every file in this bundle — the exported .glb models, the set
+           content JSON, the TypeScript engine under src/, the React and
+           plain-three components, and the standalone viewer.
+
+Canonical, authoritative terms:
+  https://threejsassets.com/license#pack-commercial-license
+
+The text below is a copy for offline reading. Where this copy and the page
+above differ, the page above governs, together with the terms snapshotted onto
+your order at the time of purchase.
+
+--------------------------------------------------------------------------
+SUMMARY
+--------------------------------------------------------------------------
+Use every premium asset covered by the purchased pack in client and commercial
+work. Do not resell, mirror, share, repackage, or redistribute asset files, the
+pack, license keys, or download access.
+
+--------------------------------------------------------------------------
+ALLOWED
+--------------------------------------------------------------------------
+Use covered premium assets in unlimited shipped end products and receive future
+premium assets added to the purchased pack while it remains part of the
+first-party library.
+
+For this product specifically, "use" explicitly includes what an editable
+source deliverable is for:
+
+  - Reading, modifying and extending the TypeScript in src/ inside your own
+    products, including products you sell.
+  - Generating new characters, styles, palettes and proportions with the
+    engine, and shipping the results.
+  - Re-exporting the models in any format your pipeline needs.
+  - Keeping your modified copy privately, or inside a private team repository.
+
+--------------------------------------------------------------------------
+NOT ALLOWED
+--------------------------------------------------------------------------
+Resell or redistribute asset files, modified or unmodified; resell the pack;
+share TJA_ keys; or create a competing asset library, marketplace product,
+stock pack, template bundle, starter kit, dataset, or public mirror.
+
+For this product specifically, that means the source code in src/ may not be
+published, republished, or redistributed as source — publicly or to anyone
+without their own license — whether verbatim, modified, minified, or as part of
+another product whose value is the code itself. Shipping a compiled application
+that uses the engine is exactly what you bought; shipping the engine is not.
+
+--------------------------------------------------------------------------
+THIRD-PARTY SOFTWARE
+--------------------------------------------------------------------------
+This bundle depends on three.js (https://threejs.org), which is licensed
+separately under the MIT License, Copyright (c) 2010-present three.js authors.
+The standalone viewer in viewer/ embeds a compiled copy of three.js; that copy
+remains under the MIT License. Nothing in this license restricts your rights to
+three.js. The MIT License text, reproduced as it requires:
+
+  The MIT License
+
+  Copyright (c) 2010-present three.js authors
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+  FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+  IN THE SOFTWARE.
+
+--------------------------------------------------------------------------
+NO WARRANTY
+--------------------------------------------------------------------------
+This bundle is provided "as is", without warranty of any kind, express or
+implied. ThreeJS Assets is not liable for any claim, damages, or other
+liability arising from the use of these files.
+
+Questions about what a specific use is allowed: https://threejsassets.com/license

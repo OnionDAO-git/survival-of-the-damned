@@ -1,3 +1,9 @@
+mod audio;
+mod common;
+mod hud;
+mod net;
+mod world_render;
+
 use bevy::prelude::*;
 
 fn main() {
@@ -10,10 +16,6 @@ fn main() {
             }),
             ..default()
         }))
-        .add_systems(Startup, setup)
+        .add_plugins((common::CommonPlugin, net::NetPlugin, world_render::WorldRenderPlugin, hud::HudPlugin, audio::AudioPlugin))
         .run();
-}
-
-fn setup(mut commands: Commands) {
-    commands.spawn(Camera2d);
 }

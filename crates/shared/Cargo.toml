@@ -1,0 +1,9 @@
+[package]
+name = "sotd-shared"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["serialize"] }
+bevy_replicon = { version = "0.45", default-features = false }
+serde = { version = "1", features = ["derive"] }

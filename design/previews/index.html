@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Survival of the Damned — Character &amp; Armory Preview</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+  <script src="./characters.js" defer></script>
+  <script src="./items.js" defer></script>
+  <script src="./character-assets.js" defer></script>
+  <script src="./item-icons.js" defer></script>
+  <script src="./glb-viewer.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#preview-main">Skip to preview content</a>
+  <div class="ambient ambient-one" aria-hidden="true"></div>
+  <div class="ambient ambient-two" aria-hidden="true"></div>
+  <div class="scanline" aria-hidden="true"></div>
+
+  <header class="hero">
+    <div class="hero-copy">
+      <div class="eyebrow">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        Exploratory visual preview shell
+      </div>
+      <h1>Survival of the Damned — Character &amp; Armory Preview</h1>
+      <p>
+        These are exploratory previews for reading shape, color, zone identity, and equipment direction.
+        They are not final game assets, final proportions, or final combat tuning.
+      </p>
+      <p class="asset-credit">
+        Character models use licensed <a href="https://threejsassets.com/characters/character-model-basic-wardrobe" target="_blank" rel="noreferrer">Basic Character — Wardrobe</a>
+        GLBs from <a href="https://threejsassets.com/" target="_blank" rel="noreferrer">threejsassets.com</a>; armory artwork uses licensed threejsassets.com icons where available.
+        Vector silhouettes remain as local fallbacks while GLBs load or if WebGL is unavailable.
+      </p>
+    </div>
+    <div class="hero-panel" aria-label="Preview scope summary">
+      <div>
+        <span class="metric-value" data-stat="characters">0</span>
+        <span class="metric-label">Characters</span>
+      </div>
+      <div>
+        <span class="metric-value" data-stat="items">0</span>
+        <span class="metric-label">Armory Entries</span>
+      </div>
+      <div>
+        <span class="metric-value">5</span>
+        <span class="metric-label">Combat Zones</span>
+      </div>
+    </div>
+  </header>
+
+  <nav class="tab-shell" aria-label="Character and armory preview sections">
+    <div class="tabs" role="tablist" aria-label="Preview tabs">
+      <button class="tab-button active" type="button" role="tab" id="tab-roster" aria-selected="true" aria-controls="panel-roster" data-tab="roster">
+        <span>Full Roster</span>
+        <span class="tab-count" data-count="roster">0</span>
+      </button>
+      <button class="tab-button" type="button" role="tab" id="tab-launch12" aria-selected="false" aria-controls="panel-launch12" data-tab="launch12" tabindex="-1">
+        <span>Launch 12</span>
+        <span class="tab-count" data-count="launch12">0</span>
+      </button>
+      <button class="tab-button" type="button" role="tab" id="tab-armory" aria-selected="false" aria-controls="panel-armory" data-tab="armory" tabindex="-1">
+        <span>Armory</span>
+        <span class="tab-count" data-count="armory">0</span>
+      </button>
+      <button class="tab-button" type="button" role="tab" id="tab-launch20" aria-selected="false" aria-controls="panel-launch20" data-tab="launch20" tabindex="-1">
+        <span>Launch 20</span>
+        <span class="tab-count" data-count="launch20">0</span>
+      </button>
+      <button class="tab-button" type="button" role="tab" id="tab-synergy" aria-selected="false" aria-controls="panel-synergy" data-tab="synergy" tabindex="-1">
+        <span>Map Synergy</span>
+      </button>
+    </div>
+  </nav>
+
+  <main class="app-shell" id="preview-main">
+    <section class="tab-panel active" id="panel-roster" role="tabpanel" aria-labelledby="tab-roster" data-panel="roster">
+      <div class="panel-intro">
+        <div>
+          <h2>Full Character Roster</h2>
+          <p>Every survivor concept currently exposed by <code>window.PREVIEW_CHARACTERS</code>.</p>
+        </div>
+      </div>
+      <div class="filter-bar" data-toolbar="roster" aria-label="Full roster filters"></div>
+      <div class="results-meta" data-meta="roster" aria-live="polite"></div>
+      <div class="card-grid character-grid" data-grid="roster"></div>
+    </section>
+
+    <section class="tab-panel" id="panel-launch12" role="tabpanel" aria-labelledby="tab-launch12" data-panel="launch12" hidden>
+      <div class="panel-intro">
+        <div>
+          <h2>Launch 12</h2>
+          <p>The twelve character concepts currently marked with a truthy <code>top12</code> flag.</p>
+        </div>
+      </div>
+      <div class="filter-bar" data-toolbar="launch12" aria-label="Launch 12 filters"></div>
+      <div class="results-meta" data-meta="launch12" aria-live="polite"></div>
+      <div class="card-grid character-grid" data-grid="launch12"></div>
+    </section>
+
+    <section class="tab-panel" id="panel-armory" role="tabpanel" aria-labelledby="tab-armory" data-panel="armory" hidden>
+      <div class="panel-intro">
+        <div>
+          <h2>Armory</h2>
+          <p>Every weapon, tool, and equipment concept currently exposed by <code>window.PREVIEW_ITEMS</code>.</p>
+        </div>
+      </div>
+      <div class="filter-bar" data-toolbar="armory" aria-label="Armory filters"></div>
+      <div class="results-meta" data-meta="armory" aria-live="polite"></div>
+      <div class="card-grid item-grid" data-grid="armory"></div>
+    </section>
+
+    <section class="tab-panel" id="panel-launch20" role="tabpanel" aria-labelledby="tab-launch20" data-panel="launch20" hidden>
+      <div class="panel-intro">
+        <div>
+          <h2>Launch 20</h2>
+          <p>The twenty armory concepts currently marked with a truthy <code>top20</code> flag.</p>
+        </div>
+      </div>
+      <div class="filter-bar" data-toolbar="launch20" aria-label="Launch 20 filters"></div>
+      <div class="results-meta" data-meta="launch20" aria-live="polite"></div>
+      <div class="card-grid item-grid" data-grid="launch20"></div>
+    </section>
+
+    <section class="tab-panel" id="panel-synergy" role="tabpanel" aria-labelledby="tab-synergy" data-panel="synergy" hidden>
+      <div class="panel-intro synergy-intro">
+        <div>
+          <h2>Map Synergy</h2>
+          <p>
+            Zone pressure changes the value of mobility, stealth, sustain, range, and area control.
+            These are soft kit synergies only; origin zones do not grant innate stat buffs or penalties.
+          </p>
+        </div>
+      </div>
+      <div id="synergy-content" class="synergy-content"></div>
+    </section>
+  </main>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="detail-drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-topline" aria-hidden="true"></div>
+    <button class="drawer-close" type="button" id="drawer-close" aria-label="Close details">&times;</button>
+    <div class="drawer-content" id="drawer-content"></div>
+  </aside>
+
+  <footer class="footer-note">
+    Exploratory child-thread preview — existing world files untouched.
+  </footer>
+
+  <noscript>
+    <div class="noscript-note">This preview requires JavaScript because all portraits and item icons are generated procedurally.</div>
+  </noscript>
+</body>
+</html>

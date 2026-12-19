@@ -1,0 +1,57 @@
+# Caddy config for the web container (Dockerfile.web).
+# - Serves the trunk-built wasm client from /srv (precompressed .br/.gz sidecars when present).
+# - Reverse-proxies the same-origin game WebSocket /ws -> {$GAME_SERVER_URL}.
+#   renet2's WS client opens exactly one request: `GET /ws?creq=<netcode connect request>` with
+#   `Upgrade: websocket`; the query string must be forwarded untouched (Caddy does by default).
+#   There is no separate HTTP token-exchange request. The game server accepts any path.
+# - TLS is terminated by the platform edge (Railway), so Caddy listens on plain HTTP :$PORT.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# Trust X-Forwarded-* from the platform's private-range edge proxies.
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:8080} {
+	log {
+		output stdout
+		format console
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle /ws* {
+		reverse_proxy {$GAME_SERVER_URL:http://127.0.0.1:5001} {
+			# Present the upstream's own host instead of the public one.
+			header_up Host {upstream_hostport}
+			# Never time out long-lived game sockets; flush frames immediately.
+			flush_interval -1
+			stream_timeout 0
+			transport http {
+				dial_timeout 5s
+				keepalive 2m
+			}
+		}
+	}
+
+	handle {
+		root * {$SITE_ROOT:/srv}
+		encode zstd gzip
+		header /index.html Cache-Control "no-cache"
+		header / Cache-Control "no-cache"
+		# Trunk emits content-hashed .js/.wasm names, so those are safe to cache forever.
+		@hashed path_regexp \.(wasm|js|css)$
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		header *.wasm Content-Type "application/wasm"
+		try_files {path} /index.html
+		file_server {
+			hide .trunk-lock
+			precompressed br gzip
+		}
+	}
+}

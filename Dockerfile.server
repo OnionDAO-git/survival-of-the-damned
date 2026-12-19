@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+#
+# Headless authoritative game server (sotd-server) + headless bot client (sotd-bot).
+#
+#   docker build -f Dockerfile.server -t sotd-server .
+#   docker run --rm -p 5001:5001 -e SOTD_MIN_PLAYERS=2 sotd-server
+#
+# Port: $PORT (Railway convention) -> $SOTD_PORT -> 5001. The server speaks renet2 netcode over
+# plain WebSockets (ws://); TLS is terminated in front of it (web container / Railway edge).
+# Bots can be run from the same image:  docker run --rm --network ... sotd-server \
+#   sotd-bot --count 6 --server ws://<server-host>:5001
+
+ARG RUST_VERSION=1.97
+ARG CHEF_VERSION=0.1.78
+
+# ---- dependency planner / cache (cargo-chef) ----
+FROM lukemathwalker/cargo-chef:${CHEF_VERSION}-rust-${RUST_VERSION}-slim-bookworm AS chef
+WORKDIR /app
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /app/recipe.json recipe.json
+# Build only the native headless crates' dependencies (the root crate is the wasm/WebGPU client
+# and would pull in desktop-only system libraries).
+RUN cargo chef cook --release --recipe-path recipe.json -p sotd-server -p sotd-bot
+COPY . .
+RUN cargo build --release -p sotd-server -p sotd-bot \
+ && cp target/release/sotd-server target/release/sotd-bot /usr/local/bin/
+
+# ---- runtime ----
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 sotd \
+ && useradd --system --uid 10001 --gid sotd --home-dir /nonexistent --shell /usr/sbin/nologin sotd
+COPY --from=builder /usr/local/bin/sotd-server /usr/local/bin/sotd-bot /usr/local/bin/
+
+ENV RUST_LOG=info \
+ENV SOTD_BIND_IP=0.0.0.0
+    SOTD_MIN_PLAYERS=2
+USER 10001:10001
+EXPOSE 5001
+# Shell form so $PORT (Railway) can override the listen port; `exec` keeps the server as PID 1
+# so it receives SIGTERM directly.
+CMD ["/bin/sh", "-c", "SOTD_PORT=\"${PORT:-${SOTD_PORT:-5001}}\" exec /usr/local/bin/sotd-server"]

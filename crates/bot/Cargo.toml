@@ -1,0 +1,16 @@
+[package]
+name = "sotd-bot"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sotd-shared = { path = "../shared" }
+bevy = { version = "0.20.1", default-features = false }
+bevy_replicon = "0.45"
+bevy_replicon_renet2 = { version = "1.0", features = ["ws_client_transport"] }
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+futures = "0.3"
+crossbeam = "0.8"
+anyhow = "1"
+log = "0.4"

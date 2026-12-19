@@ -1,0 +1,12 @@
+[package]
+name = "sotd-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sotd-shared = { path = "../shared" }
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_state", "bevy_log"] }
+bevy_replicon = "0.45"
+bevy_replicon_renet2 = { version = "1.0", features = ["ws_server_transport"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

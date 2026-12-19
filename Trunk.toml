@@ -1,3 +1,17 @@
+[build]
+target = "index.html"
+dist = "dist"
+# Production: `trunk build --release --cargo-profile wasm-release` (size-optimized profile in
+# Cargo.toml). Not set here because `cargo_profile` would also apply to `trunk serve`.
+
 [serve]
-addresses = ["127.0.0.1"]
+addresses = ["100.86.48.73"]
 port = 3500
+
+# Same-origin game-server WebSocket for dev: the browser connects to ws://<page host>:3500/ws
+# and trunk forwards it (query string included: renet2 puts the netcode connect request in
+# `?creq=...`) to the local sotd-server on 127.0.0.1:5001. The server accepts any path.
+[[proxy]]
+rewrite = "/ws"
+backend = "ws://127.0.0.1:5001/"
+ws = true

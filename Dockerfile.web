@@ -1,0 +1,61 @@
+# syntax=docker/dockerfile:1
+#
+# Browser client (wasm32, built with trunk) served by Caddy, which also reverse-proxies the
+# same-origin game WebSocket `/ws` to the game server.
+#
+#   docker build -f Dockerfile.web -t sotd-web .
+#   docker run --rm -p 8080:8080 -e GAME_SERVER_URL=http://sotd-server:5001 sotd-web
+#
+# Runtime env:
+#   PORT             listen port (Railway sets this), default 8080
+#   GAME_SERVER_URL  upstream game server, e.g. http://sotd-server.railway.internal:5001
+#                    (default http://127.0.0.1:5001)
+
+ARG RUST_VERSION=1.97
+ARG TRUNK_VERSION=0.22.2
+
+# ---- build the wasm bundle ----
+FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+ARG TRUNK_VERSION
+ARG TARGETARCH
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl brotli \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add wasm32-unknown-unknown
+RUN set -eux; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) arch=x86_64 ;; \
+      arm64) arch=aarch64 ;; \
+      *) echo "unsupported arch ${TARGETARCH}"; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-${arch}-unknown-linux-gnu.tar.gz" \
+      | tar -xz -C /usr/local/bin trunk; \
+    echo "$arch" > /tmp/arch
+WORKDIR /app
+COPY . .
+# Install the wasm-bindgen CLI matching the version pinned in Cargo.lock (trunk would otherwise
+# download it itself; doing it explicitly makes the build deterministic and arch-aware).
+RUN set -eux; \
+    arch="$(cat /tmp/arch)"; \
+    wb="$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')"; \
+    curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${wb}/wasm-bindgen-${wb}-${arch}-unknown-linux-musl.tar.gz" \
+      | tar -xz -C /tmp; \
+    install -m 0755 "/tmp/wasm-bindgen-${wb}-${arch}-unknown-linux-musl/wasm-bindgen" /usr/local/bin/wasm-bindgen; \
+    wasm-bindgen --version
+RUN trunk build --release --cargo-profile wasm-release --dist /dist \
+ && find /dist -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.html' -o -name '*.css' \) \
+      -exec gzip -9 -k {} \; -exec brotli -q 11 -k {} \; \
+ && ls -la /dist
+
+# ---- serve ----
+FROM caddy:2.11-alpine AS runtime
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=builder /dist /srv
+RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+ && chown -R 10001:10001 /config /data
+ENV PORT=8080 \
+    GAME_SERVER_URL=http://127.0.0.1:5001
+USER 10001:10001
+EXPOSE 8080
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

@@ -1,0 +1,13 @@
+{
+  "name": "sotd-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser smoke test for Survival of the Damned (Playwright + WebGPU)",
+  "scripts": {
+    "smoke": "node smoke.mjs",
+    "smoke:online": "node smoke.mjs --online"
+  },
+  "dependencies": {
+    "playwright": "1.66.0"
+  }
+}

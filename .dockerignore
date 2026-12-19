@@ -1,0 +1,14 @@
+# Keep the Docker build context small: only sources + manifests are needed.
+**/target/
+**/dist/
+.git/
+.devin/
+design/
+**/*.log
+.DS_Store
+Dockerfile.*
+.dockerignore
+deploy/railway/
+scripts/
+AGENTS.md
+tools/

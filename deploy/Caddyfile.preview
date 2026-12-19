@@ -1,0 +1,47 @@
+# Local spectator-preview config (see scripts/dev.sh). Mirrors deploy/Caddyfile but terminates
+# TLS itself on the machine's Tailscale IP only — never wildcard/LAN. trunk 0.22 can't read the
+# tailnet EC private key, so Caddy fronts the trunk-built static dist and proxies /ws directly
+# to the loopback-bound game server.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+https://:{$TRUNK_PORT:3510} {
+	# No host matcher: browsers reach us by the tailnet DNS name, not the IP.
+	# Bind the tailscale interface only; without this Caddy listens on wildcard.
+	bind {$PREVIEW_HOST}
+	tls {$TLS_CERT:/tmp/trunk-tls/cert.pem} {$TLS_KEY:/tmp/trunk-tls/key-pkcs8.pem}
+
+	log {
+		output stdout
+		format console
+	}
+
+	handle /ws* {
+		reverse_proxy {$GAME_SERVER_URL:http://127.0.0.1:5001} {
+			header_up Host {upstream_hostport}
+			flush_interval -1
+			stream_timeout 0
+			transport http {
+				dial_timeout 5s
+				keepalive 2m
+			}
+		}
+	}
+
+	handle {
+		root * {$SITE_ROOT:/tmp/sotd-playable-dist}
+		encode zstd gzip
+		header /index.html Cache-Control "no-cache"
+		header / Cache-Control "no-cache"
+		@hashed path_regexp \.(wasm|js|css)$
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		header *.wasm Content-Type "application/wasm"
+		try_files {path} /index.html
+		file_server {
+			precompressed br gzip
+		}
+	}
+}

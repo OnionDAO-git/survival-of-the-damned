@@ -1,0 +1,1707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Survival of the Damned — Interactive 3D World Map & Storyboard</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --panel: rgba(11, 17, 30, 0.84);
+      --panel-border: rgba(148, 179, 255, 0.18);
+      --text: #e8eefc;
+      --muted: #93a4c6;
+      --accent: #38bdf8;
+      --loop: #38bdf8;
+      --forest: #4ade80;
+      --snow: #93c5fd;
+      --desert: #f59e0b;
+      --wasteland: #c084fc;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      user-select: none;
+    }
+    #canvas-wrap {
+      position: fixed;
+      inset: 0;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+
+    /* Top Header & Zone Bar */
+    .topbar {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 396px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      z-index: 20;
+      pointer-events: none;
+    }
+    .topbar > * { pointer-events: auto; }
+    .brand {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(12px);
+      padding: 9px 14px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 12px #38bdf8;
+    }
+    .brand h1 {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .brand span {
+      font-size: 11px;
+      color: var(--muted);
+      margin-left: 6px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      text-transform: none;
+    }
+
+    .pill-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(12px);
+      padding: 5px;
+      border-radius: 12px;
+    }
+    .pill {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pill:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+    .pill.active {
+      color: #fff;
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.5);
+    }
+    .pill .swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+
+    /* Right Drawer */
+    .drawer {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      bottom: 14px;
+      width: 368px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(16px);
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      z-index: 25;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.55);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--panel-border);
+      padding: 6px;
+      gap: 4px;
+      background: rgba(255,255,255,0.02);
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 4px;
+      border-radius: 8px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: all 0.18s;
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      color: #fff;
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35);
+    }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148,179,255,0.25) transparent;
+    }
+
+    .zone-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .zone-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+    .tier-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.2);
+      white-space: nowrap;
+    }
+    .zone-desc {
+      font-size: 13px;
+      line-height: 1.55;
+      color: #c8d5ef;
+      margin-bottom: 14px;
+    }
+    .section {
+      background: rgba(255,255,255,0.035);
+      border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 11px;
+      padding: 11px 12px;
+      margin-bottom: 10px;
+    }
+    .section h3 {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 7px;
+    }
+    .section p, .section li {
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: #dbe6fc;
+    }
+    .section ul { padding-left: 16px; }
+    .section li { margin-bottom: 4px; }
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tag {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.1);
+      color: #e2ebff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Storyboard UI */
+    .sb-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .sb-btn {
+      background: rgba(255,255,255,0.07);
+      border: 1px solid rgba(255,255,255,0.14);
+      color: #fff;
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sb-btn:hover { background: rgba(56, 189, 248, 0.22); border-color: rgba(56, 189, 248, 0.5); }
+    .sb-btn.playing { background: rgba(74, 222, 128, 0.22); border-color: rgba(74, 222, 128, 0.6); color: #86efac; }
+    .sb-counter {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .sb-card {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 11px;
+      padding: 11px 12px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: all 0.18s;
+    }
+    .sb-card:hover { background: rgba(255,255,255,0.06); }
+    .sb-card.active {
+      background: rgba(56, 189, 248, 0.13);
+      border-color: rgba(56, 189, 248, 0.55);
+    }
+    .sb-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 5px;
+    }
+    .sb-num {
+      font-size: 11px;
+      font-weight: 800;
+      color: #38bdf8;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .sb-shot {
+      font-size: 10.5px;
+      color: var(--muted);
+      background: rgba(255,255,255,0.06);
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+    .sb-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .sb-text {
+      font-size: 12.2px;
+      line-height: 1.48;
+      color: #c5d3ee;
+    }
+
+    /* Character Cards */
+    .char-note {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #b7c9e8;
+      background: rgba(56, 189, 248, 0.09);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-bottom: 10px;
+    }
+    .char-card {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px;
+      padding: 11px;
+      margin-bottom: 10px;
+      cursor: pointer;
+      transition: all 0.18s;
+    }
+    .char-card:hover { background: rgba(255,255,255,0.06); }
+    .char-card.active {
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.5);
+    }
+    .char-top {
+      display: flex;
+      gap: 11px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .char-portrait {
+      width: 58px;
+      height: 58px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      border: 1px solid rgba(255,255,255,0.16);
+      overflow: hidden;
+      background: #0d1526;
+    }
+    .char-name {
+      font-size: 14.5px;
+      font-weight: 800;
+      line-height: 1.2;
+      margin-bottom: 3px;
+    }
+    .char-role {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .char-origin {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid currentColor;
+    }
+    .char-bio {
+      font-size: 12px;
+      line-height: 1.48;
+      color: #c8d6f0;
+      margin-bottom: 7px;
+    }
+    .char-outfit {
+      font-size: 11.5px;
+      line-height: 1.42;
+      color: #9cb0d4;
+      border-top: 1px solid rgba(255,255,255,0.07);
+      padding-top: 6px;
+    }
+    .char-outfit strong { color: #e2ebff; }
+
+    /* Tactical Cards */
+    .tac-card {
+      background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 10px;
+      padding: 9px 11px;
+      margin-bottom: 7px;
+      cursor: pointer;
+      transition: all 0.16s;
+    }
+    .tac-card:hover { background: rgba(255,255,255,0.065); border-color: rgba(255,255,255,0.2); }
+    .tac-card.active { background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.55); }
+    .tac-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+    .tac-weapon { font-size: 13px; font-weight: 700; }
+    .tac-timer {
+      font-size: 10.5px;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: rgba(255,255,255,0.08);
+      color: #fde68a;
+    }
+    .tac-loc { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+    .tac-role { font-size: 11.5px; color: #cbd8f2; line-height: 1.4; }
+    .tac-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .tac-legend span { display: flex; align-items: center; gap: 5px; }
+    .tac-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+    /* Bottom Controls Hint + Mood */
+    .bottom-left {
+      position: fixed;
+      left: 14px;
+      bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 20;
+    }
+    .hint {
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(12px);
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .hint strong { color: var(--text); }
+
+    /* Projected 3D Labels */
+    #labels-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 10;
+      overflow: hidden;
+    }
+    .map-pin {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      pointer-events: auto;
+      cursor: pointer;
+      background: rgba(9, 14, 26, 0.82);
+      border: 1px solid rgba(255,255,255,0.22);
+      backdrop-filter: blur(8px);
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .map-pin:hover {
+      transform: translate(-50%, -112%) scale(1.05);
+      border-color: #fff;
+    }
+    .map-pin .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+
+    /* Loading Toast */
+    #loader {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(9, 14, 26, 0.92);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      padding: 16px 24px;
+      border-radius: 14px;
+      z-index: 50;
+      text-align: center;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.65);
+    }
+    #loader .title { font-size: 13px; font-weight: 700; margin-bottom: 6px; }
+    #loader .sub { font-size: 12px; color: var(--muted); }
+    .hidden { display: none !important; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://esm.sh/three@0.170.0",
+        "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+  <div id="labels-layer"></div>
+
+  <div id="loader">
+    <div class="title">Loading threejsassets GLB Models…</div>
+    <div class="sub" id="loader-status">0 / 20 assets</div>
+  </div>
+
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <h1>Survival of the Damned <span>World Design & 3D Map</span></h1>
+    </div>
+    <div class="pill-bar" id="zone-pills"></div>
+  </div>
+
+  <div class="bottom-left">
+    <div class="pill-bar" id="mood-pills">
+      <button class="pill active" data-mood="dusk">Dusk</button>
+      <button class="pill" data-mood="night">Aurora Night</button>
+      <button class="pill" data-mood="day">Daylight</button>
+    </div>
+    <div class="pill-bar">
+      <button class="pill" id="toggle-tactical"><span class="swatch" style="background:#f43f5e"></span>Spawns &amp; Flanks</button>
+    </div>
+    <div class="hint">
+      <strong>Drag</strong> orbit · <strong>Scroll</strong> zoom · <strong>←/→</strong> storyboard
+    </div>
+  </div>
+
+  <aside class="drawer">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="design">World</button>
+      <button class="tab-btn" data-tab="tactical">Tactical</button>
+      <button class="tab-btn" data-tab="characters">Chars</button>
+      <button class="tab-btn" data-tab="storyboard">Story</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    // ---------------------------------------------------------
+    // 1. WORLD DESIGN & STORYBOARD DATA
+    // ---------------------------------------------------------
+    const ZONES = {
+      overview: {
+        id: 'overview',
+        name: 'World Overview',
+        short: 'Overview',
+        color: '#38bdf8',
+        tier: 'Hub + 4 Biomes',
+        camPos: [0, 68, 76],
+        camTarget: [0, 2, 0],
+        desc: 'The Chicago Loop stands as the last powered citadel inside a ring river moat. Four fortified bridges radiate outward into four anomalous biomes, each with signature apex enemies, environmental hazards, and a Relay Core to restore.',
+        enemies: [
+          'West — Dinosaurs & Sabretooths',
+          'North — Polar Bears & Yetis',
+          'South — Sandworms & Sand Ninjas',
+          'East — Radioactive Zombies & Ghouls'
+        ],
+        hazard: 'Eclipse Night Incursions: returning with each Biome Relay Core triggers a multi-front siege on the Loop’s four bridges.',
+        landmarks: ['Chicago Loop & Elevated "L" Ring', 'Sunken Doric Temple (West)', 'Arctic Radome & Crevasse (North)', 'Great Pyramid & Sphinx (South)', 'Ground Zero Fallout Crater (East)'],
+        assets: ['metropolis', 'nature', 'ancient-ruins', 'arctic-station', 'desert-kingdom', 'wasteland']
+      },
+      loop: {
+        id: 'loop',
+        name: 'Chicago Loop',
+        short: 'Chicago Loop',
+        color: '#38bdf8',
+        tier: 'Safe Hub',
+        pinPos: [0, 18, 0],
+        camPos: [20, 22, 24],
+        camTarget: [0, 5, 0],
+        desc: 'Downtown Chicago fortified behind the circular Chicago River moat and encircled by the elevated "L" train circuit. Home to survivor crafting benches, faction traders, and the central Crown Spire Beacon.',
+        enemies: ['Safe Zone by Day', 'Eclipse Night Siege Waves at all 4 Bridgeheads'],
+        hazard: 'Power Grid Load — activating biome relays unlocks armored "L" rail fast-travel spurs out to each frontier.',
+        landmarks: ['Crown Spire Beacon', 'Elevated "L" Rail Circuit', 'Four Fortified River Bridges', 'Neon Billboard Plaza'],
+        assets: ['glass-supertall-01.glb', 'crown-tower-01.glb', 'corporate-hq-01.glb', 'giant-billboard-01.glb']
+      },
+      forest: {
+        id: 'forest',
+        name: 'Forest / Wildlands',
+        short: 'Forest',
+        color: '#4ade80',
+        tier: 'Tier I–II',
+        pinPos: [-38, 10, 4],
+        camPos: [-64, 24, 30],
+        camTarget: [-36, 3, 2],
+        desc: 'A primal conifer and oak wilderness swallowing ancient stone ruins and abandoned ranger towers along the western frontier.',
+        enemies: [
+          'Dinosaurs — Flanking Raptor packs & territorial Apex Rex near the ruins',
+          'Sabretooths — Silent ambush predators stalking from dense treeline cover'
+        ],
+        hazard: 'Canopy Mist & Stampedes — heavy fog shrinks sightlines; loud gunfire attracts nearby packs.',
+        landmarks: ['Sunken Doric Temple', 'Ranger Lookout Tower', 'Mossy River Crossing'],
+        assets: ['pine.glb', 'oak.glb', 'doric-temple.glb', 'lookout-tower.glb']
+      },
+      snow: {
+        id: 'snow',
+        name: 'Snow / Whiteout',
+        short: 'Snow',
+        color: '#93c5fd',
+        tier: 'Tier II–III',
+        pinPos: [0, 10, -40],
+        camPos: [26, 24, -66],
+        camTarget: [0, 3, -38],
+        desc: 'A fractured northern glacial shelf lit by aurora curtains, split by deep ice crevasses and anchored by an abandoned Arctic Research Station.',
+        enemies: [
+          'Polar Bears — Heavy relentless chargers that track scent across open snow',
+          'Yetis — Frost-cloaked apex bruisers that hurl ice boulders in whiteouts'
+        ],
+        hazard: 'Hypothermia & Whiteout Blizzards — exposure drains warmth unless sheltered in Habitat Modules or outfitted with Thermal Gear.',
+        landmarks: ['Arctic Radome Array', 'The Great Crevasse', 'Heated Habitat Module', 'Glacial Iceberg Ridge'],
+        assets: ['iceberg.glb', 'radome.glb', 'habitat-module.glb', 'crevasse.glb']
+      },
+      desert: {
+        id: 'desert',
+        name: 'Sunscorch Desert',
+        short: 'Desert',
+        color: '#f59e0b',
+        tier: 'Tier II–III',
+        pinPos: [2, 10, 40],
+        camPos: [-28, 23, 66],
+        camTarget: [2, 3, 38],
+        desc: 'Rolling amber dunes and oasis ruins to the south, dominated by a colossal Pyramid and Sphinx sanctuary.',
+        enemies: [
+          'Sandworms — Subterranean leviathans triggered by rhythmic footsteps on open sand',
+          'Sand Ninjas — Agile smoke-stepping dune assassins raiding oases and tombs'
+        ],
+        hazard: 'Seismic Tremors & Heatstroke — stick to sandstone outcrops or deploy thumpers to divert Sandworms; hydrate at palm oases.',
+        landmarks: ['The Great Pyramid', 'Guardian Sphinx', 'Palm Mirage Oasis'],
+        assets: ['great-pyramid.glb', 'sphinx-statue.glb', 'date-palm.glb']
+      },
+      wasteland: {
+        id: 'wasteland',
+        name: 'Radioactive Wasteland',
+        short: 'Wasteland',
+        color: '#c084fc',
+        tier: 'Tier III–IV',
+        pinPos: [40, 10, -2],
+        camPos: [68, 25, 24],
+        camTarget: [38, 3, -2],
+        desc: 'Charred eastern ash flats torn open by glowing purple-green radioactive fissures, collapsed office towers, blast craters, and underground Cold War bunkers.',
+        enemies: [
+          'Zombies — Relentless shambling and sprinting hordes drawn to light and gunfire',
+          'Ghouls — Irradiated leaping mutants and glowing spitters nesting in craters'
+        ],
+        hazard: 'Radiation Zones — Geiger count spikes near craters and radioactive puddles; requires rad-suits, scrubbers, or bunker routes.',
+        landmarks: ['Ground Zero Crater', 'Collapsed Office Ruin', 'Sector-4 Fallout Bunker', 'Glowing Fallout Fissure'],
+        assets: ['crater.glb', 'collapsed-office-ruin.glb', 'bunker.glb', 'dead-tree.glb', 'radioactive-puddle.glb']
+      }
+    };
+
+    const STORYBOARD = [
+      {
+        num: 1,
+        title: 'The Last Light of the Loop',
+        shot: 'Wide Isometric Establishing',
+        zone: 'overview',
+        mood: 'dusk',
+        convergence: false,
+        camPos: [0, 68, 76],
+        camTarget: [0, 2, 0],
+        text: 'High establishing shot over the entire world wheel. The neon skyline of the Chicago Loop glows inside its river moat while snow, primal forest, scorching dunes, and purple radioactive fissures press in from all four directions.'
+      },
+      {
+        num: 2,
+        title: 'The Four Bridges & The "L"',
+        shot: 'Low Orbit Sweep',
+        zone: 'loop',
+        mood: 'dusk',
+        convergence: false,
+        camPos: [22, 18, 22],
+        camTarget: [0, 5, 0],
+        text: 'Camera glides past the elevated "L" train looping around downtown skyscrapers. Four armored bridgeheads mark the only crossings out of safety into the damned biomes.'
+      },
+      {
+        num: 3,
+        title: 'Canopy of Teeth',
+        shot: 'Tracking Low Angle',
+        zone: 'forest',
+        mood: 'day',
+        convergence: false,
+        camPos: [-60, 18, 26],
+        camTarget: [-36, 3, 2],
+        text: 'West into the Forest Wildlands. Sunlight pierces dense pines around the Sunken Doric Temple. A Sabretooth stalks from the ridge while Raptor packs circle the Ranger Lookout Tower.'
+      },
+      {
+        num: 4,
+        title: 'Below Zero',
+        shot: 'Dramatic Wide Push-In',
+        zone: 'snow',
+        mood: 'night',
+        convergence: false,
+        camPos: [24, 19, -62],
+        camTarget: [0, 3, -38],
+        text: 'North across the Snow / Whiteout shelf. Emerald auroras ripple above the Arctic Radome and ice crevasse. A distress beacon blinks as Polar Bears and Yetis prowl the blizzard.'
+      },
+      {
+        num: 5,
+        title: 'Rhythm of the Dunes',
+        shot: 'Sweeping Vista',
+        zone: 'desert',
+        mood: 'dusk',
+        convergence: false,
+        camPos: [-28, 18, 62],
+        camTarget: [2, 3, 38],
+        text: 'South into the Sunscorch Desert. Sand Ninjas strike from the shadow of the Sphinx and oasis palms—until the dunes erupt as a colossal segmented Sandworm breaches the surface.'
+      },
+      {
+        num: 6,
+        title: 'Ground Zero',
+        shot: 'High-Contrast Push-In',
+        zone: 'wasteland',
+        mood: 'night',
+        convergence: false,
+        camPos: [64, 20, 20],
+        camTarget: [38, 3, -2],
+        text: 'East into the Radioactive Wasteland. Geiger counters crackle over glowing purple-green fissures, blast craters, and collapsed office shells as Zombies and Ghouls swarm from the bunker.'
+      },
+      {
+        num: 7,
+        title: 'Eclipse Night at the Moat',
+        shot: 'Bridgehead Defense Framing',
+        zone: 'loop',
+        mood: 'night',
+        convergence: false,
+        camPos: [30, 15, 30],
+        camTarget: [8, 3, 0],
+        text: 'Night falls over the Chicago River moat. Floodlights sweep the East Fallout Bridge as creatures from the frontier test the Loop’s barricades.'
+      },
+      {
+        num: 8,
+        title: 'The Beacon Convergence',
+        shot: 'Ascending Finale Crane',
+        zone: 'overview',
+        mood: 'night',
+        convergence: true,
+        camPos: [-32, 54, 62],
+        camTarget: [0, 8, 0],
+        text: 'All four Biome Relays are restored! Four colored energy beams arc across the map into the central Crown Spire—powering the Loop’s defenses and illuminating the endgame.'
+      }
+    ];
+
+    const CHARACTERS = [
+      {
+        id: 'loop-runner',
+        name: 'Maren "Switch" Vance',
+        role: 'Transit Courier / Urban Scavenger',
+        zone: 'loop',
+        originLabel: 'Chicago Loop',
+        color: '#38bdf8',
+        bio: 'Grew up riding the elevated "L" catwalks and running battery relays between downtown towers. Knows every bridge checkpoint inside the river moat.',
+        outfit: 'Cropped navy transit jacket with reflective cyan "L"-line stripes, messenger sling pack, fingerless gloves, headlamp.',
+        svg: `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="#0c1b2e"/><circle cx="32" cy="24" r="10" fill="#e2c3a4"/><path d="M21 21 Q32 10 43 21 L42 15 Q32 9 22 15 Z" fill="#1e293b"/><rect x="27" y="13" width="10" height="4" rx="2" fill="#38bdf8"/><path d="M14 62 Q16 40 32 40 Q48 40 50 62 Z" fill="#1e3a5f"/><path d="M22 42 L26 62 M42 42 L38 62" stroke="#38bdf8" stroke-width="2.5"/><path d="M20 44 L44 58" stroke="#94a3b8" stroke-width="3"/></svg>`
+      },
+      {
+        id: 'wildlands-hunter',
+        name: 'Kaelen "Briar" Thorne',
+        role: 'Scavenger / Primal Tracker',
+        zone: 'forest',
+        originLabel: 'Forest / Wildlands',
+        color: '#4ade80',
+        bio: 'Raised in the overgrown ranger towers west of the river, scavenging pre-Shattering campsites and tracking Raptors and Sabretooths through temple ruins.',
+        outfit: 'Patched olive canvas poncho over rugged flannel, leather bandolier, bone-and-cord talisman, wide-brim trail hat.',
+        svg: `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="#102418"/><ellipse cx="32" cy="18" rx="18" ry="4" fill="#5c4028"/><path d="M22 18 Q32 8 42 18 Z" fill="#735133"/><circle cx="32" cy="26" r="9.5" fill="#d8b08c"/><path d="M12 62 L20 39 L44 39 L52 62 Z" fill="#2e5939"/><path d="M18 44 L46 44" stroke="#4ade80" stroke-width="2" opacity="0.7"/><path d="M23 40 L41 60" stroke="#7c4a26" stroke-width="3.5"/></svg>`
+      },
+      {
+        id: 'whiteout-mountaineer',
+        name: 'Dr. Soren Halvorsen',
+        role: 'Polar Expeditionist / Field Engineer',
+        zone: 'snow',
+        originLabel: 'Snow / Whiteout',
+        color: '#93c5fd',
+        bio: 'Former glaciologist stationed at the northern Arctic Radome when the Shattering locked the lakes in permafrost. Salvages habitat heaters and comms gear.',
+        outfit: 'Burnt-orange & frost-white expedition parka with fur-trimmed hood, snow goggles on knit beanie, climbing harness.',
+        svg: `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="#0f1e36"/><circle cx="32" cy="26" r="14" fill="#cbd5e1"/><circle cx="32" cy="26" r="9.5" fill="#f1d2b6"/><path d="M22 22 Q32 12 42 22 Z" fill="#334155"/><rect x="23" y="18" width="8" height="4.5" rx="2" fill="#93c5fd"/><rect x="33" y="18" width="8" height="4.5" rx="2" fill="#93c5fd"/><path d="M13 62 Q15 39 32 39 Q49 39 51 62 Z" fill="#ea580c"/><path d="M32 39 L32 62" stroke="#f8fafc" stroke-width="3"/></svg>`
+      },
+      {
+        id: 'dune-nomad',
+        name: 'Zara Al-Rimal',
+        role: 'Oasis Scout / Mirage Strider',
+        zone: 'desert',
+        originLabel: 'Sunscorch Desert',
+        color: '#f59e0b',
+        bio: 'Caravan pathfinder from the southern dune sea who learned to read tremor lines in the sand and slip past Sand Ninja ambushes around the Great Pyramid.',
+        outfit: 'Layered desert-ochre headscarf & wrap, sandstone vest over linen tunic, brass utility belt with water canteens.',
+        svg: `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="#2b1b0c"/><path d="M18 36 Q18 11 32 11 Q46 11 46 36 Z" fill="#d97706"/><circle cx="32" cy="25" r="9" fill="#c68b59"/><path d="M22 27 Q32 33 42 27 L42 35 Q32 39 22 35 Z" fill="#f59e0b"/><path d="M14 62 Q16 40 32 40 Q48 40 50 62 Z" fill="#f3e0c2"/><path d="M22 40 L26 62 M42 40 L38 62" stroke="#92400e" stroke-width="5"/></svg>`
+      },
+      {
+        id: 'fallout-drifter',
+        name: 'Jax "Geiger" Mercer',
+        role: 'Bunker Salvager / Rad-Zone Explorer',
+        zone: 'wasteland',
+        originLabel: 'Radioactive Wasteland',
+        color: '#c084fc',
+        bio: 'Emerged from Sector-4’s Cold War vaults to scavenge collapsed eastern office towers. Calm under the steady click of a Geiger counter.',
+        outfit: 'Scuffed charcoal & hazmat-yellow trench coat, half-face respirator, violet-tinted goggles, hip-mounted Geiger counter.',
+        svg: `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" fill="#1d1026"/><circle cx="32" cy="24" r="10.5" fill="#4b5563"/><circle cx="27.5" cy="23" r="3.5" fill="#c084fc"/><circle cx="36.5" cy="23" r="3.5" fill="#c084fc"/><rect x="27" y="28" width="10" height="6" rx="3" fill="#1f2937"/><path d="M13 62 Q15 39 32 39 Q49 39 51 62 Z" fill="#27272a"/><path d="M18 41 L26 62 M46 41 L38 62" stroke="#eab308" stroke-width="4"/></svg>`
+      }
+    ];
+
+    const SPAWN_POINTS = [
+      { id: 'sp-br', weapon: 'Tactical Battle Rifle', callout: 'Crown Plaza', zone: 'loop', timer: '45s', tierColor: '#38bdf8', pos: [3, 0, 5], role: 'Reliable mid-range starter kit inside the Loop—no heavy weapons in the safe core.' },
+      { id: 'sp-grapple', weapon: 'Grapple Hook', callout: 'Skybridge Perch', zone: 'loop', timer: '60s', tierColor: '#38bdf8', pos: [-6, 0, -6], role: 'Vertical access to downtown rooftops and boarding the moving "L" train.' },
+      { id: 'sp-shotgun', weapon: 'Heavy Combat Shotgun', callout: 'Sunken Temple Altar', zone: 'forest', timer: '90s', tierColor: '#4ade80', pos: [-42, 0, 6], role: 'Tight CQC dominance inside ruins and ambush cover.' },
+      { id: 'sp-bow', weapon: 'Compound Bow + Traps', callout: 'Ranger Lookout', zone: 'forest', timer: '75s', tierColor: '#4ade80', pos: [-31, 0, -8], role: 'Silent kills that won’t trigger Raptor or Sabretooth stampedes.' },
+      { id: 'sp-sniper', weapon: 'Rail Sniper Rifle', callout: 'Arctic Radome Roof', zone: 'snow', timer: '120s', tierColor: '#f43f5e', pos: [-4, 0, -38], role: 'Longest sightlines on the map; exposed high ground invites rushes.' },
+      { id: 'sp-shield', weapon: 'Cryo Overshield', callout: 'Habitat Airlock', zone: 'snow', timer: '120s', tierColor: '#38bdf8', pos: [6, 0, -34], role: 'Absorbs burst damage and pauses hypothermia during blizzard pushes.' },
+      { id: 'sp-thumper', weapon: 'Seismic Thumper (x2)', callout: 'Pyramid Apex', zone: 'desert', timer: '90s', tierColor: '#f59e0b', pos: [4, 0, 44], role: 'Deploy on open dunes to bait & weaponize the Sandworm against bosses or rivals.' },
+      { id: 'sp-cloak', weapon: 'Sand-Step Smoke Cloak', callout: 'Sphinx Shadow', zone: 'desert', timer: '90s', tierColor: '#f59e0b', pos: [-9, 0, 36], role: 'Instant stealth disengage and counter-ambush tool.' },
+      { id: 'sp-rocket', weapon: 'SPNKr Rocket Launcher', callout: 'Ground Zero Crater', zone: 'wasteland', timer: '180s', tierColor: '#f43f5e', pos: [42, 0, -2], role: 'Highest burst power weapon on the map; contested inside active radiation.' },
+      { id: 'sp-plasma', weapon: 'Incendiary Heavy', callout: 'Sector-4 Bunker Vault', zone: 'wasteland', timer: '150s', tierColor: '#f43f5e', pos: [35, 0, 11], role: 'Horde-melting heavy weapon tucked inside tight bunker corridors.' }
+    ];
+
+    const FLANK_ROUTES = [
+      { name: 'NW Ice-Shelf Zipline', pts: [[-26, 2, -26], [-18, 8, -32], [-10, 3, -34]] },
+      { name: 'SW Subway River Tunnel', pts: [[-25, 1.5, 14], [-18, 0.2, 11], [-12, 1.5, 8]] },
+      { name: 'SE Broken "L" Spur Jump', pts: [[18, 2, 26], [24, 7, 20], [30, 2, 14]] },
+      { name: 'NE Canal Sluice Pipe', pts: [[26, 1.5, -18], [21, 0.4, -24], [14, 1.5, -28]] }
+    ];
+
+    // ---------------------------------------------------------
+    // 2. THREE.JS SCENE SETUP
+    // ---------------------------------------------------------
+    const wrap = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#0c1528');
+    scene.fog = new THREE.FogExp2('#0c1528', 0.0052);
+
+    const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 450);
+    camera.position.set(0, 68, 76);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    wrap.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.maxPolarAngle = Math.PI * 0.46;
+    controls.minDistance = 14;
+    controls.maxDistance = 145;
+    controls.target.set(0, 2, 0);
+
+    // Lighting
+    const hemiLight = new THREE.HemisphereLight('#8cb8ff', '#1c2436', 0.9);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight('#ffd7a8', 1.85);
+    dirLight.position.set(45, 75, 40);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.camera.near = 10;
+    dirLight.shadow.camera.far = 220;
+    const d = 72;
+    dirLight.shadow.camera.left = -d;
+    dirLight.shadow.camera.right = d;
+    dirLight.shadow.camera.top = d;
+    dirLight.shadow.camera.bottom = -d;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+
+    const loopGlow = new THREE.PointLight('#38bdf8', 55, 42, 1.5);
+    loopGlow.position.set(0, 14, 0);
+    scene.add(loopGlow);
+
+    const radGlow = new THREE.PointLight('#c084fc', 55, 48, 1.4);
+    radGlow.position.set(40, 8, -2);
+    scene.add(radGlow);
+
+    const radGlowGreen = new THREE.PointLight('#4ade80', 28, 30, 1.5);
+    radGlowGreen.position.set(46, 5, 10);
+    scene.add(radGlowGreen);
+
+    const auroraGlow = new THREE.PointLight('#34d399', 42, 50, 1.4);
+    auroraGlow.position.set(0, 18, -44);
+    scene.add(auroraGlow);
+
+    // ---------------------------------------------------------
+    // 3. SCULPTED 5-ZONE TERRAIN + RING RIVER MOAT
+    // ---------------------------------------------------------
+    function terrainHeight(x, z) {
+      const r = Math.hypot(x, z);
+      // Center Loop flat island
+      if (r < 16.5) return 0.9;
+      // Ring river moat
+      if (r < 22.0) {
+        const t = (r - 16.5) / 5.5;
+        return 0.9 - Math.sin(t * Math.PI) * 2.4;
+      }
+      // Outer island falloff
+      const edgeFade = Math.max(0, 1 - Math.max(0, r - 56) / 14);
+      const angle = Math.atan2(z, x); // -PI..PI: North=-PI/2, East=0, South=PI/2, West=+-PI
+
+      let h = 0.8 + Math.sin(x * 0.09) * Math.cos(z * 0.09) * 1.1;
+
+      // North Snow mountain ridges
+      if (z < -22) {
+        const northW = Math.min(1, (-z - 22) / 36);
+        h += northW * (2.6 + Math.abs(Math.sin(x * 0.14 + z * 0.08)) * 4.5);
+      }
+      // South Desert smooth dunes
+      if (z > 22) {
+        const southW = Math.min(1, (z - 22) / 34);
+        h += southW * (1.2 + Math.sin(x * 0.16 + z * 0.11) * 1.5);
+      }
+      // West Forest gentle hills
+      if (x < -22) {
+        const westW = Math.min(1, (-x - 22) / 34);
+        h += westW * (1.1 + Math.sin(x * 0.11) * Math.cos(z * 0.13) * 1.6);
+      }
+      // East Wasteland jagged ridges & blast dip
+      if (x > 22) {
+        const eastW = Math.min(1, (x - 22) / 34);
+        const craterDist = Math.hypot(x - 42, z + 2);
+        const craterDip = craterDist < 9 ? -Math.cos((craterDist / 9) * Math.PI * 0.5) * 2.0 : 0;
+        h += eastW * (1.5 + Math.sin(x * 0.21) * Math.cos(z * 0.19) * 1.4) + craterDip;
+      }
+
+      // Drop into ocean at outer border
+      if (r > 58) {
+        return h * edgeFade - (1 - edgeFade) * 3.5;
+      }
+      return h;
+    }
+
+    const terrainGeo = new THREE.PlaneGeometry(142, 142, 160, 160);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const posAttr = terrainGeo.attributes.position;
+    const colors = [];
+    const cTmp = new THREE.Color();
+
+    const cLoop = new THREE.Color('#273142');
+    const cForest = new THREE.Color('#2d5a34');
+    const cForestLight = new THREE.Color('#42783d');
+    const cSnow = new THREE.Color('#dbeafe');
+    const cSnowShadow = new THREE.Color('#93b4d8');
+    const cDesert = new THREE.Color('#d49b4b');
+    const cDesertLight = new THREE.Color('#e9bc6c');
+    const cWaste = new THREE.Color('#3b2c3d');
+    const cWasteGlow = new THREE.Color('#9d4edd');
+    const cWaterBed = new THREE.Color('#13283d');
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      const z = posAttr.getZ(i);
+      const y = terrainHeight(x, z);
+      posAttr.setY(i, y);
+
+      const r = Math.hypot(x, z);
+      if (r < 17.2) {
+        cTmp.copy(cLoop);
+      } else if (r < 21.8) {
+        cTmp.copy(cWaterBed);
+      } else {
+        // Quadrant weights with smooth angular blending
+        const nx = x / r;
+        const nz = z / r;
+        const wNorth = Math.pow(Math.max(0, -nz), 1.6);
+        const wSouth = Math.pow(Math.max(0, nz), 1.6);
+        const wWest = Math.pow(Math.max(0, -nx), 1.6);
+        const wEast = Math.pow(Math.max(0, nx), 1.6);
+        const sum = wNorth + wSouth + wWest + wEast + 0.0001;
+
+        const fCol = cForest.clone().lerp(cForestLight, (Math.sin(x * 0.15) + 1) * 0.5);
+        const sCol = cSnow.clone().lerp(cSnowShadow, Math.max(0, Math.min(1, (y - 3) * 0.18)));
+        const dCol = cDesert.clone().lerp(cDesertLight, (Math.sin(x * 0.18 + z * 0.12) + 1) * 0.5);
+        const wCol = cWaste.clone();
+
+        // Radioactive fissure veins in East Wasteland
+        const vein = Math.abs(Math.sin(x * 0.22 + Math.sin(z * 0.16) * 1.8));
+        if (wEast / sum > 0.45 && vein < 0.08 && r > 26 && r < 56) {
+          wCol.lerp(cWasteGlow, 0.85);
+        }
+
+        cTmp.setRGB(
+          (fCol.r * wWest + sCol.r * wNorth + dCol.r * wSouth + wCol.r * wEast) / sum,
+          (fCol.g * wWest + sCol.g * wNorth + dCol.g * wSouth + wCol.g * wEast) / sum,
+          (fCol.b * wWest + sCol.b * wNorth + dCol.b * wSouth + wCol.b * wEast) / sum
+        );
+      }
+      colors.push(cTmp.r, cTmp.g, cTmp.b);
+    }
+
+    terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    terrainGeo.computeVertexNormals();
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.06,
+      flatShading: true
+    });
+    const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+    terrainMesh.receiveShadow = true;
+    scene.add(terrainMesh);
+
+    // Water plane (Ring river + surrounding sea + oasis)
+    const waterGeo = new THREE.CylinderGeometry(86, 86, 0.5, 64);
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: '#1b5f8a',
+      emissive: '#0a2540',
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.86
+    });
+    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    waterMesh.position.y = -0.35;
+    scene.add(waterMesh);
+
+    // ---------------------------------------------------------
+    // 4. CHICAGO LOOP INFRASTRUCTURE (4 BRIDGES + ELEVATED "L")
+    // ---------------------------------------------------------
+    const bridgeMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.65, metalness: 0.3 });
+    const railGlowMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.5 });
+    const bridgeAngles = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+    bridgeAngles.forEach(a => {
+      const g = new THREE.Group();
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.6, 3.6), bridgeMat);
+      deck.position.set(19.2, 1.15, 0);
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      g.add(deck);
+
+      // Glowing bridge beacons
+      [-1.7, 1.7].forEach(side => {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.25, 0.2), railGlowMat);
+        rail.position.set(19.2, 1.65, side);
+        g.add(rail);
+      });
+      g.rotation.y = a;
+      scene.add(g);
+    });
+
+    // Elevated "L" Rail Ring encircling downtown
+    const elRingGeo = new THREE.TorusGeometry(13.8, 0.32, 8, 64);
+    elRingGeo.rotateX(Math.PI / 2);
+    const elRing = new THREE.Mesh(elRingGeo, new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.5, roughness: 0.4 }));
+    elRing.position.y = 3.6;
+    scene.add(elRing);
+
+    // Pillars for "L" track
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 3.0, 6), bridgeMat);
+      pillar.position.set(Math.cos(a) * 13.8, 2.1, Math.sin(a) * 13.8);
+      scene.add(pillar);
+    }
+
+    // Animated "L" Trains
+    const trains = [];
+    for (let t = 0; t < 2; t++) {
+      const trainGroup = new THREE.Group();
+      for (let c = 0; c < 3; c++) {
+        const car = new THREE.Mesh(
+          new THREE.BoxGeometry(1.7, 0.75, 0.9),
+          new THREE.MeshStandardMaterial({ color: '#e2e8f0', emissive: '#38bdf8', emissiveIntensity: 0.75 })
+        );
+        car.position.x = (c - 1) * 1.95;
+        trainGroup.add(car);
+      }
+      scene.add(trainGroup);
+      trains.push({ group: trainGroup, offset: t * Math.PI });
+    }
+
+    // ---------------------------------------------------------
+    // 5. PROCEDURAL SIGNATURE BIOME EFFECTS & CREATURES
+    // ---------------------------------------------------------
+    // Animated Segmented Sandworm in the Desert (South)
+    const wormSegments = [];
+    const wormMat = new THREE.MeshStandardMaterial({ color: '#c28b52', roughness: 0.75, flatShading: true });
+    const wormRingMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 });
+    for (let i = 0; i < 14; i++) {
+      const radius = 1.35 * (1 - Math.abs(i - 5) / 14);
+      const seg = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.45, radius), 10, 8), i % 2 === 0 ? wormMat : wormRingMat);
+      seg.castShadow = true;
+      scene.add(seg);
+      wormSegments.push(seg);
+    }
+
+    // Glowing Radioactive Rift Crystals in East Wasteland
+    const riftGroup = new THREE.Group();
+    const crystalMat = new THREE.MeshStandardMaterial({
+      color: '#d8b4fe',
+      emissive: '#a855f7',
+      emissiveIntensity: 2.2,
+      roughness: 0.2
+    });
+    const riftCoords = [[38, -2], [41, 1], [35, -5], [44, -6], [39, 5], [46, 2], [33, 3]];
+    riftCoords.forEach(([rx, rz], idx) => {
+      const h = 2.2 + (idx % 3) * 1.4;
+      const crystal = new THREE.Mesh(new THREE.ConeGeometry(0.65, h, 5), crystalMat);
+      crystal.position.set(rx, terrainHeight(rx, rz) + h * 0.4, rz);
+      crystal.rotation.set((idx % 2 - 0.5) * 0.35, idx, (idx % 3 - 1) * 0.25);
+      riftGroup.add(crystal);
+    });
+    scene.add(riftGroup);
+
+    // Aurora Curtain Ribbons over North Snow Biome
+    const auroraMat = new THREE.MeshBasicMaterial({
+      color: '#34d399',
+      transparent: true,
+      opacity: 0.26,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const auroraGeo = new THREE.PlaneGeometry(52, 12, 24, 2);
+    const auroraMesh = new THREE.Mesh(auroraGeo, auroraMat);
+    auroraMesh.position.set(0, 22, -48);
+    scene.add(auroraMesh);
+
+    // Snowfall particles in North
+    const snowCount = 320;
+    const snowPos = new Float32Array(snowCount * 3);
+    for (let i = 0; i < snowCount; i++) {
+      snowPos[i * 3] = (Math.random() - 0.5) * 65;
+      snowPos[i * 3 + 1] = 2 + Math.random() * 24;
+      snowPos[i * 3 + 2] = -20 - Math.random() * 44;
+    }
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+    const snowPoints = new THREE.Points(
+      snowGeo,
+      new THREE.PointsMaterial({ color: '#e0f2fe', size: 0.45, transparent: true, opacity: 0.75 })
+    );
+    scene.add(snowPoints);
+
+    // Convergence Energy Beams (shown on Beat 8)
+    const convergenceGroup = new THREE.Group();
+    convergenceGroup.visible = false;
+    const beamSources = [
+      { pos: [-38, 6, 4], color: '#4ade80' },
+      { pos: [0, 7, -40], color: '#93c5fd' },
+      { pos: [2, 8, 40], color: '#f59e0b' },
+      { pos: [40, 6, -2], color: '#c084fc' }
+    ];
+    const spireTop = new THREE.Vector3(0, 17, 0);
+    beamSources.forEach(({ pos, color }) => {
+      const start = new THREE.Vector3(...pos);
+      const mid = start.clone().lerp(spireTop, 0.5);
+      mid.y += 10;
+      const curve = new THREE.QuadraticBezierCurve3(start, mid, spireTop);
+      const tube = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 32, 0.28, 8, false),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85 })
+      );
+      convergenceGroup.add(tube);
+    });
+    scene.add(convergenceGroup);
+
+    // ---------------------------------------------------------
+    // 5B. HALO-STYLE TACTICAL OVERLAY (POWER SPAWNS + FLANK ROUTES)
+    // ---------------------------------------------------------
+    const tacticalGroup = new THREE.Group();
+    tacticalGroup.visible = false;
+    const spawnRings = [];
+
+    SPAWN_POINTS.forEach(sp => {
+      const [sx, , sz] = sp.pos;
+      const sy = terrainHeight(sx, sz) + 0.5;
+      const padGroup = new THREE.Group();
+      padGroup.position.set(sx, sy, sz);
+
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(1.75, 0.16, 8, 28),
+        new THREE.MeshBasicMaterial({ color: sp.tierColor })
+      );
+      ring.rotation.x = Math.PI / 2;
+      padGroup.add(ring);
+
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.55, 8.5, 10, 1, true),
+        new THREE.MeshBasicMaterial({ color: sp.tierColor, transparent: true, opacity: 0.32, side: THREE.DoubleSide, depthWrite: false })
+      );
+      beam.position.y = 4.25;
+      padGroup.add(beam);
+
+      const orb = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.75, 0),
+        new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: sp.tierColor, emissiveIntensity: 1.8 })
+      );
+      orb.position.y = 2.4;
+      padGroup.add(orb);
+
+      tacticalGroup.add(padGroup);
+      spawnRings.push({ ring, orb });
+    });
+
+    // Flank route glowing arcs
+    FLANK_ROUTES.forEach(fr => {
+      const curve = new THREE.CatmullRomCurve3(fr.pts.map(p => new THREE.Vector3(...p)));
+      const tube = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 24, 0.24, 8, false),
+        new THREE.MeshBasicMaterial({ color: '#22d3ee', transparent: true, opacity: 0.78 })
+      );
+      tacticalGroup.add(tube);
+    });
+
+    // 4 Bridge Chokepoint markers
+    [[19.2, 0], [-19.2, 0], [0, 19.2], [0, -19.2]].forEach(([bx, bz]) => {
+      const diamond = new THREE.Mesh(
+        new THREE.OctahedronGeometry(1.0, 0),
+        new THREE.MeshBasicMaterial({ color: '#facc15', wireframe: true })
+      );
+      diamond.position.set(bx, 3.8, bz);
+      tacticalGroup.add(diamond);
+    });
+
+    scene.add(tacticalGroup);
+
+    // ---------------------------------------------------------
+    // 6. LOAD ALL 20 REAL THREEJSASSETS GLB MODELS
+    // ---------------------------------------------------------
+    const loader = new GLTFLoader();
+    const loadedCache = new Map();
+    const ASSET_LIST = [
+      'glass-supertall-01.glb', 'crown-tower-01.glb', 'corporate-hq-01.glb', 'giant-billboard-01.glb',
+      'pine.glb', 'oak.glb', 'doric-temple.glb', 'lookout-tower.glb',
+      'iceberg.glb', 'radome.glb', 'habitat-module.glb', 'crevasse.glb',
+      'great-pyramid.glb', 'sphinx-statue.glb', 'date-palm.glb',
+      'crater.glb', 'collapsed-office-ruin.glb', 'bunker.glb', 'dead-tree.glb', 'radioactive-puddle.glb'
+    ];
+
+    let loadedCount = 0;
+    const loaderEl = document.getElementById('loader');
+    const loaderStatus = document.getElementById('loader-status');
+
+    function loadAsset(filename) {
+      return new Promise((resolve) => {
+        loader.load(
+          `./assets/${filename}`,
+          (gltf) => {
+            const root = gltf.scene;
+            root.traverse((obj) => {
+              if (obj.isMesh) {
+                obj.castShadow = true;
+                obj.receiveShadow = true;
+              }
+            });
+            loadedCache.set(filename, root);
+            loadedCount++;
+            loaderStatus.textContent = `${loadedCount} / ${ASSET_LIST.length} assets`;
+            resolve(root);
+          },
+          undefined,
+          (err) => {
+            console.warn('Failed to load', filename, err);
+            loadedCount++;
+            loaderStatus.textContent = `${loadedCount} / ${ASSET_LIST.length} assets`;
+            resolve(null);
+          }
+        );
+      });
+    }
+
+    function placeModel(filename, x, z, targetHeight, rotY = 0, yOffset = 0) {
+      const src = loadedCache.get(filename);
+      if (!src) return null;
+      const clone = src.clone(true);
+      const box = new THREE.Box3().setFromObject(clone);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const scale = size.y > 0.001 ? targetHeight / size.y : 1;
+      const holder = new THREE.Group();
+      clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      clone.scale.setScalar(scale);
+      holder.add(clone);
+      holder.position.set(x, terrainHeight(x, z) + yOffset, z);
+      holder.rotation.y = rotY;
+      scene.add(holder);
+      return holder;
+    }
+
+    Promise.all(ASSET_LIST.map(loadAsset)).then(() => {
+      // --- CHICAGO LOOP (Center) ---
+      placeModel('crown-tower-01.glb', 0, 0, 16.5, 0);
+      placeModel('glass-supertall-01.glb', -4.5, -3.5, 13.5, 0.4);
+      placeModel('glass-supertall-01.glb', 4.8, -2.5, 12.0, -0.3);
+      placeModel('corporate-hq-01.glb', -5.2, 4.2, 9.2, 0.8);
+      placeModel('corporate-hq-01.glb', 5.2, 4.5, 8.8, -0.6);
+      placeModel('corporate-hq-01.glb', 0.4, 6.8, 7.6, 0.1);
+      placeModel('corporate-hq-01.glb', -0.8, -7.2, 8.4, 1.5);
+      placeModel('giant-billboard-01.glb', 9.2, 1.5, 4.6, -1.2);
+      placeModel('giant-billboard-01.glb', -9.0, -1.2, 4.6, 1.4);
+
+      // --- FOREST / WILDLANDS (West) ---
+      placeModel('doric-temple.glb', -42, 6, 7.5, 0.35);
+      placeModel('lookout-tower.glb', -31, -8, 8.8, -0.5);
+      const forestTrees = [
+        ['pine.glb', -27, -2, 6.0], ['pine.glb', -33, 4, 6.8], ['pine.glb', -39, -6, 6.2],
+        ['pine.glb', -46, -11, 7.2], ['pine.glb', -49, 2, 6.4], ['pine.glb', -36, 14, 6.0],
+        ['pine.glb', -29, 12, 5.5], ['pine.glb', -44, 15, 6.6], ['pine.glb', -52, -4, 7.0],
+        ['oak.glb', -30, 5, 5.4], ['oak.glb', -37, -13, 5.8], ['oak.glb', -45, -2, 5.6],
+        ['oak.glb', -34, -1, 5.0], ['oak.glb', -26, -10, 5.2], ['oak.glb', -40, 12, 5.8]
+      ];
+      forestTrees.forEach(([f, x, z, h], i) => placeModel(f, x, z, h, i * 1.1));
+
+      // --- SNOW / WHITEOUT (North) ---
+      placeModel('radome.glb', -4, -38, 7.8, 0.2);
+      placeModel('habitat-module.glb', 6, -34, 4.8, -0.4);
+      placeModel('habitat-module.glb', -11, -32, 4.4, 0.6);
+      placeModel('crevasse.glb', 0, -45, 2.2, 0.15, -0.5);
+      placeModel('crevasse.glb', 11, -43, 2.0, -0.35, -0.5);
+      const bergs = [
+        [-18, -46, 9.5], [16, -48, 10.5], [-6, -54, 11.0],
+        [8, -53, 9.0], [-24, -35, 7.2], [22, -34, 7.8]
+      ];
+      bergs.forEach(([x, z, h], i) => placeModel('iceberg.glb', x, z, h, i * 0.9));
+
+      // --- SUNSCORCH DESERT (South) ---
+      placeModel('great-pyramid.glb', 4, 44, 11.5, 0.25);
+      placeModel('sphinx-statue.glb', -9, 36, 5.8, 0.65);
+      const palms = [
+        [-14, 29, 5.2], [-11, 31, 4.8], [-16, 33, 5.0],
+        [15, 34, 5.4], [18, 37, 4.9], [12, 31, 4.6], [-3, 30, 4.8]
+      ];
+      palms.forEach(([x, z, h], i) => placeModel('date-palm.glb', x, z, h, i * 1.3));
+
+      // --- RADIOACTIVE WASTELAND (East) ---
+      placeModel('crater.glb', 42, -2, 3.2, 0, -0.2);
+      placeModel('collapsed-office-ruin.glb', 33, -10, 7.6, -0.5);
+      placeModel('collapsed-office-ruin.glb', 47, 8, 6.8, 0.9);
+      placeModel('bunker.glb', 35, 11, 4.8, -0.7);
+      placeModel('radioactive-puddle.glb', 38, 3, 0.5, 0.2, 0.08);
+      placeModel('radioactive-puddle.glb', 45, -7, 0.5, 1.1, 0.08);
+      const deadTrees = [
+        [29, -4, 4.6], [31, 6, 4.2], [44, -13, 5.0],
+        [51, -2, 4.8], [39, 15, 4.4], [28, 13, 4.0]
+      ];
+      deadTrees.forEach(([x, z, h], i) => placeModel('dead-tree.glb', x, z, h, i * 1.7));
+
+      loaderEl.classList.add('hidden');
+    });
+
+    // ---------------------------------------------------------
+    // 7. LIGHTING MOODS
+    // ---------------------------------------------------------
+    const MOODS = {
+      dusk: { bg: '#0c1528', fog: '#0c1528', fogDensity: 0.0052, hemiSky: '#8cb8ff', hemiGround: '#1c2436', hemiInt: 0.9, dirColor: '#ffd7a8', dirInt: 1.85, auroraOp: 0.24 },
+      night: { bg: '#050814', fog: '#050814', fogDensity: 0.0062, hemiSky: '#3b5998', hemiGround: '#0d1322', hemiInt: 0.55, dirColor: '#93c5fd', dirInt: 0.85, auroraOp: 0.45 },
+      day: { bg: '#6da4d8', fog: '#8ab8e2', fogDensity: 0.0038, hemiSky: '#e0f2fe', hemiGround: '#475569', hemiInt: 1.25, dirColor: '#fff7e6', dirInt: 2.3, auroraOp: 0.05 }
+    };
+
+    function applyMood(moodKey) {
+      const m = MOODS[moodKey] || MOODS.dusk;
+      scene.background.set(m.bg);
+      scene.fog.color.set(m.fog);
+      scene.fog.density = m.fogDensity;
+      hemiLight.color.set(m.hemiSky);
+      hemiLight.groundColor.set(m.hemiGround);
+      hemiLight.intensity = m.hemiInt;
+      dirLight.color.set(m.dirColor);
+      dirLight.intensity = m.dirInt;
+      auroraMat.opacity = m.auroraOp;
+      document.querySelectorAll('#mood-pills .pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.mood === moodKey);
+      });
+    }
+
+    document.querySelectorAll('#mood-pills .pill').forEach(btn => {
+      btn.addEventListener('click', () => applyMood(btn.dataset.mood));
+    });
+
+    // ---------------------------------------------------------
+    // 8. CAMERA FLIGHT & UI STATE
+    // ---------------------------------------------------------
+    let activeTab = 'design';
+    let activeZone = 'overview';
+    let activeCharId = 'loop-runner';
+    let activeSpawnId = null;
+    let tacticalVisible = false;
+    let activeBeatIdx = 0;
+    let autoPlayTimer = null;
+
+    const tacticalToggleBtn = document.getElementById('toggle-tactical');
+    function setTacticalOverlay(on) {
+      tacticalVisible = on;
+      tacticalGroup.visible = on;
+      tacticalToggleBtn.classList.toggle('active', on);
+    }
+    tacticalToggleBtn.addEventListener('click', () => setTacticalOverlay(!tacticalVisible));
+
+    let camAnim = null;
+    function flyTo(posArr, targetArr, duration = 950) {
+      camAnim = {
+        startTime: performance.now(),
+        duration,
+        fromPos: camera.position.clone(),
+        toPos: new THREE.Vector3(...posArr),
+        fromTarget: controls.target.clone(),
+        toTarget: new THREE.Vector3(...targetArr)
+      };
+    }
+
+    // Build top zone pills
+    const zonePillsEl = document.getElementById('zone-pills');
+    Object.values(ZONES).forEach(z => {
+      const btn = document.createElement('button');
+      btn.className = 'pill' + (z.id === activeZone ? ' active' : '');
+      btn.dataset.zone = z.id;
+      btn.innerHTML = `<span class="swatch" style="background:${z.color}"></span>${z.short}`;
+      btn.addEventListener('click', () => selectZone(z.id));
+      zonePillsEl.appendChild(btn);
+    });
+
+    // Build 3D projected labels
+    const labelsLayer = document.getElementById('labels-layer');
+    const pins = [];
+    Object.values(ZONES).forEach(z => {
+      if (!z.pinPos) return;
+      const el = document.createElement('button');
+      el.className = 'map-pin';
+      el.innerHTML = `<span class="dot" style="background:${z.color}"></span>${z.name}`;
+      el.addEventListener('click', () => selectZone(z.id));
+      labelsLayer.appendChild(el);
+      pins.push({ el, pos: new THREE.Vector3(...z.pinPos) });
+    });
+
+    function selectZone(zoneId) {
+      activeZone = zoneId;
+      convergenceGroup.visible = false;
+      const z = ZONES[zoneId];
+      flyTo(z.camPos, z.camTarget);
+      document.querySelectorAll('#zone-pills .pill').forEach(b => b.classList.toggle('active', b.dataset.zone === zoneId));
+      renderDrawer();
+    }
+
+    function selectBeat(idx) {
+      activeBeatIdx = (idx + STORYBOARD.length) % STORYBOARD.length;
+      const beat = STORYBOARD[activeBeatIdx];
+      activeZone = beat.zone;
+      applyMood(beat.mood);
+      convergenceGroup.visible = !!beat.convergence;
+      flyTo(beat.camPos, beat.camTarget, 1100);
+      document.querySelectorAll('#zone-pills .pill').forEach(b => b.classList.toggle('active', b.dataset.zone === beat.zone));
+      renderDrawer();
+    }
+
+    function toggleAutoPlay() {
+      if (autoPlayTimer) {
+        clearInterval(autoPlayTimer);
+        autoPlayTimer = null;
+      } else {
+        selectBeat(activeBeatIdx);
+        autoPlayTimer = setInterval(() => selectBeat(activeBeatIdx + 1), 4500);
+      }
+      renderDrawer();
+    }
+
+    const drawerBody = document.getElementById('drawer-body');
+    function renderDrawer() {
+      if (activeTab === 'design') {
+        const z = ZONES[activeZone];
+        drawerBody.innerHTML = `
+          <div class="zone-header">
+            <div class="zone-title" style="color:${z.color}">${z.name}</div>
+            <div class="tier-badge" style="border-color:${z.color};color:${z.color}">${z.tier}</div>
+          </div>
+          <p class="zone-desc">${z.desc}</p>
+          <div class="section">
+            <h3>Signature Enemies</h3>
+            <ul>${z.enemies.map(e => `<li>${e}</li>`).join('')}</ul>
+          </div>
+          <div class="section">
+            <h3>Environmental Hazard</h3>
+            <p>${z.hazard}</p>
+          </div>
+          <div class="section">
+            <h3>Key Landmarks</h3>
+            <ul>${z.landmarks.map(l => `<li>${l}</li>`).join('')}</ul>
+          </div>
+          <div class="section">
+            <h3>Active threejsassets GLBs / Packs</h3>
+            <div class="tag-row">${z.assets.map(a => `<span class="tag">${a}</span>`).join('')}</div>
+          </div>
+        `;
+      } else if (activeTab === 'tactical') {
+        drawerBody.innerHTML = `
+          <div class="char-note">
+            <strong>Halo-Style Map Control:</strong> Fixed power-weapon spawns on learnable timers, 4 bridge chokepoints (yellow), and 4 off-axis flank routes (cyan). Click any spawn to inspect it on the 3D map.
+          </div>
+          <div class="tac-legend">
+            <span><i style="background:#f43f5e"></i>Heavy / Sniper</span>
+            <span><i style="background:#4ade80"></i>CQC / Stealth</span>
+            <span><i style="background:#f59e0b"></i>Mobility / Bait</span>
+            <span><i style="background:#38bdf8"></i>Utility / Shield</span>
+          </div>
+          ${SPAWN_POINTS.map(sp => `
+            <div class="tac-card ${sp.id === activeSpawnId ? 'active' : ''}" data-sp="${sp.id}">
+              <div class="tac-top">
+                <span class="tac-weapon" style="color:${sp.tierColor}">${sp.weapon}</span>
+                <span class="tac-timer">⏱ ${sp.timer}</span>
+              </div>
+              <div class="tac-loc">${sp.callout} · ${ZONES[sp.zone].name}</div>
+              <div class="tac-role">${sp.role}</div>
+            </div>
+          `).join('')}
+        `;
+        drawerBody.querySelectorAll('.tac-card').forEach(card => {
+          card.addEventListener('click', () => {
+            const sp = SPAWN_POINTS.find(x => x.id === card.dataset.sp);
+            if (!sp) return;
+            activeSpawnId = sp.id;
+            setTacticalOverlay(true);
+            const [sx, , sz] = sp.pos;
+            const sy = terrainHeight(sx, sz);
+            flyTo([sx + 16, sy + 18, sz + 18], [sx, sy + 2, sz]);
+            renderDrawer();
+          });
+        });
+      } else if (activeTab === 'characters') {
+        drawerBody.innerHTML = `
+          <div class="char-note">
+            <strong>Pure Lore & Visual Identity:</strong> Each preset survivor originates from one of the 5 zones with zero zone-based buffs or nerfs. Click any character to fly to their home zone.
+          </div>
+          ${CHARACTERS.map(c => `
+            <div class="char-card ${c.id === activeCharId ? 'active' : ''}" data-char="${c.id}">
+              <div class="char-top">
+                <div class="char-portrait">${c.svg}</div>
+                <div>
+                  <div class="char-name">${c.name}</div>
+                  <div class="char-role">${c.role}</div>
+                  <span class="char-origin" style="color:${c.color}">${c.originLabel}</span>
+                </div>
+              </div>
+              <p class="char-bio">${c.bio}</p>
+              <div class="char-outfit"><strong>Visual Design:</strong> ${c.outfit}</div>
+            </div>
+          `).join('')}
+        `;
+        drawerBody.querySelectorAll('.char-card').forEach(card => {
+          card.addEventListener('click', () => {
+            const ch = CHARACTERS.find(x => x.id === card.dataset.char);
+            if (!ch) return;
+            activeCharId = ch.id;
+            activeZone = ch.zone;
+            convergenceGroup.visible = false;
+            const z = ZONES[ch.zone];
+            flyTo(z.camPos, z.camTarget);
+            document.querySelectorAll('#zone-pills .pill').forEach(b => b.classList.toggle('active', b.dataset.zone === ch.zone));
+            renderDrawer();
+          });
+        });
+      } else {
+        drawerBody.innerHTML = `
+          <div class="sb-controls">
+            <button class="sb-btn" id="sb-prev">← Prev</button>
+            <span class="sb-counter">Beat ${activeBeatIdx + 1} / ${STORYBOARD.length}</span>
+            <button class="sb-btn" id="sb-next">Next →</button>
+            <button class="sb-btn ${autoPlayTimer ? 'playing' : ''}" id="sb-play">${autoPlayTimer ? 'Pause' : 'Auto-Tour'}</button>
+          </div>
+          ${STORYBOARD.map((b, i) => `
+            <div class="sb-card ${i === activeBeatIdx ? 'active' : ''}" data-idx="${i}">
+              <div class="sb-card-top">
+                <span class="sb-num">Panel 0${b.num}</span>
+                <span class="sb-shot">${b.shot}</span>
+              </div>
+              <div class="sb-title">${b.title}</div>
+              <div class="sb-text">${b.text}</div>
+            </div>
+          `).join('')}
+        `;
+        document.getElementById('sb-prev').addEventListener('click', () => selectBeat(activeBeatIdx - 1));
+        document.getElementById('sb-next').addEventListener('click', () => selectBeat(activeBeatIdx + 1));
+        document.getElementById('sb-play').addEventListener('click', toggleAutoPlay);
+        drawerBody.querySelectorAll('.sb-card').forEach(card => {
+          card.addEventListener('click', () => selectBeat(Number(card.dataset.idx)));
+        });
+      }
+    }
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeTab = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
+        if (activeTab === 'storyboard') {
+          selectBeat(activeBeatIdx);
+        } else {
+          if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
+          if (activeTab === 'tactical') setTacticalOverlay(true);
+          renderDrawer();
+        }
+      });
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight') {
+        activeTab = 'storyboard';
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'storyboard'));
+        selectBeat(activeBeatIdx + 1);
+      } else if (e.key === 'ArrowLeft') {
+        activeTab = 'storyboard';
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'storyboard'));
+        selectBeat(activeBeatIdx - 1);
+      }
+    });
+
+    renderDrawer();
+
+    // ---------------------------------------------------------
+    // 9. ANIMATION LOOP
+    // ---------------------------------------------------------
+    const projV = new THREE.Vector3();
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const t = now * 0.001;
+
+      // Smooth camera flight
+      if (camAnim) {
+        const p = Math.min(1, (now - camAnim.startTime) / camAnim.duration);
+        const ease = 1 - Math.pow(1 - p, 3);
+        camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, ease);
+        controls.target.lerpVectors(camAnim.fromTarget, camAnim.toTarget, ease);
+        if (p >= 1) camAnim = null;
+      }
+
+      // Elevated "L" Trains orbiting the Loop
+      trains.forEach(tr => {
+        const a = t * 0.38 + tr.offset;
+        tr.group.position.set(Math.cos(a) * 13.8, 4.15, Math.sin(a) * 13.8);
+        tr.group.rotation.y = -a + Math.PI / 2;
+      });
+
+      // Procedural Sandworm undulating through South Desert dunes
+      wormSegments.forEach((seg, i) => {
+        const phase = t * 1.4 - i * 0.24;
+        const wx = 12 + Math.cos(phase * 0.55) * 11;
+        const wz = 35 + Math.sin(phase * 0.55) * 6;
+        const arch = Math.sin(phase * 1.8) * 3.1;
+        seg.position.set(wx, terrainHeight(wx, wz) + arch - 0.6, wz);
+      });
+
+      // Radioactive pulse
+      radGlow.intensity = 48 + Math.sin(t * 3.2) * 16;
+      crystalMat.emissiveIntensity = 1.8 + Math.sin(t * 2.6) * 0.6;
+
+      // Tactical spawn pad hover & spin
+      if (tacticalVisible) {
+        spawnRings.forEach((s, idx) => {
+          s.orb.rotation.y = t * 2.2 + idx;
+          s.orb.position.y = 2.4 + Math.sin(t * 3 + idx) * 0.45;
+          const sc = 1 + Math.sin(t * 2.5 + idx) * 0.08;
+          s.ring.scale.set(sc, sc, 1);
+        });
+      }
+
+      // Aurora gentle wave
+      auroraMesh.position.y = 22 + Math.sin(t * 0.8) * 1.2;
+
+      // Snowfall drift
+      const sArr = snowGeo.attributes.position.array;
+      for (let i = 0; i < snowCount; i++) {
+        sArr[i * 3 + 1] -= 0.045;
+        sArr[i * 3] += Math.sin(t + i) * 0.012;
+        if (sArr[i * 3 + 1] < 1) sArr[i * 3 + 1] = 26;
+      }
+      snowGeo.attributes.position.needsUpdate = true;
+
+      controls.update();
+      renderer.render(scene, camera);
+
+      // Update projected 3D zone pins
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      pins.forEach(pin => {
+        projV.copy(pin.pos).project(camera);
+        if (projV.z > 1) {
+          pin.el.style.opacity = '0';
+        } else {
+          pin.el.style.opacity = '1';
+          pin.el.style.left = `${(projV.x * 0.5 + 0.5) * w}px`;
+          pin.el.style.top = `${(-projV.y * 0.5 + 0.5) * h}px`;
+        }
+      });
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
