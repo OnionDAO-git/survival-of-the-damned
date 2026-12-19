@@ -234,6 +234,9 @@ fn match_line(ctx: &HudCtx, private_match: bool) -> String {
             Some(c) => format!("LOBBY  ·  STARTS IN {}", c.max(0.0).ceil() as u32),
             None => "LOBBY  ·  WAITING FOR SURVIVORS".to_string(),
         },
+        Some(MatchPhase::Drafting { remaining }) => {
+            format!("TRIBUTE GATE DRAFT  ·  LAUNCH IN {}", mmss(*remaining))
+        }
         Some(MatchPhase::InProgress) => {
             let zone = match ctx.zone {
                 Some(z) if z.phase as usize >= ZONE_PHASES.len() => "FINAL ZONE".to_string(),

@@ -156,8 +156,9 @@ fn ordered_standings(series: &SeriesStandings) -> Vec<&SeriesStanding> {
     let mut ordered: Vec<_> = series.standings.iter().collect();
     ordered.sort_by(|left, right| {
         right
-            .match_wins
-            .cmp(&left.match_wins)
+            .total_points
+            .total_cmp(&left.total_points)
+            .then_with(|| right.match_wins.cmp(&left.match_wins))
             .then_with(|| right.best_match_score.total_cmp(&left.best_match_score))
             .then_with(|| right.elimination_credit.total_cmp(&left.elimination_credit))
             .then_with(|| right.objective_points.total_cmp(&left.objective_points))

@@ -296,6 +296,7 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
             }
             None
         }
+        MatchPhase::Drafting { .. } => None,
     }
 }
 

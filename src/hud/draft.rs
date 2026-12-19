@@ -373,15 +373,15 @@ fn update(
     let is_captain_turn = current_squad
         .and_then(|squad| draft.captains.get(squad as usize).copied().flatten())
         .is_some_and(|captain| Some(captain) == local_id);
-    let turn_is_open =
-        current_turn.is_some_and(|turn| draft.picks.get(turn).is_some_and(Option::is_none));
+    let turn_is_open = current_squad
+        .is_some_and(|squad| draft.picks.get(squad as usize).is_some_and(Option::is_none));
     let can_pick = is_captain_turn && turn_is_open && matches!(*conn, ConnStatus::Connected);
     let mut taken_by = [None; ESPORTS_SQUADS];
-    for (turn, squad) in draft.pick_order.iter().copied().enumerate() {
-        if let Some(gate) = draft.picks.get(turn).copied().flatten()
-            && let Some(owner) = taken_by.get_mut(gate as usize)
+    for (squad, pick) in draft.picks.iter().enumerate() {
+        if let Some(gate) = pick
+            && let Some(owner) = taken_by.get_mut(*gate as usize)
         {
-            *owner = Some(squad);
+            *owner = Some(squad as u8);
         }
     }
     let picks_made = draft.picks.iter().filter(|pick| pick.is_some()).count();
@@ -479,7 +479,7 @@ fn update(
     for (slot, mut node, mut text, mut color, mut background, mut border) in &mut pick_slots {
         if let Some(&squad) = draft.pick_order.get(slot.0) {
             node.display = Display::Grid;
-            let gate = draft.picks.get(slot.0).copied().flatten();
+            let gate = draft.picks.get(squad as usize).copied().flatten();
             let line = gate.map_or_else(
                 || format!("{:02}  S{:02}\nOPEN", slot.0 + 1, squad + 1),
                 |gate| format!("{:02}  S{:02}\nGATE {:02}", slot.0 + 1, squad + 1, gate + 1),
@@ -550,19 +550,9 @@ fn on_gate_activated(
     {
         return;
     }
-    let Some(turn) = draft
-        .pick_order
-        .iter()
-        .position(|candidate| *candidate == squad)
-    else {
-        return;
-    };
-    if !draft.picks.get(turn).is_some_and(Option::is_none)
-        || draft
-            .pick_order
-            .iter()
-            .enumerate()
-            .any(|(index, _)| draft.picks.get(index).copied().flatten() == Some(gate.0))
+    if !draft.pick_order.contains(&squad)
+        || !draft.picks.get(squad as usize).is_some_and(Option::is_none)
+        || draft.picks.iter().any(|pick| *pick == Some(gate.0))
     {
         return;
     }
