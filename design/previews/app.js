@@ -134,6 +134,26 @@
     return result && typeof result.dataUrl === 'string' ? result.dataUrl : '';
   }
 
+  function thumbnailStorageKey(cacheKey) {
+    return `sotd-tja-thumb-v2:${cacheKey}`;
+  }
+
+  function readStoredThumbnail(cacheKey) {
+    try {
+      const value = window.localStorage?.getItem(thumbnailStorageKey(cacheKey));
+      return value && value.startsWith('data:image/') ? value : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function storeThumbnail(cacheKey, dataUrl) {
+    try {
+      if (dataUrl && dataUrl.length < 250000) window.localStorage?.setItem(thumbnailStorageKey(cacheKey), dataUrl);
+    } catch {
+    }
+  }
+
   function hydrateCharacterThumbnails(grid) {
     const viewer = window.SOTDGLBViewer;
     if (!viewer || typeof viewer.renderThumbnail !== 'function') return;
@@ -144,20 +164,30 @@
       if (!character || !asset || !url || holder.dataset.glbState === 'queued' || holder.dataset.glbState === 'ready') return;
       holder.dataset.glbState = 'queued';
       const recolor = characterRecolor(character);
-      const cacheKey = `${character.id}:${asset.file}`;
+      const cacheKey = `${character.id}:${asset.file}:${recolor.skin}:${recolor.hair}:${recolor.primary}:${recolor.secondary}:${recolor.accent}`;
+      const storedDataUrl = readStoredThumbnail(cacheKey);
+      if (storedDataUrl) {
+        holder.innerHTML = `<img class="glb-thumb-image" src="${storedDataUrl}" alt="Licensed threejsassets.com 3D character preview for ${escapeHtml(character.name)}">`;
+        holder.dataset.glbState = 'ready';
+        const storedNote = holder.parentElement?.querySelector('[data-glb-loading]');
+        if (storedNote) storedNote.textContent = '3D asset';
+        return;
+      }
       if (!thumbnailCache.has(cacheKey)) {
         thumbnailCache.set(cacheKey, viewer.renderThumbnail(url, {
           width: 480,
           height: 620,
           accentColor: recolor.accent,
           recolor,
-          fitPadding: 1.14,
+          fitPadding: 0.96,
+          cameraDirection: [0.34, 0.22, 1],
           pixelRatio: 1
         }));
       }
       Promise.resolve(thumbnailCache.get(cacheKey)).then((result) => {
         const dataUrl = normalizeThumbnailResult(result);
         if (!dataUrl) throw new Error('Thumbnail renderer returned no image');
+        storeThumbnail(cacheKey, dataUrl);
         if (!holder.isConnected) return;
         holder.innerHTML = `<img class="glb-thumb-image" src="${dataUrl}" alt="Licensed threejsassets.com 3D character preview for ${escapeHtml(character.name)}">`;
         holder.dataset.glbState = 'ready';
@@ -186,7 +216,9 @@
       created = viewer.createOrbitViewer(container, url, {
         accent: recolor.accent,
         recolor,
-        autoRotate: true,
+        autoRotate: !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches,
+        fitPadding: 0.88,
+        cameraDirection: [0.3, 0.2, 1],
         label: `Interactive licensed threejsassets.com model for ${character.name}`
       });
     } catch {
@@ -200,6 +232,7 @@
         return;
       }
       if (!result || result.ok === false) throw new Error(result?.message || 'Orbit viewer unavailable');
+      $$('.portrait-svg', container).forEach((fallback) => fallback.remove());
       const hint = document.createElement('span');
       hint.className = 'orbit-hint';
       hint.textContent = 'drag to orbit';
@@ -1038,6 +1071,7 @@
       panel.classList.toggle('active', selected);
       panel.hidden = !selected;
     });
+    if (tab === 'synergy') hydrateZoneAssets($('#synergy-content') || document);
   }
 
   function setupTabs() {
@@ -1171,6 +1205,14 @@
   /* Map synergy                                                               */
   /* ------------------------------------------------------------------------- */
 
+  const ZONE_ASSETS = {
+    loop: { file: 'crown-tower-01.glb', label: 'Crown Tower — Modular Metropolis' },
+    forest: { file: 'lookout-tower.glb', label: 'Lookout Tower — Nature & Wilderness' },
+    snow: { file: 'radome.glb', label: 'Radome — Arctic Research Station' },
+    desert: { file: 'great-pyramid.glb', label: 'Great Pyramid — Desert Kingdom' },
+    wasteland: { file: 'bunker.glb', label: 'Bunker — Wasteland' }
+  };
+
   const SYNERGY_ZONES = [
     {
       zone: 'loop',
@@ -1242,6 +1284,50 @@
       .map((character) => character.nickname ? `${character.nickname} ${character.name.split(' ').slice(-1)[0]}` : character.name);
   }
 
+  function hydrateZoneAssets(root) {
+    const viewer = window.SOTDGLBViewer;
+    if (!viewer || typeof viewer.renderThumbnail !== 'function' || activeTab !== 'synergy') return;
+    $$('[data-zone-glb]', root).forEach((holder) => {
+      const zone = holder.dataset.zoneGlb;
+      const asset = ZONE_ASSETS[zone];
+      if (!asset || holder.dataset.glbState === 'queued' || holder.dataset.glbState === 'ready') return;
+      holder.dataset.glbState = 'queued';
+      const color = zoneColor(zone);
+      const cacheKey = `zone:${zone}:${asset.file}`;
+      const renderKey = `zone:${zone}:${asset.file}:${color}`;
+      const storedDataUrl = readStoredThumbnail(renderKey);
+      const alt = `Licensed threejsassets.com 3D environment preview: ${asset.label}`;
+      if (storedDataUrl) {
+        holder.innerHTML = `<img class="zone-glb-image" src="${storedDataUrl}" alt="${escapeHtml(alt)}">`;
+        holder.dataset.glbState = 'ready';
+        return;
+      }
+      if (!thumbnailCache.has(cacheKey)) {
+        thumbnailCache.set(cacheKey, viewer.renderThumbnail(`./assets/zones/${asset.file}`, {
+          width: 520,
+          height: 300,
+          accentColor: color,
+          cameraDirection: [0.9, 0.5, 1.15],
+          fitPadding: 0.92,
+          pose: false,
+          pixelRatio: 1
+        }));
+      }
+      Promise.resolve(thumbnailCache.get(cacheKey)).then((result) => {
+        const dataUrl = normalizeThumbnailResult(result);
+        if (!dataUrl) throw new Error('Zone renderer returned no image');
+        storeThumbnail(renderKey, dataUrl);
+        if (!holder.isConnected) return;
+        holder.innerHTML = `<img class="zone-glb-image" src="${dataUrl}" alt="${escapeHtml(alt)}">`;
+        holder.dataset.glbState = 'ready';
+      }).catch(() => {
+        holder.dataset.glbState = 'fallback';
+        const note = holder.querySelector('[data-zone-loading]');
+        if (note) note.textContent = 'environment preview unavailable';
+      });
+    });
+  }
+
   function renderSynergy() {
     const target = $('#synergy-content');
     if (!target) return;
@@ -1250,6 +1336,8 @@
       return `
         <article class="synergy-card" style="--zone-color:${color}">
           <span class="synergy-label">${escapeHtml(entry.zone)} zone</span>
+          <div class="zone-asset-frame" data-zone-glb="${escapeHtml(entry.zone)}"><span class="zone-asset-placeholder" data-zone-loading>licensed environment GLB queued</span><span class="asset-chip">TJA GLB</span></div>
+          <span class="zone-asset-credit">Environment GLB: ${escapeHtml(ZONE_ASSETS[entry.zone]?.label || 'threejsassets.com asset')}</span>
           <h3>${escapeHtml(entry.name)}</h3>
           <p>${escapeHtml(entry.pressure)}</p>
           <div class="synergy-block"><strong>Combat texture</strong><ul>${entry.combat.map((text) => `<li>${escapeHtml(text)}</li>`).join('')}</ul></div>
@@ -1282,6 +1370,7 @@
         </table>
       </div>
     `;
+    hydrateZoneAssets(target);
   }
 
   /* ------------------------------------------------------------------------- */
@@ -1348,7 +1437,12 @@
       top20: items.filter((item) => item.top20).length,
       renderedCards: () => document.querySelectorAll('.card').length,
       renderedPortraits: () => document.querySelectorAll('.portrait-svg').length,
-      renderedItemIcons: () => document.querySelectorAll('.item-svg').length
+      renderedItemIcons: () => document.querySelectorAll('.item-svg').length,
+      characterAssets: characterAssets.length,
+      licensedItemIcons: itemIcons.length,
+      renderedGlbThumbnails: () => document.querySelectorAll('.glb-thumb-image').length,
+      renderedLicensedIcons: () => document.querySelectorAll('.licensed-icon').length,
+      renderedZoneAssets: () => document.querySelectorAll('.zone-glb-image').length
     };
   }
 

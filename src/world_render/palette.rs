@@ -45,11 +45,11 @@ pub fn atmos(b: Biome) -> Atmos {
     match b {
         // Dusk over the city: violet haze, warm low sun.
         Biome::Loop => Atmos {
-            fog: srgb(0.34, 0.27, 0.44),
+            fog: srgb(0.33, 0.36, 0.48),
             fog_start: 70.0,
             fog_end: 360.0,
-            ambient: srgb(0.62, 0.58, 0.90),
-            ambient_brightness: 1400.0,
+            ambient: srgb(0.62, 0.60, 0.85),
+            ambient_brightness: 980.0,
             sun: srgb(1.0, 0.62, 0.42),
             sun_lux: 9000.0,
         },
@@ -58,8 +58,8 @@ pub fn atmos(b: Biome) -> Atmos {
             fog: srgb(0.66, 0.80, 0.82),
             fog_start: 55.0,
             fog_end: 320.0,
-            ambient: srgb(0.70, 0.88, 0.92),
-            ambient_brightness: 1000.0,
+            ambient: srgb(0.72, 0.84, 0.88),
+            ambient_brightness: 700.0,
             sun: srgb(1.0, 0.80, 0.70),
             sun_lux: 7000.0,
         },
@@ -68,8 +68,8 @@ pub fn atmos(b: Biome) -> Atmos {
             fog: srgb(0.86, 0.58, 0.34),
             fog_start: 70.0,
             fog_end: 380.0,
-            ambient: srgb(1.0, 0.80, 0.62),
-            ambient_brightness: 950.0,
+            ambient: srgb(0.86, 0.78, 0.68),
+            ambient_brightness: 665.0,
             sun: srgb(1.0, 0.66, 0.38),
             sun_lux: 11000.0,
         },
@@ -78,8 +78,8 @@ pub fn atmos(b: Biome) -> Atmos {
             fog: srgb(0.36, 0.46, 0.38),
             fog_start: 35.0,
             fog_end: 230.0,
-            ambient: srgb(0.70, 0.90, 0.72),
-            ambient_brightness: 900.0,
+            ambient: srgb(0.72, 0.82, 0.76),
+            ambient_brightness: 630.0,
             sun: srgb(1.0, 0.78, 0.55),
             sun_lux: 7500.0,
         },
@@ -88,8 +88,8 @@ pub fn atmos(b: Biome) -> Atmos {
             fog: srgb(0.36, 0.32, 0.38),
             fog_start: 50.0,
             fog_end: 300.0,
-            ambient: srgb(0.78, 0.72, 0.86),
-            ambient_brightness: 850.0,
+            ambient: srgb(0.76, 0.72, 0.82),
+            ambient_brightness: 595.0,
             sun: srgb(0.95, 0.75, 0.62),
             sun_lux: 7000.0,
         },
@@ -137,11 +137,4 @@ pub fn value_noise(p: Vec2, scale: f32, seed: u32) -> f32 {
     let top = a + (b - a) * sx;
     let bot = c + (d - c) * sx;
     top + (bot - top) * sz
-}
-
-/// Hashed hue for remote players' body colors (quantized to keep the material count bounded).
-pub const PLAYER_HUES: u32 = 12;
-
-pub fn player_hue_bucket(client_id: u64) -> u32 {
-    hash_u32((client_id ^ (client_id >> 32)) as u32) % PLAYER_HUES
 }

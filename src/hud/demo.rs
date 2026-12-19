@@ -104,7 +104,7 @@ fn setup(mut commands: Commands, demo: Res<Demo>, config: Res<ClientConfig>) {
     let local = commands
         .spawn((
             DemoEntity,
-            Player { client_id: config.client_id, name: config.name.clone() },
+            Player { client_id: config.client_id, name: config.name.clone(), is_bot: false },
             LocalPlayer,
             Health(if scene == Scene::Match { 64.0 } else { MAX_HP }),
             state,
@@ -124,7 +124,7 @@ fn setup(mut commands: Commands, demo: Res<Demo>, config: Res<ClientConfig>) {
         .spawn((
             DemoEntity,
             DemoOther,
-            Player { client_id: 7, name: "Ravager".into() },
+            Player { client_id: 7, name: "Ravager".into(), is_bot: true },
             Transform::from_xyz(30.0, 0.0, -20.0).with_rotation(Quat::from_rotation_y(-2.0)),
         ))
         .id();
@@ -169,7 +169,7 @@ fn tick(
         *conn = ConnStatus::Offline;
     }
     loot.0 = match (scene, local.iter().next()) {
-        (Scene::Match, Some(e)) => Some((e, LootKind::Weapon(WeaponKind::Rifle, 30))),
+        (Scene::Match, Some(e)) => Some((e, LootKind::Weapon(WeaponKind::Rifle, WeaponKind::Rifle.stats().mag))),
         _ => None,
     };
     spectate.0 = if matches!(scene, Scene::Dead | Scene::Ended) { other.iter().next() } else { None };

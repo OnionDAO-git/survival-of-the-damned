@@ -4,13 +4,15 @@
 use bevy::prelude::*;
 use sotd_shared::protocol::{MatchPhase, MatchResult, PlayerState};
 
+use super::lobby::{self, Lobby};
 use super::{ACCENT, DIM, HudCtx, HudSet, RED, WHITE, ZONE, label, layer, panel, set_color, set_text, set_visible};
 use crate::common::{ClientConfig, ConnStatus, LocalView};
 
 pub(super) fn build(app: &mut App) {
     app.init_resource::<Outcome>()
+        .init_resource::<Lobby>()
         .add_systems(Startup, spawn)
-        .add_systems(Update, (track_outcome, update_overlay, update_click_hint).chain().in_set(HudSet::Update))
+        .add_systems(Update, (track_outcome, lobby::update, update_overlay, update_click_hint).chain().in_set(HudSet::Update))
         .add_observer(on_match_result);
 }
 
@@ -74,6 +76,7 @@ fn spawn(mut commands: Commands) {
     commands.spawn(layer("HUD overlays", 30)).with_children(|l| {
         l.spawn((
             OverlayRoot,
+            lobby::Part::Root,
             Node {
                 position_type: PositionType::Absolute,
                 top: percent(18),
@@ -88,6 +91,7 @@ fn spawn(mut commands: Commands) {
         .with_children(|col| {
             col.spawn((
                 OverlayPanel,
+                lobby::Part::Panel,
                 panel(Node {
                     padding: UiRect::axes(px(36), px(20)),
                     flex_direction: FlexDirection::Column,
@@ -101,9 +105,11 @@ fn spawn(mut commands: Commands) {
                 p.spawn((OverlayTitle, label("", 44.0, WHITE), TextLayout::justify(Justify::Center)));
                 p.spawn((OverlaySub, label("", 22.0, WHITE), TextLayout::justify(Justify::Center)));
                 p.spawn((OverlayDetail, label("", 16.0, DIM), TextLayout::justify(Justify::Center)));
+                lobby::spawn(p);
             });
             col.spawn((
                 ControlsPanel,
+                lobby::Part::Controls,
                 panel(Node {
                     padding: UiRect::axes(px(22), px(14)),
                     display: Display::Grid,
@@ -204,11 +210,14 @@ fn kills_str(k: u16) -> String {
     format!("{k} KILL{}", if k == 1 { "" } else { "S" })
 }
 
-fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &ClientConfig, t: f32) -> Option<View> {
+fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &ClientConfig, lobby: &Lobby, t: f32) -> Option<View> {
+    if config.menu {
+        return None;
+    }
     match conn {
         ConnStatus::Connecting => {
             let dots = ".".repeat(1 + (t * 2.0) as usize % 3);
-            return Some(View::new(format!("CONNECTING TO {}{dots:<3}", config.server_url), WHITE).size(26.0));
+            return Some(View::new(format!("CONNECTING TO {}{dots:<3}", config.server_label()), WHITE).size(26.0));
         }
         ConnStatus::Disconnected(reason) => {
             return Some(View::new(format!("DISCONNECTED: {reason}"), RED).size(26.0).detail("retrying..."));
@@ -220,7 +229,11 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
     let result_line = |r: &MatchResult| format!("#{} of {}  -  {}", r.placement, r.total, kills_str(r.kills));
     match phase {
         MatchPhase::Ended { winner, restart_in } => {
-            let next = format!("next match in {}", restart_in.max(0.0).ceil() as u32);
+            let next = if config.private_match {
+                "returning to lobby menu".to_string()
+            } else {
+                format!("next match in {}", restart_in.max(0.0).ceil() as u32)
+            };
             if won {
                 let k = outcome.result.map_or(ctx.kills, |r| r.kills);
                 return Some(View::new("LAST OF THE DAMNED", ACCENT).size(60.0).sub(kills_str(k)).detail(next));
@@ -234,16 +247,25 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
         }
         MatchPhase::Lobby { countdown, min_players } => {
             let mut v = match countdown {
-                Some(c) => View::new(format!("MATCH STARTS IN {}", c.max(0.0).ceil() as u32), ACCENT),
-                None => View::new(format!("WAITING FOR SURVIVORS ({}/{min_players})", ctx.player_count), WHITE)
-                    .size(36.0),
+                Some(c) => {
+                    let title = if lobby.compact { "STARTS IN" } else { "MATCH STARTS IN" };
+                    View::new(format!("{title} {}", c.max(0.0).ceil() as u32), ACCENT)
+                }
+                None => {
+                    let title = if lobby.compact { "WAITING" } else { "WAITING FOR SURVIVORS" };
+                    View::new(format!("{title} ({}/{min_players})", lobby.count), WHITE).size(32.0)
+                }
             };
-            v = v.detail("Last one standing wins. Stay inside the zone.");
-            v.controls = !config.spectate;
+            if lobby.compact {
+                v.title_size = 20.0;
+            } else {
+                v = v.detail("Last one standing wins. Stay inside the zone.");
+            }
+            v.controls = lobby.controls && !config.broadcast;
             Some(v)
         }
         MatchPhase::InProgress => {
-            if config.spectate {
+            if config.broadcast || config.spectate {
                 // Watch-only viewers get an unobstructed view; the bottom line shows status.
                 return None;
             }
@@ -281,6 +303,7 @@ fn compute_view(ctx: &HudCtx, outcome: &Outcome, conn: &ConnStatus, config: &Cli
 fn update_overlay(
     ctx: Res<HudCtx>,
     outcome: Res<Outcome>,
+    lobby: Res<Lobby>,
     conn: Res<ConnStatus>,
     config: Res<ClientConfig>,
     time: Res<Time>,
@@ -291,7 +314,7 @@ fn update_overlay(
     mut sub: Query<(&mut Text, &mut TextColor, &mut Node), (With<OverlaySub>, Without<OverlayTitle>, Without<OverlayDetail>)>,
     mut detail: Query<(&mut Text, &mut Node), (With<OverlayDetail>, Without<OverlayTitle>, Without<OverlaySub>)>,
 ) {
-    let view = compute_view(&ctx, &outcome, &conn, &config, time.elapsed_secs());
+    let view = compute_view(&ctx, &outcome, &conn, &config, &lobby, time.elapsed_secs());
     for mut vis in &mut root {
         set_visible(&mut vis, view.is_some());
     }
@@ -345,9 +368,17 @@ fn update_click_hint(
     mut hint_text: Query<(&mut Text, &mut TextColor), (With<ClickHint>, With<Text>)>,
 ) {
     let locked = demo_cursor.map_or(view.cursor_locked, |d| d.0);
+    let lobby = matches!(ctx.phase, Some(MatchPhase::Lobby { .. }));
+    // Broadcast has its own caster key help; never show a click-to-lock prompt there.
+    if config.broadcast {
+        for (mut vis, _) in &mut hint {
+            set_visible(&mut vis, false);
+        }
+        return;
+    }
     // Watch-only: permanent small bottom line instead of the centered click-to-play prompt.
     if config.spectate {
-        let show = matches!(*conn, ConnStatus::Connected | ConnStatus::Offline);
+        let show = !lobby && matches!(*conn, ConnStatus::Connected | ConnStatus::Offline);
         for (mut vis, mut node) in &mut hint {
             set_visible(&mut vis, show);
             let top = percent(94);
@@ -358,7 +389,7 @@ fn update_click_hint(
         if show {
             let line = match &ctx.spectating_name {
                 Some(n) => format!("WATCHING {n}  |  Click to cycle"),
-                None => "WATCHING BOTS  |  Click to cycle".to_string(),
+                None => "SPECTATING  |  Click to cycle".to_string(),
             };
             for (mut t, mut c) in &mut hint_text {
                 set_text(&mut t, &line);
@@ -369,14 +400,21 @@ fn update_click_hint(
         }
         return;
     }
-    let show = !locked && matches!(*conn, ConnStatus::Connected | ConnStatus::Offline);
+    let show = !config.menu && !locked && matches!(*conn, ConnStatus::Connected | ConnStatus::Offline);
     // Centered normally; pushed toward the bottom when a phase overlay occupies the center.
     let overlay_shown = overlay.iter().any(|v| *v != Visibility::Hidden);
-    let top = if overlay_shown { percent(82) } else { percent(50) };
+    let (top, margin) = if lobby && show {
+        (percent(100), px(-60))
+    } else {
+        (if overlay_shown { percent(82) } else { percent(50) }, px(-22))
+    };
     for (mut vis, mut node) in &mut hint {
         set_visible(&mut vis, show);
         if node.top != top {
             node.top = top;
+        }
+        if node.margin.top != margin {
+            node.margin.top = margin;
         }
     }
     if show {

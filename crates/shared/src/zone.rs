@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 
+use crate::esports::ESPORTS_ZONE_PHASES;
 use crate::protocol::ZoneInfo;
 use crate::rng::SplitMix64;
 
@@ -37,14 +38,26 @@ pub struct ZoneState {
     /// Damage per second applied to players outside the current circle.
     pub dps: f32,
     pub rng: SplitMix64,
+    phases: &'static [ZonePhaseDef],
+    final_center: Option<Vec2>,
 }
 
 impl ZoneState {
     pub fn new(seed: u64) -> Self {
+        Self::with_phases(seed, &ZONE_PHASES, None)
+    }
+
+    /// Competitive zone: longer published clock, biased toward a curated final arena rather
+    /// than always collapsing into the Loop.
+    pub fn new_esports(seed: u64, final_center: Vec2) -> Self {
+        Self::with_phases(seed, &ESPORTS_ZONE_PHASES, Some(final_center))
+    }
+
+    pub fn with_phases(seed: u64, phases: &'static [ZonePhaseDef], final_center: Option<Vec2>) -> Self {
         let mut rng = SplitMix64::new(seed);
-        let phase = ZONE_PHASES[0];
+        let phase = phases[0];
         let center = Vec2::ZERO;
-        let next_center = next_center(&mut rng, center, ZONE_START_RADIUS, phase.end_radius);
+        let next_center = next_center_for(&mut rng, center, ZONE_START_RADIUS, phase.end_radius, final_center);
         Self {
             center,
             radius: ZONE_START_RADIUS,
@@ -55,6 +68,8 @@ impl ZoneState {
             shrinking: false,
             dps: phase.dps,
             rng,
+            phases,
+            final_center,
         }
     }
 
@@ -75,7 +90,7 @@ impl ZoneState {
                 }
                 dt -= self.timer;
                 self.shrinking = true;
-                self.timer = ZONE_PHASES[self.phase as usize].shrink;
+                self.timer = self.phases[self.phase as usize].shrink;
             } else {
                 if dt < self.timer {
                     let f = dt / self.timer;
@@ -94,13 +109,13 @@ impl ZoneState {
                     self.next_center = self.center;
                     self.shrinking = false;
                     self.timer = 0.0;
-                    self.dps = ZONE_PHASES[ZONE_PHASES.len() - 1].dps;
+                    self.dps = self.phases[self.phases.len() - 1].dps;
                     return;
                 }
-                let ph = ZONE_PHASES[self.phase as usize];
+                let ph = self.phases[self.phase as usize];
                 self.dps = ph.dps;
                 self.next_radius = ph.end_radius;
-                self.next_center = next_center(&mut self.rng, self.center, self.radius, ph.end_radius);
+                self.next_center = next_center_for(&mut self.rng, self.center, self.radius, ph.end_radius, self.final_center);
                 self.shrinking = false;
                 self.timer = ph.wait;
             }
@@ -108,7 +123,7 @@ impl ZoneState {
     }
 
     pub fn finished(&self) -> bool {
-        self.phase as usize >= ZONE_PHASES.len()
+        self.phase as usize >= self.phases.len()
     }
 
     pub fn is_outside(&self, p: Vec2) -> bool {
@@ -148,4 +163,29 @@ pub fn next_center(rng: &mut SplitMix64, prev_center: Vec2, prev_r: f32, new_r: 
     // Fallback: the Loop-valid point closest to the previous center (also the best attempt at
     // staying inside the previous circle). The Loop rule always wins.
     clamp(prev_center)
+}
+
+fn next_center_for(
+    rng: &mut SplitMix64,
+    prev_center: Vec2,
+    prev_r: f32,
+    new_r: f32,
+    final_center: Option<Vec2>,
+) -> Vec2 {
+    let base = next_center(rng, prev_center, prev_r, new_r);
+    let Some(target) = final_center else { return base };
+    if new_r <= 35.0 {
+        return target;
+    }
+    // Blend increasingly toward the declared arena while preserving the invariant that the
+    // next circle remains inside the previous circle. Early circles retain meaningful variance;
+    // late circles become a strategic migration toward the announced finale.
+    let bias = (1.0 - (new_r / 250.0).clamp(0.0, 1.0)).powi(2) * 0.80;
+    let mut c = base.lerp(target, bias);
+    let reach = (prev_r - new_r).max(0.0);
+    let off = c - prev_center;
+    if off.length() > reach && off.length_squared() > 0.0 {
+        c = prev_center + off.normalize() * reach;
+    }
+    c
 }

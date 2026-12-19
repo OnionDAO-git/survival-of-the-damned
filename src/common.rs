@@ -1,6 +1,7 @@
 //! Client-wide shared types. Owned by the lead; plugin agents (net, world_render, hud) read and
 //! write these but don't redefine them. Add new cross-plugin types here.
 
+use crate::world_render::roster;
 use bevy::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -9,11 +10,14 @@ use sotd_shared::protocol::DEFAULT_PORT;
 use sotd_shared::protocol::LootKind;
 
 /// Startup configuration.
-/// Web: URL query `?server=ws://host:5001&name=Bob&offline=1`.
-/// Native: env `SOTD_SERVER`, `SOTD_NAME`, `SOTD_OFFLINE=1`.
-#[derive(Resource, Clone, Debug)]
+/// Web: URL query `?server=ws://host:5001&name=Bob&offline=1&character=<id>&spectate=1&broadcast=1`.
+/// Native: env `SOTD_SERVER`, `SOTD_NAME`, `SOTD_OFFLINE=1`, `SOTD_CHARACTER`, `SOTD_SPECTATE=1`, `SOTD_BROADCAST=1`.
+#[derive(Resource, Clone)]
 pub struct ClientConfig {
+    /// May contain a private match ticket. Never log or display directly.
     pub server_url: String,
+    pub menu: bool,
+    pub private_match: bool,
     pub name: String,
     /// renet2 netcode client id; matches `Player::client_id` of our own entity.
     pub client_id: u64,
@@ -21,12 +25,24 @@ pub struct ClientConfig {
     pub offline: bool,
     /// Passive viewer: never joins the match, camera follows the action.
     pub spectate: bool,
+    /// Broadcast/caster viewer: watch-only plus caster camera controls and production HUD.
+    pub broadcast: bool,
 }
 
 impl ClientConfig {
+    pub fn server_label(&self) -> &str {
+        if self.private_match || self.server_url.contains("/ws/play/") {
+            "PRIVATE MATCH"
+        } else {
+            &self.server_url
+        }
+    }
+
     pub fn load() -> Self {
-        let client_id = random_u64();
-        let default_name = format!("Survivor-{:04}", client_id % 10_000);
+        let identity = |character: Option<String>| {
+            let client_id = character_client_id(random_u64(), character.as_deref());
+            (client_id, format!("Survivor-{:04}", client_id % 10_000))
+        };
         #[cfg(target_arch = "wasm32")]
         {
             let window = web_sys::window().expect("no window");
@@ -40,30 +56,111 @@ impl ClientConfig {
                     (k == key).then(|| js_sys::decode_uri_component(v).map(String::from).unwrap_or_else(|_| v.to_string()))
                 })
             };
-            let spectate = query("spectate").map_or(option_env!("SOTD_PREVIEW") == Some("1"), |v| v != "0");
+            let (client_id, default_name) = identity(query("character"));
+            let match_code = query("match");
+            let explicit_menu = query("menu").as_deref() == Some("1") || query("room").is_some();
+            let private_match = !explicit_menu && match_code.is_some();
+            let default_root = !explicit_menu && !private_match
+                && ["server", "offline", "spectate", "broadcast", "name", "character", "play"].iter().all(|k| query(k).is_none());
+            let preview = option_env!("SOTD_PREVIEW") == Some("1") && default_root;
+            let requested_menu = js_sys::Reflect::get(&window, &"__sotdMenu".into())
+                .ok().and_then(|v| v.as_bool()).unwrap_or(explicit_menu || default_root);
+            let mut menu = requested_menu && !preview && !private_match;
+            let server_url = if let Some(code) = match_code.filter(|_| private_match) {
+                private_server(&window, &code).unwrap_or_else(|| {
+                    // Navigation is asynchronous. Keep networking disabled even if it fails.
+                    menu = true;
+                    return_to_menu();
+                    String::new()
+                })
+            } else {
+                query("server").unwrap_or_else(|| format!("{scheme}://{host}/ws"))
+            };
+            let broadcast = !menu && query("broadcast").is_some_and(|v| v != "0");
+            let spectate = broadcast || (!menu && query("spectate").map_or(preview, |v| v != "0"));
             if spectate {
-                // Tell index.html not to request pointer lock (see the mousedown listener there).
+                // Tell index.html not to request pointer lock (see the pointerdown listener there).
                 let _ = js_sys::Reflect::set(&window, &"__sotdSpectate".into(), &true.into());
             }
+            if broadcast {
+                let _ = js_sys::Reflect::set(&window, &"__sotdBroadcast".into(), &true.into());
+            }
+            // Publish state before notifying listeners, including scripts that load after wasm.
+            let _ = js_sys::Reflect::set(&window, &"__sotdMenu".into(), &menu.into());
+            if (preview || requested_menu != menu)
+                && let Ok(event) = web_sys::Event::new("sotd-menu-change")
+            {
+                let _ = window.dispatch_event(&event);
+            }
             Self {
-                server_url: query("server").unwrap_or_else(|| format!("{scheme}://{host}/ws")),
+                server_url,
+                menu,
+                private_match,
                 name: query("name").filter(|n| !n.is_empty()).unwrap_or(default_name),
                 client_id,
-                offline: query("offline").is_some_and(|v| v != "0"),
+                offline: !menu && !private_match && query("offline").is_some_and(|v| v != "0"),
                 spectate,
+                broadcast,
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+            let (client_id, default_name) = identity(env("SOTD_CHARACTER"));
+            let broadcast = env("SOTD_BROADCAST").is_some_and(|v| v != "0");
+            let spectate = broadcast || env("SOTD_SPECTATE").is_some_and(|v| v != "0");
             Self {
                 server_url: env("SOTD_SERVER").unwrap_or_else(|| format!("ws://127.0.0.1:{DEFAULT_PORT}")),
+                menu: false,
+                private_match: false,
                 name: env("SOTD_NAME").unwrap_or(default_name),
                 client_id,
                 offline: env("SOTD_OFFLINE").is_some_and(|v| v != "0"),
-                spectate: false,
+                spectate,
+                broadcast,
             }
         }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn private_server(window: &web_sys::Window, code: &str) -> Option<String> {
+    use js_sys::Reflect;
+    if code.is_empty() {
+        return None;
+    }
+    let storage = Reflect::get(window, &"sessionStorage".into()).ok()?;
+    let raw = Reflect::get(&storage, &format!("sotd.match.{code}").into()).ok()?.as_string()?;
+    let record = js_sys::JSON::parse(&raw).ok()?;
+    let server = Reflect::get(&record, &"server".into()).ok()?.as_string()?;
+    let url = url::Url::parse(&server).ok()?;
+    let ticket = url.path().strip_prefix("/ws/play/")?;
+    ((url.scheme() == "wss" || (url.scheme() == "ws" && window.location().protocol().ok()? == "http:"))
+        && url.has_host() && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none()
+        && !ticket.is_empty() && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        .then(|| url.to_string())
+}
+
+pub(crate) fn return_to_menu() {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().replace("?menu=1");
+    }
+}
+
+/// All clients derive the character from the replicated client ID modulo the roster size.
+fn character_client_id(raw: u64, character: Option<&str>) -> u64 {
+    let n = roster::IDS.len() as u64;
+    let index = character
+        .and_then(|id| roster::IDS.iter().position(|&candidate| candidate == id))
+        .map_or(raw % n, |i| i as u64);
+    let base = raw - raw % n;
+    let id = base.checked_add(index).unwrap_or_else(|| base - n + index);
+    match id {
+        0 => n,
+        u64::MAX => id - n,
+        _ => id,
     }
 }
 
@@ -120,6 +217,33 @@ impl Default for LocalView {
 #[derive(Resource, Default, Clone, Copy, Debug)]
 pub struct SpectateTarget(pub Option<Entity>);
 
+/// Caster camera mode for broadcast clients.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BroadcastCameraMode {
+    /// Chase the current spectate target with the usual spectator camera.
+    #[default]
+    Follow,
+    /// User-controlled flying camera.
+    Free,
+    /// Top-down framing of the current zone circle.
+    Overview,
+}
+
+/// Broadcast camera state shared by input, the camera rig and the broadcast HUD.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct BroadcastCamera {
+    pub mode: BroadcastCameraMode,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Default for BroadcastCamera {
+    fn default() -> Self {
+        Self { mode: BroadcastCameraMode::Follow, pos: Vec3::new(0.0, 40.0, 0.0), yaw: 0.0, pitch: -0.6 }
+    }
+}
+
 /// Closest loot within pickup range of the local player (for the "[E] Pick up" prompt).
 #[derive(Resource, Default, Clone, Copy, Debug)]
 pub struct NearbyLoot(pub Option<(Entity, LootKind)>);
@@ -132,11 +256,15 @@ pub struct CommonPlugin;
 impl Plugin for CommonPlugin {
     fn build(&self, app: &mut App) {
         let config = ClientConfig::load();
-        info!("client config: {config:?}");
+        info!(
+            "client config: menu={}, private={}, offline={}, spectate={}, broadcast={}",
+            config.menu, config.private_match, config.offline, config.spectate, config.broadcast
+        );
         app.insert_resource(config)
             .init_resource::<ConnStatus>()
             .init_resource::<LocalView>()
             .init_resource::<SpectateTarget>()
+            .init_resource::<BroadcastCamera>()
             .init_resource::<NearbyLoot>();
         #[cfg(not(target_arch = "wasm32"))]
         if let Ok(path) = std::env::var("SOTD_SCREENSHOT") {

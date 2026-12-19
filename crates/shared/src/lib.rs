@@ -3,6 +3,7 @@
 
 pub mod combat;
 pub mod consts;
+pub mod esports;
 pub mod map;
 pub mod movement;
 pub mod protocol;

@@ -1,0 +1,15 @@
+{
+  "name": "sotd-art-bake",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bake": "node tools/art/bake.mjs"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "^4.2.1",
+    "@gltf-transform/extensions": "^4.2.1",
+    "@gltf-transform/functions": "^4.2.1",
+    "draco3dgltf": "^1.5.7",
+    "meshoptimizer": "^0.25.0"
+  }
+}

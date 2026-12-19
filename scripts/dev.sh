@@ -37,8 +37,8 @@ TRUNK_PORT="${TRUNK_PORT:-3500}"
 if port_in_use "$SOTD_PORT"; then echo "error: port $SOTD_PORT already in use" >&2; exit 1; fi
 if (exec 3<>"/dev/tcp/$TS_IP/$TRUNK_PORT") 2>/dev/null; then echo "error: port $TRUNK_PORT on $TS_IP already in use (set TRUNK_PORT)" >&2; exit 1; fi
 
-echo "==> building sotd-server"
-(cd "$ROOT" && cargo build -p sotd-server)
+echo "==> building sotd-server and its sibling sotd-bot worker"
+(cd "$ROOT" && cargo build -p sotd-server -p sotd-bot)
 
 SERVER_PID="" TRUNK_PID="" CADDY_PID=""
 cleanup() {

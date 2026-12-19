@@ -31,6 +31,7 @@
  * Public API exposed as window.SOTDGLBViewer:
  *
  *   renderThumbnail(assetUrl, options) -> Promise<Result>
+ *       Also accepts the single-object form renderThumbnail({ url, ...options }).
  *       Renders one transparent PNG/WebP/JPEG data URL on the shared thumbnail
  *       renderer. Result is always resolved (rather than rejected) and is either:
  *         { ok: true, useFallback: false, dataUrl, width, height, ... }
@@ -45,17 +46,23 @@
  *       Cancellation is best-effort for jobs that have not started; it does not
  *       destroy the shared renderer.
  *
- *   createOrbitViewer(container, assetUrl, options) -> controller
+ *   createOrbitViewer(container, assetUrl, options) -> promise/controller
  *       Creates one dedicated canvas/renderer for an interactive detail drawer.
- *       controller.ready resolves to the same clean Result shape. The controller
- *       exposes dispose(), resize(), setAccentColor(color), canvas, controls,
- *       ok, and status. Always call dispose() when the drawer closes so its
- *       WebGL context can be released. OrbitControls is used when the optional
- *       local module exists; otherwise equivalent drag/wheel controls are used.
+ *       The returned object is a promise augmented with the synchronous control
+ *       surface: dispose(), resize(), setAccentColor(color), canvas, controls,
+ *       ok, status, and ready. Awaiting it yields an equivalent settled facade;
+ *       ready itself resolves to the clean Result shape. Always call dispose()
+ *       when the drawer closes so its WebGL context can be released.
+ *       OrbitControls is used when the optional local module exists; otherwise
+ *       equivalent drag/wheel controls are used. When the host already contains
+ *       fallback art, successful loading hides (but does not delete) those
+ *       sibling elements and dispose() restores them; pass preserveFallback: true
+ *       or hideFallbackOnSuccess: false to manage that behavior externally.
  *
  * Useful options (all optional): width, height, pixelRatio, mimeType/format,
  * quality, accentColor/accent, rimColor, fillColor, view, cameraDirection,
- * fitPadding, exposure, timeoutMs, decoderPath, autoRotate, enablePan, damping.
+ * fitPadding, exposure, timeoutMs, decoderPath, autoRotate, enablePan, damping,
+ * recolor, and pose.
  * decoderPath defaults to the same-origin relative directory documented above:
  * vendor/three/examples/jsm/libs/draco/gltf/
  * Override it only with another local same-origin path; cross-origin asset,
@@ -474,6 +481,98 @@
     }
   }
 
+  function mixedColor(THREE, base, target, amount) {
+    return base.clone().lerp(makeColor(THREE, target, '#000000'), clamp(finiteOr(amount, 0), 0, 1));
+  }
+
+  function applyAssetRecolor(THREE, object, recolor) {
+    if (!object || !isObject(recolor)) return 0;
+    var skin = makeColor(THREE, recolor.skin, '#b98762');
+    var hair = makeColor(THREE, recolor.hair, '#1f2937');
+    var primary = makeColor(THREE, recolor.primary, '#334155');
+    var secondary = makeColor(THREE, recolor.secondary, '#1e293b');
+    var accent = makeColor(THREE, recolor.accent, DEFAULT_ACCENT);
+    var exact = {
+      skin: skin,
+      hair: hair,
+      brow: hair,
+      shirt: primary,
+      pants: secondary,
+      cloth: primary,
+      clothAlt: secondary,
+      clothTrim: accent,
+      accent: accent,
+      fur: mixedColor(THREE, secondary, '#ffffff', 0.34),
+      leather: mixedColor(THREE, secondary, '#000000', 0.12),
+      leatherDark: mixedColor(THREE, secondary, '#000000', 0.34),
+      shoe: mixedColor(THREE, secondary, '#000000', 0.42),
+      shoeTrim: accent,
+      shoeSole: mixedColor(THREE, secondary, '#000000', 0.55),
+      dark: mixedColor(THREE, secondary, '#000000', 0.5)
+    };
+    var changed = 0;
+    object.traverse(function recolorNode(node) {
+      if (!node || !node.material) return;
+      var materials = Array.isArray(node.material) ? node.material : [node.material];
+      materials.forEach(function recolorMaterial(material) {
+        if (!material || !material.color || !material.name) return;
+        var nextColor = exact[material.name];
+        if (!nextColor && /cloth|fabric|robe|coat|jacket/i.test(material.name)) nextColor = primary;
+        if (!nextColor) return;
+        material.color.copy(nextColor);
+        material.needsUpdate = true;
+        changed += 1;
+      });
+    });
+    return changed;
+  }
+
+  function rotateBoneByName(object, name, x, y, z) {
+    var bone = object && typeof object.getObjectByName === 'function' ? object.getObjectByName(name) : null;
+    if (!bone && object && typeof object.getObjectByName === 'function') bone = object.getObjectByName(String(name).replace(/:/g, ''));
+    if (!bone || !bone.rotation) return false;
+    bone.rotation.x += finiteOr(x, 0);
+    bone.rotation.y += finiteOr(y, 0);
+    bone.rotation.z += finiteOr(z, 0);
+    return true;
+  }
+
+  function applyRelaxedPose(object, poseInput) {
+    if (!object || poseInput === false) return 0;
+    var pose = isObject(poseInput) ? poseInput : {};
+    var intensity = clamp(finiteOr(pose.intensity, 1), 0, 1.5);
+    if (intensity <= 0) return 0;
+    var moved = 0;
+    function rotate(name, x, y, z) {
+      if (rotateBoneByName(object, name, x * intensity, y * intensity, z * intensity)) moved += 1;
+    }
+
+    rotate('mixamorig:LeftShoulder', 0, 0, -0.08);
+    rotate('mixamorig:RightShoulder', 0, 0, 0.08);
+    rotate('mixamorig:LeftArm', finiteOr(pose.leftArmX, 0), finiteOr(pose.leftArmY, 0), finiteOr(pose.leftArmZ, -1.02));
+    rotate('mixamorig:RightArm', finiteOr(pose.rightArmX, 0), finiteOr(pose.rightArmY, 0), finiteOr(pose.rightArmZ, 1.02));
+    rotate('mixamorig:LeftForeArm', 0, 0, finiteOr(pose.leftForeArmZ, -0.14));
+    rotate('mixamorig:RightForeArm', 0, 0, finiteOr(pose.rightForeArmZ, 0.14));
+    rotate('mixamorig:LeftHand', 0, 0, finiteOr(pose.leftHandZ, -0.05));
+    rotate('mixamorig:RightHand', 0, 0, finiteOr(pose.rightHandZ, 0.05));
+    rotate('mixamorig:LeftUpLeg', 0, 0, finiteOr(pose.leftLegZ, 0.035));
+    rotate('mixamorig:RightUpLeg', 0, 0, finiteOr(pose.rightLegZ, -0.035));
+    rotate('mixamorig:Head', finiteOr(pose.headX, 0.025), finiteOr(pose.headY, -0.045), finiteOr(pose.headZ, 0));
+    if (typeof object.updateMatrixWorld === 'function') object.updateMatrixWorld(true);
+    return moved;
+  }
+
+  function recolorCacheKey(recolor) {
+    if (!isObject(recolor)) return null;
+    return [
+      recolor.skin || '',
+      recolor.hair || '',
+      recolor.primary || '',
+      recolor.secondary || '',
+      recolor.accent || ''
+    ];
+  }
+
   function vectorFromArrayOrObject(THREE, value) {
     if (!value) return null;
     var x;
@@ -765,7 +864,14 @@
       }, milliseconds);
     });
 
-    return Promise.race([loadGLTF(loader, url), timeout]).then(
+    var loadPromise;
+    try {
+      loadPromise = loadGLTF(loader, url);
+    } catch (synchronousLoadError) {
+      loadPromise = Promise.reject(synchronousLoadError);
+    }
+
+    return Promise.race([loadPromise, timeout]).then(
       function loaded(gltf) {
         global.clearTimeout(timer);
         return gltf;
@@ -866,13 +972,15 @@
       rimIntensity: raw.rimIntensity,
       view: raw.view,
       cameraDirection: raw.cameraDirection,
-      fitPadding: clamp(finiteOr(raw.fitPadding, 1.22), 1, 3),
+      fitPadding: clamp(finiteOr(raw.fitPadding, 1.22), 0.75, 3),
       exposure: clamp(finiteOr(raw.exposure, 1), 0.1, 4),
       fov: clamp(finiteOr(raw.fov, 36), 15, 70),
       decoderPath: normalizeDecoderPath(raw.decoderPath),
       timeoutMs: clamp(finiteOr(firstDefined(raw.timeoutMs, raw.timeout), 20000), 1000, 120000),
       cache: raw.cache !== false,
-      minimumRadius: raw.minimumRadius
+      minimumRadius: raw.minimumRadius,
+      recolor: isObject(raw.recolor) ? raw.recolor : null,
+      pose: raw.pose === false ? false : (isObject(raw.pose) ? raw.pose : {})
     };
   }
 
@@ -893,7 +1001,9 @@
       options.fitPadding,
       options.exposure,
       options.fov,
-      options.decoderPath
+      options.decoderPath,
+      recolorCacheKey(options.recolor),
+      options.pose === false ? 'unposed' : JSON.stringify(options.pose || {})
     ]);
   }
 
@@ -1091,6 +1201,8 @@
           assetUrl: assetUrl
         });
       }
+      applyAssetRecolor(THREE, object, options.recolor);
+      applyRelaxedPose(object, options.pose);
 
       var bundle = createRenderScene(THREE, options, aspect);
       bundle.scene.add(object);
@@ -1456,7 +1568,7 @@
       rimColor: raw.rimColor,
       fillColor: raw.fillColor,
       accentLighting: raw.accentLighting !== false,
-      fitPadding: clamp(finiteOr(raw.fitPadding, 1.15), 1, 3),
+      fitPadding: clamp(finiteOr(raw.fitPadding, 1.15), 0.75, 3),
       exposure: clamp(finiteOr(raw.exposure, 1), 0.1, 4),
       fov: clamp(finiteOr(raw.fov, 38), 15, 70),
       decoderPath: normalizeDecoderPath(raw.decoderPath),
@@ -1475,7 +1587,10 @@
       maxDistanceFactor: clamp(finiteOr(raw.maxDistanceFactor, 6), 1, 100),
       canvasClass: normalizeUrlInput(raw.canvasClass) || 'sotd-glb-orbit-canvas',
       canvasStyle: isObject(raw.canvasStyle) ? raw.canvasStyle : null,
+      hideFallbackOnSuccess: raw.hideFallbackOnSuccess !== false && raw.preserveFallback !== true,
       ariaLabel: normalizeUrlInput(firstDefined(raw.ariaLabel, raw.label)) || 'Interactive 3D asset preview',
+      recolor: isObject(raw.recolor) ? raw.recolor : null,
+      pose: raw.pose === false ? false : (isObject(raw.pose) ? raw.pose : {}),
       onReady: raw.onReady,
       onError: raw.onError
     };
@@ -1491,7 +1606,8 @@
 
     var width = options.width || positiveOrNull(rect.width) || positiveOrNull(container && container.clientWidth) || 320;
     var initialHeight = positiveOrNull(state.initialHeight);
-    var height = options.height || initialHeight || width / Math.max(options.aspectRatio, 0.01);
+    var currentHeight = state.useOverlayCanvas ? positiveOrNull(rect.height) : null;
+    var height = options.height || currentHeight || initialHeight || width / Math.max(options.aspectRatio, 0.01);
 
     width = Math.round(clamp(width, 16, 2048));
     height = Math.round(clamp(height, 16, 2048));
@@ -1708,6 +1824,8 @@
         });
       }
 
+      applyAssetRecolor(modules.THREE, object, options.recolor);
+      applyRelaxedPose(object, options.pose);
       state.gltf = gltf;
       state.model = object;
       state.scene.add(object);
@@ -1825,6 +1943,37 @@
       // Measurement falls back to width-derived dimensions.
     }
 
+    var initialWidth = positiveOrNull(initialRect.width);
+    var initialHeight = positiveOrNull(initialRect.height);
+    var useOverlayCanvas = Boolean(initialWidth && initialHeight);
+    var originalContainerPosition = null;
+    var containerPositionChanged = false;
+    if (useOverlayCanvas && global.getComputedStyle) {
+      try {
+        var computedPosition = global.getComputedStyle(container).position;
+        if (!computedPosition || computedPosition === 'static') {
+          originalContainerPosition = container.style.position || '';
+          container.style.position = 'relative';
+          containerPositionChanged = true;
+        }
+      } catch (ignored) {
+        // If position cannot be inspected, the absolutely positioned canvas
+        // still works whenever the caller has established a containing block.
+      }
+    }
+
+    var fallbackSiblings = [];
+    if (container.children) {
+      Array.prototype.forEach.call(container.children, function recordFallbackSibling(element) {
+        fallbackSiblings.push({
+          element: element,
+          visibility: element.style ? element.style.visibility : '',
+          ariaHidden: typeof element.getAttribute === 'function' ? element.getAttribute('aria-hidden') : null,
+          hiddenByViewer: false
+        });
+      });
+    }
+
     var canvas = global.document.createElement('canvas');
     canvas.className = options.canvasClass;
     canvas.setAttribute('data-sotd-glb-viewer', '');
@@ -1832,11 +1981,17 @@
     canvas.setAttribute('aria-label', options.ariaLabel);
     canvas.style.display = 'block';
     canvas.style.width = '100%';
-    canvas.style.height = 'auto';
+    canvas.style.height = useOverlayCanvas ? '100%' : 'auto';
     canvas.style.touchAction = 'none';
     canvas.style.userSelect = 'none';
     canvas.style.webkitUserSelect = 'none';
     canvas.style.background = 'transparent';
+    if (useOverlayCanvas) {
+      canvas.style.position = 'absolute';
+      canvas.style.inset = '0';
+      canvas.style.zIndex = '1';
+      canvas.style.borderRadius = 'inherit';
+    }
     if (options.canvasStyle) {
       Object.keys(options.canvasStyle).forEach(function applyCanvasStyle(key) {
         try {
@@ -1863,7 +2018,11 @@
       width: 0,
       height: 0,
       pixelRatio: 0,
-      initialHeight: positiveOrNull(initialRect.height),
+      initialHeight: initialHeight,
+      useOverlayCanvas: useOverlayCanvas,
+      fallbackSiblings: fallbackSiblings,
+      originalContainerPosition: originalContainerPosition,
+      containerPositionChanged: containerPositionChanged,
       userInteracted: false,
       contextLost: false,
       disposed: false,
@@ -1886,9 +2045,36 @@
       setAccentColor: null
     };
 
+    function setFallbackSiblingsHidden(hidden) {
+      if (!options.hideFallbackOnSuccess) return;
+      state.fallbackSiblings.forEach(function updateFallbackSibling(record) {
+        var element = record.element;
+        if (!element || !element.style) return;
+        if (typeof element.hasAttribute === 'function' && element.hasAttribute('data-sotd-keep')) return;
+        if (hidden) {
+          if (record.hiddenByViewer) return;
+          record.hiddenByViewer = true;
+          element.style.visibility = 'hidden';
+          if (typeof element.setAttribute === 'function') element.setAttribute('aria-hidden', 'true');
+        } else if (record.hiddenByViewer) {
+          record.hiddenByViewer = false;
+          element.style.visibility = record.visibility || '';
+          if (typeof element.setAttribute === 'function') {
+            if (record.ariaHidden === null && typeof element.removeAttribute === 'function') element.removeAttribute('aria-hidden');
+            else if (record.ariaHidden !== null) element.setAttribute('aria-hidden', record.ariaHidden);
+          }
+        }
+      });
+    }
+
     function disposeInternal(finalStatus) {
       if (state.disposed) return false;
       state.disposed = true;
+
+      setFallbackSiblingsHidden(false);
+      if (state.containerPositionChanged && container.style.position === 'relative') {
+        container.style.position = state.originalContainerPosition || '';
+      }
 
       if (state.animationFrame !== null && state.animationFrame !== undefined) cancelFrame(state.animationFrame);
       state.animationFrame = null;
@@ -1968,6 +2154,7 @@
     controller.ready = initializeOrbitViewer(controller, state, container, assetUrl, options).then(
       function orbitReady(result) {
         if (result && result.ok) {
+          setFallbackSiblingsHidden(true);
           controller.ok = true;
           controller.status = 'ready';
           controller.reason = null;

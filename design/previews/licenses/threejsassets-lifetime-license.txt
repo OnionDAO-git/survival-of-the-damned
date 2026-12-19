@@ -1,0 +1,15 @@
+## Lifetime Commercial License
+
+The lifetime license is a single one-time purchase covering the full first-party premium asset
+library: every current premium asset plus every future first-party asset added to that covered
+library.
+
+Future separate products — such as tooling, third-party marketplace items, custom services, or
+unrelated software — are excluded unless threejsassets explicitly adds them to the covered library.
+
+Lifetime does not grant resale, redistribution, mirroring, repackaging, key-sharing, download-access
+sharing, or ownership of the asset files themselves.
+
+08
+
+Source: https://threejsassets.com/license (retrieved for local provenance)

@@ -62,7 +62,7 @@ fn spawn_sandbox(mut commands: Commands, config: Res<ClientConfig>, mut state: R
 
     let start = Vec3::new(0.0, 0.0, 30.0);
     commands.spawn((
-        Player { client_id: config.client_id, name: config.name.clone() },
+        Player { client_id: config.client_id, name: config.name.clone(), is_bot: false },
         NetTransform { pos: start, grounded: true, ..default() },
         Health(MAX_HP),
         PlayerState::Alive,
@@ -83,7 +83,7 @@ fn spawn_sandbox(mut commands: Commands, config: Res<ClientConfig>, mut state: R
         let to = start - pos;
         let yaw = (-to.x).atan2(-to.z);
         commands.spawn((
-            Player { client_id: i as u64 + 1, name: format!("Dummy-{}", i + 1) },
+            Player { client_id: i as u64 + 1, name: format!("Dummy-{}", i + 1), is_bot: true },
             NetTransform { pos, yaw, grounded: true, ..default() },
             Health(MAX_HP),
             PlayerState::Alive,
@@ -183,24 +183,15 @@ fn on_fire(
     let stats = weapon.stats();
     let map = map.as_deref();
 
-    // Closest hit along a ray: (dist, point, Some((target, headshot))).
-    let trace = |from: Vec3, dir: Vec3, range: f32, targets: &Query<(Entity, &Player, &NetTransform, &mut PlayerState, &mut Health), Without<LocalPlayer>>| {
-        let mut best = sim::raycast_world(map, from, dir, range).map(|(d, p)| (d, p, None)).unwrap_or((range, from + dir * range, None));
-        for (entity, _, t, s, _) in targets.iter() {
-            if *s != PlayerState::Alive {
-                continue;
-            }
-            if let Some((d, head)) = combat::raycast_player(from, dir, best.0, t.pos)
-                && d < best.0
-            {
-                best = (d, from + dir * d, Some((entity, head)));
-            }
-        }
-        best
-    };
-
     // Resolve the aim point along the camera ray, then fire from the muzzle toward it.
-    let (_, aim_point, _) = trace(origin, dir, stats.range + MAX_FIRE_ORIGIN_DIST, &targets);
+    let aim_range = stats.range + MAX_FIRE_ORIGIN_DIST;
+    let mut aim_dist = sim::raycast_world(map, origin, dir, aim_range).map_or(aim_range, |(d, _)| d);
+    for (_, _, t, s, _) in targets.iter() {
+        if *s == PlayerState::Alive && let Some((d, _)) = combat::raycast_player(origin, dir, aim_dist, t.pos) {
+            aim_dist = d;
+        }
+    }
+    let aim_point = origin + dir * aim_dist;
     let muzzle = net.pos + Vec3::Y * MUZZLE_HEIGHT + yaw_right(net.yaw) * 0.3;
     let base_dir = (aim_point - muzzle).normalize_or(dir);
     let rng = state.rng.get_or_insert_with(|| SplitMix64::new(7));
@@ -210,22 +201,27 @@ fn on_fire(
     for _ in 0..stats.pellets.max(1) {
         let jitter = rng.in_disk(stats.spread);
         let pellet_dir = (base_dir + yaw_right(net.yaw) * jitter.x + Vec3::Y * jitter.y).normalize_or(base_dir);
-        let (_, point, target) = trace(muzzle, pellet_dir, stats.range, &targets);
-        commands.trigger(ShotFired { shooter_client_id: config.client_id, weapon, from: muzzle, to: point, hit: target.is_some() });
-        let Some((entity, headshot)) = target else { continue };
-        let Ok((_, player, _, mut target_state, mut health)) = targets.get_mut(entity) else { continue };
-        hit_any = true;
-        headshot_any |= headshot;
-        **health -= stats.damage * if headshot { HEADSHOT_MULT } else { 1.0 };
-        if **health <= 0.0 && *target_state == PlayerState::Alive {
-            **health = 0.0;
-            *target_state = PlayerState::Dead;
-            killed_any = true;
-            **kills += 1;
-            if let Ok(mut info) = info.single_mut() {
-                info.alive = info.alive.saturating_sub(1);
+        let limit = sim::raycast_world(map, muzzle, pellet_dir, stats.range).map_or(stats.range, |(d, _)| d);
+        let alive = targets.iter().filter_map(|(e, _, t, s, _)| (*s == PlayerState::Alive).then_some((e, t.pos)));
+        let hits = combat::shot_hits(weapon, muzzle, pellet_dir, limit, alive);
+        let end = hits[1].or(hits[0]).map_or(limit, |(_, d, _)| d);
+        let point = muzzle + pellet_dir * end;
+        commands.trigger(ShotFired { shooter_client_id: config.client_id, weapon, from: muzzle, to: point, hit: hits[0].is_some() });
+        for (entity, _, headshot) in hits.into_iter().flatten() {
+            let Ok((_, player, _, mut target_state, mut health)) = targets.get_mut(entity) else { continue };
+            hit_any = true;
+            headshot_any |= headshot;
+            **health -= stats.damage * if headshot { HEADSHOT_MULT } else { 1.0 };
+            if **health <= 0.0 && *target_state == PlayerState::Alive {
+                **health = 0.0;
+                *target_state = PlayerState::Dead;
+                killed_any = true;
+                **kills += 1;
+                if let Ok(mut info) = info.single_mut() {
+                    info.alive = info.alive.saturating_sub(1);
+                }
+                commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon) });
             }
-            commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon) });
         }
     }
     if hit_any {

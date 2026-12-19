@@ -1,3 +1,4 @@
 /target
 /dist
 .DS_Store
+tools/art/node_modules/

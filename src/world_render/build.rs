@@ -1,6 +1,6 @@
 //! Static world construction from `WorldMap`: ground, river, bridges, obstacles, boundary,
-//! landmark beams. Obstacles are merged into one mesh per (material, 75 m chunk), so the whole
-//! ~3k-obstacle arena is a few hundred entities with frustum culling still effective per chunk.
+//! landmark beams. Scenery shares meshes for instancing; remaining procedural obstacles
+//! are merged into one mesh per (material, 75 m chunk).
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -14,6 +14,8 @@ use sotd_shared::map::{Biome, ObstacleKind, Shape, WorldMap, biome_at};
 use super::geo::Geo;
 use super::kit::{RenderKit, make_image};
 use super::palette::*;
+use super::scenery;
+use super::surface;
 
 /// Root of everything built from the current `WorldMap`.
 #[derive(Component)]
@@ -38,6 +40,8 @@ pub enum MatKey {
     Obstacle { kind: ObstacleKind, biome: Biome, part: Part, variant: u8 },
     Fissure(u8),
     Ground,
+    /// Shared vertex-colored material for GLB scenery, street paint and ground clutter.
+    Scenery,
     Water,
     Bridge,
     Boundary,
@@ -52,6 +56,7 @@ pub struct WorldMats {
     cache: HashMap<MatKey, Handle<StandardMaterial>>,
     windows: [Handle<Image>; 2],
     window_glow: [Handle<Image>; 2],
+    grain: Handle<Image>,
 }
 
 impl FromWorld for WorldMats {
@@ -63,6 +68,7 @@ impl FromWorld for WorldMats {
             cache: HashMap::new(),
             windows: [images.add(b0), images.add(b1)],
             window_glow: [images.add(e0), images.add(e1)],
+            grain: images.add(surface::grain()),
         }
     }
 }
@@ -72,7 +78,7 @@ impl WorldMats {
         if let Some(h) = self.cache.get(&key) {
             return h.clone();
         }
-        let m = make_material(key, &self.windows, &self.window_glow);
+        let m = make_material(key, &self.windows, &self.window_glow, &self.grain);
         let h = assets.add(m);
         self.cache.insert(key, h.clone());
         h
@@ -125,19 +131,26 @@ fn glow_mat(c: Vec3) -> StandardMaterial {
     StandardMaterial { base_color: lin(c), unlit: true, ..default() }
 }
 
-fn make_material(key: MatKey, windows: &[Handle<Image>; 2], window_glow: &[Handle<Image>; 2]) -> StandardMaterial {
+fn make_material(key: MatKey, windows: &[Handle<Image>; 2], window_glow: &[Handle<Image>; 2], grain: &Handle<Image>) -> StandardMaterial {
     use ObstacleKind as K;
     match key {
-        MatKey::Ground => StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, reflectance: 0.2, ..default() },
-        MatKey::Water => StandardMaterial {
-            base_color: Color::srgba(0.02, 0.12, 0.17, 0.88),
-            emissive: LinearRgba::rgb(0.0, 0.05, 0.07),
-            perceptual_roughness: 0.45,
-            reflectance: 0.08,
-            alpha_mode: AlphaMode::Blend,
+        // The ground is the only textured vertex-colored surface: grain modulates the baked biome colors.
+        MatKey::Ground => StandardMaterial {
+            base_color_texture: Some(grain.clone()),
+            base_color: Color::linear_rgb(1.24, 1.24, 1.24),
+            perceptual_roughness: 0.94,
+            reflectance: 0.12,
             ..default()
         },
-        MatKey::Bridge => std_mat(srgb(0.30, 0.30, 0.33), 0.85),
+        MatKey::Scenery => StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.95, reflectance: 0.2, ..default() },
+        MatKey::Water => StandardMaterial {
+            base_color: Color::WHITE,
+            emissive: LinearRgba::rgb(0.0, 0.03, 0.045),
+            perceptual_roughness: 0.34,
+            reflectance: 0.08,
+            ..default()
+        },
+        MatKey::Bridge => std_mat(srgb(0.15, 0.16, 0.21), 0.85),
         MatKey::Boundary => StandardMaterial {
             base_color: Color::srgba(0.04, 0.02, 0.07, 0.72),
             unlit: true,
@@ -272,6 +285,7 @@ pub fn build_world(
     mats: &mut WorldMats,
     mesh_assets: &mut Assets<Mesh>,
     mat_assets: &mut Assets<StandardMaterial>,
+    server: &AssetServer,
 ) -> BuildStats {
     let root = commands.spawn((Name::new("WorldRoot"), WorldRoot, Transform::default(), Visibility::default())).id();
     let mut entities = 1usize;
@@ -279,6 +293,7 @@ pub fn build_world(
 
     // ---- ground ----
     let ground = ground_mesh(map, seed);
+    let scenery_mat = mats.get(MatKey::Scenery, mat_assets);
     commands.spawn((
         Name::new("Ground"),
         Mesh3d(mesh_assets.add(ground)),
@@ -289,9 +304,22 @@ pub fn build_world(
     ));
     entities += 1;
 
+    // ---- painted street markings (plaza compass, avenue paint, bridge trim) ----
+    let streets = surface::streets();
+    if !streets.is_empty() {
+        commands.spawn((
+            Name::new("Streets"),
+            Mesh3d(mesh_assets.add(streets.into_mesh())),
+            MeshMaterial3d(scenery_mat.clone()),
+            Transform::default(),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
+        entities += 1;
+    }
+
     // ---- river + bridges ----
-    let mut water = Geo::new();
-    water.add_annulus(Vec3::Y * 0.06, RIVER_INNER - 0.3, RIVER_OUTER + 0.3, 160);
+    let water = surface::canal();
     commands.spawn((
         Name::new("River"),
         Mesh3d(mesh_assets.add(water.into_mesh())),
@@ -317,9 +345,33 @@ pub fn build_world(
     entities += 2;
 
     // ---- obstacles ----
+    let mut scenery = scenery::spawn(commands, root, map, server, scenery_mat.clone());
     let mut batches = Batches::default();
     for (i, o) in map.obstacles.iter().enumerate() {
         let h = hash_u32(i as u32 ^ seed.wrapping_mul(0x9E37_79B1));
+        // Tower street level: dark plinth + inset storefront fascia strips with thin
+        // muted amber/cyan windows. Added for every skyscraper, including GLB ones.
+        if o.kind == ObstacleKind::Skyscraper {
+            if let Shape::Box { center, half } = o.shape {
+                let key = |part: Part, variant: u8| MatKey::Obstacle { kind: o.kind, biome: o.biome, part, variant };
+                let at = center.xz();
+                let v2 = (h & 0xff) as u8 & 1;
+                // Dark plinth around the base.
+                batches.geo(key(Part::Accent, 0), at).add_box(Vec3::new(center.x, 0.4, center.z), Vec3::new(half.x + 0.3, 0.4, half.z + 0.3));
+                // Storefront fascia: one window-textured band per face at street level.
+                let fh = 1.4; // half height of the fascia band
+                let fy = 0.8 + fh;
+                let out = 0.05;
+                let f = batches.geo(key(Part::Main, v2), at);
+                f.add_box(Vec3::new(center.x, fy, center.z + half.z + out), Vec3::new(half.x * 0.92, fh, out));
+                f.add_box(Vec3::new(center.x, fy, center.z - half.z - out), Vec3::new(half.x * 0.92, fh, out));
+                f.add_box(Vec3::new(center.x + half.x + out, fy, center.z), Vec3::new(out, fh, half.z * 0.92));
+                f.add_box(Vec3::new(center.x - half.x - out, fy, center.z), Vec3::new(out, fh, half.z * 0.92));
+            }
+        }
+        if scenery.obstacle(commands, i, o, h) {
+            continue;
+        }
         let variant = (h & 0xff) as u8;
         let key = |part: Part, variant: u8| MatKey::Obstacle { kind: o.kind, biome: o.biome, part, variant };
         let at = match o.shape {
@@ -328,6 +380,7 @@ pub fn build_world(
         };
         add_obstacle(&mut batches, o.kind, o.shape, at, variant, h, key);
     }
+    entities += scenery.entities;
 
     // ---- wasteland fissures (decor, glowing purple-green) ----
     let mut rng = sotd_shared::rng::SplitMix64::new(map.seed ^ 0xF155_17E5);
@@ -368,6 +421,22 @@ pub fn build_world(
         if glow {
             e.insert((NotShadowCaster, NotShadowReceiver));
         }
+        entities += 1;
+    }
+
+    // ---- biome ground clutter (grass fans, sastrugi, ripples, shale) ----
+    for geo in surface::scatter(map) {
+        if geo.is_empty() {
+            continue;
+        }
+        commands.spawn((
+            Name::new("Scatter"),
+            Mesh3d(mesh_assets.add(geo.into_mesh())),
+            MeshMaterial3d(scenery_mat.clone()),
+            Transform::default(),
+            NotShadowCaster,
+            ChildOf(root),
+        ));
         entities += 1;
     }
 
@@ -461,10 +530,45 @@ fn add_obstacle(b: &mut Batches, kind: ObstacleKind, shape: Shape, at: Vec2, var
                     b.geo(key(Part::Glow, 0), at).add_frustum(Vec3::new(center.x, top, center.z), r * 0.8, 0.0, r * 6.0, 4, false, false);
                 }
                 K::Car => {
-                    b.geo(key(Part::Main, 0), at).add_box(center, half);
-                    let long_x = half.x > half.z;
-                    let cab = if long_x { Vec3::new(half.x * 0.5, half.y * 0.5, half.z * 0.9) } else { Vec3::new(half.x * 0.9, half.y * 0.5, half.z * 0.5) };
-                    b.geo(key(Part::Accent, 0), at).add_box(Vec3::new(center.x, top + cab.y, center.z), cab);
+                    // Wrecked car: rusty body over a sill, inset dark glass cabin with
+                    // pillars + thin roof, dark bumpers/wheel arches, pale headlamps.
+                    let long = if half.x > half.z { Vec3::X } else { Vec3::Z };
+                    let side = Vec3::new(long.z, 0., long.x);
+                    let l = half.dot(long);
+                    let w = half.dot(side);
+                    let h_total = half.y * 2.0;
+                    let xz = Vec3::new(center.x, 0.0, center.z);
+                    // Rusty main body above the sill line.
+                    let body_bot = 0.42f32.min(h_total * 0.3);
+                    let body_top = h_total * 0.62;
+                    b.geo(key(Part::Main, 0), at).add_box(xz + Vec3::Y * ((body_bot + body_top) * 0.5), long * (l * 0.97) + side * (w * 0.94) + Vec3::Y * ((body_top - body_bot) * 0.5));
+                    // Dark bumpers at both ends.
+                    for sgn in [-1.0f32, 1.0] {
+                        b.geo(key(Part::Accent, 0), at).add_box(xz + long * (sgn * l * 0.91) + Vec3::Y * (body_bot + 0.04), long * (l * 0.09) + side * (w * 0.9) + Vec3::Y * 0.08);
+                    }
+                    // Four dark wheel/arch blocks.
+                    for sl in [-1.0f32, 1.0] {
+                        for sw in [-1.0f32, 1.0] {
+                            b.geo(key(Part::Accent, 0), at).add_box(xz + long * (sl * l * 0.6) + side * (sw * w * 0.8) + Vec3::Y * 0.32, long * (l * 0.16) + side * (w * 0.2) + Vec3::Y * 0.32);
+                        }
+                    }
+                    // Inset dark window cabin with a thin body-color roof and 4 pillars.
+                    let cab_bot = body_top;
+                    let cab_top = (h_total - 0.08).max(cab_bot + 0.1);
+                    let cab_cy = (cab_bot + cab_top) * 0.5;
+                    let cab_hy = (cab_top - cab_bot) * 0.5;
+                    let cab_off = long * (-l * 0.05);
+                    b.geo(key(Part::Accent, 0), at).add_box(xz + cab_off + Vec3::Y * cab_cy, long * (l * 0.42) + side * (w * 0.78) + Vec3::Y * cab_hy);
+                    b.geo(key(Part::Main, 0), at).add_box(xz + cab_off + Vec3::Y * (h_total - 0.04), long * (l * 0.45) + side * (w * 0.82) + Vec3::Y * 0.04);
+                    for pl in [-1.0f32, 1.0] {
+                        for pw in [-1.0f32, 1.0] {
+                            b.geo(key(Part::Main, 0), at).add_box(xz + cab_off + long * (pl * l * 0.42) + side * (pw * w * 0.78) + Vec3::Y * cab_cy, long * 0.05 + side * 0.05 + Vec3::Y * cab_hy);
+                        }
+                    }
+                    // Keep the lights proud of the bodywork but inside the bumper.
+                    for sw in [-1.0f32, 1.0] {
+                        b.geo(MatKey::Scenery, at).add_box(xz + long * (l * 0.975) + side * (sw * w * 0.55) + Vec3::Y * (body_top - 0.09), long * (l * 0.015) + side * 0.1 + Vec3::Y * 0.07);
+                    }
                 }
                 K::Bunker => {
                     b.geo(key(Part::Main, 0), at).add_box(center, half);
@@ -621,24 +725,33 @@ fn ground_mesh(map: &WorldMap, seed: u32) -> Mesh {
     let row = n + 1;
     let to_world = |i: usize| -MAP_HALF + i as f32 * GROUND_TILE;
 
-    // Concrete lots/sidewalks around Loop buildings.
+    // Concrete lots/sidewalks around Loop buildings (pad 1.5 m, keeping the avenue
+    // corridors clear) plus baked contact occlusion under every ground obstacle.
     let mut sidewalk = vec![false; row * row];
+    let mut occlusion = vec![0f32; row * row];
     for o in &map.obstacles {
-        if o.biome != Biome::Loop {
+        if o.shape.y_range().0 > 0.5 {
             continue;
         }
-        let (min, max) = match o.shape {
-            Shape::Box { center, half } => (center.xz() - half.xz(), center.xz() + half.xz()),
-            Shape::Cylinder { center, radius, .. } => (center - Vec2::splat(radius), center + Vec2::splat(radius)),
-        };
+        let (min, max) = o.shape.footprint_aabb();
         let pad = 3.0;
         let i0 = (((min.x - pad + MAP_HALF) / GROUND_TILE).floor().max(0.0)) as usize;
         let i1 = ((((max.x + pad + MAP_HALF) / GROUND_TILE).ceil()) as usize).min(n);
         let j0 = (((min.y - pad + MAP_HALF) / GROUND_TILE).floor().max(0.0)) as usize;
         let j1 = ((((max.y + pad + MAP_HALF) / GROUND_TILE).ceil()) as usize).min(n);
+        let building = o.biome == Biome::Loop && matches!(o.kind, ObstacleKind::Skyscraper | ObstacleKind::Spire);
         for j in j0..=j1 {
             for i in i0..=i1 {
-                sidewalk[j * row + i] = true;
+                let p = Vec2::new(to_world(i), to_world(j));
+                let idx = j * row + i;
+                let dist = o.shape.footprint_distance(p);
+                let shade = 0.43 * (1. - (dist / 3.0).clamp(0., 1.)).powi(2);
+                occlusion[idx] = occlusion[idx].max(shade);
+                // Sidewalks only within 1.5 m of Loop buildings, never on the avenues.
+                let on_avenue = p.x.abs() < 4.6 || p.y.abs() < 4.6;
+                if building && dist < 1.5 && !on_avenue {
+                    sidewalk[idx] = true;
+                }
             }
         }
     }
@@ -647,9 +760,16 @@ fn ground_mesh(map: &WorldMap, seed: u32) -> Mesh {
     for j in 0..row {
         for i in 0..row {
             let p = Vec2::new(to_world(i), to_world(j));
+            // Warp biome sampling with large-scale noise, ramping in beyond the river
+            // so biome borders meander instead of following the geometric wedges.
+            let r0 = p.length();
+            let wt = ((r0 - (RIVER_OUTER + 12.)) / 25.).clamp(0., 1.);
+            let wt = wt * wt * (3.0 - 2.0 * wt);
+            let warp = (Vec2::new(value_noise(p, 29., 401), value_noise(p, 33., 402)) - Vec2::splat(0.5)) * 24. * wt;
+            let pw = p + warp;
             let mut weights = [0u8; 5];
             for (dx, dz) in BLEND_OFFS {
-                let b = biome_at(p + Vec2::new(dx, dz));
+                let b = biome_at(pw + Vec2::new(dx, dz));
                 weights[BIOMES.iter().position(|x| *x == b).unwrap_or(0)] += 1;
             }
             let mut c = Vec3::ZERO;
@@ -662,8 +782,9 @@ fn ground_mesh(map: &WorldMap, seed: u32) -> Mesh {
             if (RIVER_INNER - 1.5..=RIVER_OUTER + 1.5).contains(&r) {
                 c = c.lerp(srgb(0.12, 0.11, 0.09), 0.8);
             }
+            c *= 1.0 - occlusion[j * row + i];
             g.color = [c.x, c.y, c.z, 1.0];
-            g.push(p.extend(0.0).xzy(), Vec3::Y, p / 10.0);
+            g.push(p.extend(0.0).xzy(), Vec3::Y, p / 9.0);
         }
     }
     for j in 0..n {
@@ -683,37 +804,40 @@ fn detail_color(b: Biome, p: Vec2, seed: u32, sidewalk: bool) -> Vec3 {
         Biome::Loop => {
             let r = p.length();
             if r < PLAZA_RADIUS {
-                // Checkered plaza stone.
-                let checker = ((p.x / 4.0).floor() + (p.y / 4.0).floor()) as i32 & 1;
-                srgb(0.34, 0.33, 0.38) * (0.9 + 0.12 * checker as f32 + 0.08 * n2)
+                // Blue granite plaza stone with large-scale mottling.
+                let granite = srgb(0.30, 0.33, 0.42).lerp(srgb(0.42, 0.46, 0.56), n1);
+                granite.lerp(srgb(0.22, 0.24, 0.31), n3 * 0.55) * (0.92 + 0.12 * n2)
             } else if sidewalk {
-                srgb(0.26, 0.26, 0.29) * (0.9 + 0.15 * n2)
+                srgb(0.30, 0.31, 0.36) * (0.9 + 0.15 * n2)
             } else {
-                // Asphalt with faint wet sheen variation.
-                srgb(0.12, 0.125, 0.15) * (0.85 + 0.3 * n1 + 0.1 * n2)
+                // Slate blue asphalt with faint tonal variation.
+                srgb(0.21, 0.235, 0.29) * (0.82 + 0.3 * n1 + 0.1 * n2)
             }
         }
         Biome::Forest => {
-            let moss = srgb(0.10, 0.27, 0.08).lerp(srgb(0.20, 0.38, 0.11), n1);
-            let dirt = srgb(0.24, 0.19, 0.11);
-            let c = moss.lerp(srgb(0.06, 0.17, 0.07), n3 * 0.6);
-            c.lerp(dirt, ((n2 - 0.68) * 4.0).clamp(0.0, 1.0))
+            // Dark petrol moss lifting to yellow-green fern, with burnt leaf litter patches.
+            let moss = srgb(0.05, 0.16, 0.15).lerp(srgb(0.13, 0.30, 0.20), n1);
+            let fern = srgb(0.42, 0.50, 0.13);
+            let c = moss.lerp(fern, ((n3 - 0.45) * 2.2).clamp(0.0, 1.0) * 0.7);
+            c.lerp(srgb(0.32, 0.17, 0.07), ((n2 - 0.66) * 4.0).clamp(0.0, 1.0) * 0.8)
         }
         Biome::Snow => {
-            let c = srgb(0.70, 0.78, 0.88).lerp(srgb(0.93, 0.96, 0.99), n1);
-            let ice = srgb(0.55, 0.75, 0.90);
-            c.lerp(ice, ((n2 - 0.72) * 3.5).clamp(0.0, 1.0) * 0.8)
+            let c = srgb(0.72, 0.80, 0.89).lerp(srgb(0.94, 0.96, 0.99), n1);
+            let ice = srgb(0.45, 0.80, 0.82);
+            c.lerp(ice, ((n2 - 0.66) * 3.5).clamp(0.0, 1.0) * 0.8)
         }
         Biome::Desert => {
+            // Terracotta lowlands rippling up to pale honey drifts.
             let band = ((p.x * 0.55 + p.y * 0.25) / 7.0 + n1 * 5.0).sin() * 0.5 + 0.5;
-            let c = srgb(0.68, 0.50, 0.30).lerp(srgb(0.86, 0.68, 0.44), band * 0.7 + n2 * 0.3);
-            c.lerp(srgb(0.62, 0.40, 0.22), n3 * 0.35)
+            let c = srgb(0.58, 0.30, 0.16).lerp(srgb(0.87, 0.74, 0.50), band * 0.6 + n2 * 0.4);
+            c.lerp(srgb(0.50, 0.24, 0.12), n3 * 0.3)
         }
         Biome::Wasteland => {
-            let c = srgb(0.20, 0.19, 0.19).lerp(srgb(0.40, 0.39, 0.38), n1);
+            // Charcoal ash veined with rusty oxide.
+            let c = srgb(0.14, 0.13, 0.13).lerp(srgb(0.26, 0.25, 0.25), n1);
             let scorch = ((n2 - 0.7) * 3.0).clamp(0.0, 1.0);
-            let tint = ((n3 - 0.6) * 2.5).clamp(0.0, 1.0);
-            c.lerp(srgb(0.08, 0.07, 0.07), scorch).lerp(srgb(0.30, 0.24, 0.36), tint * 0.5)
+            let rust = ((n3 - 0.55) * 2.8).clamp(0.0, 1.0);
+            c.lerp(srgb(0.07, 0.06, 0.06), scorch).lerp(srgb(0.45, 0.20, 0.08), rust * 0.65)
         }
     }
 }

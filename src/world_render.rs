@@ -1,6 +1,5 @@
 //! 3D world rendering: static arena from `WorldMap`, atmosphere (sun, fog, sky, bloom),
 //! the storm wall, player/loot visuals (children of net-driven entities) and shot effects.
-//! Primitive placeholder geometry only.
 
 mod actors;
 mod atmosphere;
@@ -9,7 +8,11 @@ mod build;
 mod debug;
 mod geo;
 mod kit;
+mod objectives;
 mod palette;
+pub(crate) mod roster;
+mod scenery;
+mod surface;
 mod tracers;
 mod zone_wall;
 
@@ -33,14 +36,28 @@ impl Plugin for WorldRenderPlugin {
                     atmosphere::configure_camera,
                     atmosphere::update_atmosphere,
                     zone_wall::update_zone,
+                    objectives::update_core_roots,
+                    objectives::update_vault_roots,
+                    objectives::update_port_roots,
+                    objectives::animate_core_visuals,
+                    objectives::animate_port_lights,
+                    objectives::update_beacon_visuals,
                     actors::update_parachutes,
+                    actors::animate_survivors,
+                    actors::animate_legs.after(actors::animate_survivors),
+                    actors::update_held_weapons,
                     actors::animate_loot,
                     tracers::update_fx,
                 ),
             )
             .add_observer(actors::on_player_added)
-            .add_observer(actors::on_local_added)
             .add_observer(actors::on_loot_added)
+            .add_observer(objectives::on_core_added)
+            .add_observer(objectives::on_core_removed)
+            .add_observer(objectives::on_port_added)
+            .add_observer(objectives::on_port_removed)
+            .add_observer(objectives::on_esports_added)
+            .add_observer(objectives::on_esports_removed)
             .add_observer(tracers::on_shot);
         #[cfg(not(target_arch = "wasm32"))]
         debug::plugin(app);
@@ -54,6 +71,7 @@ fn rebuild_world(
     map: Option<Res<WorldMap>>,
     roots: Query<Entity, With<WorldRoot>>,
     kit: Res<RenderKit>,
+    server: Res<AssetServer>,
     mut mats: ResMut<WorldMats>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -73,7 +91,7 @@ fn rebuild_world(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let stats = build::build_world(&mut commands, &map, &kit, &mut mats, &mut meshes, &mut materials);
+    let stats = build::build_world(&mut commands, &map, &kit, &mut mats, &mut meshes, &mut materials, &server);
     *built_seed = Some(map.seed);
     info!(
         "world_render: built seed {} - {} obstacles, {} landmarks -> {} entities ({} merged batches), {} world materials",

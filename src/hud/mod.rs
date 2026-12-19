@@ -8,16 +8,19 @@
 //! Dev tooling: `SOTD_HUD_DEMO=1 [SOTD_HUD_DEMO_STATE=lobby|waiting|match|dead|win|ended]`
 //! spawns fake match state so every element can be inspected without a server (see `demo.rs`).
 
+mod broadcast;
 mod crosshair;
 mod demo;
+mod esports;
 mod feed;
+mod lobby;
 mod minimap;
 mod overlays;
 mod status;
 
 use bevy::prelude::*;
 use sotd_shared::consts::MAX_HP;
-use sotd_shared::protocol::{Health, Kills, Loadout, MatchInfo, MatchPhase, Player, PlayerState, ZoneInfo};
+use sotd_shared::protocol::{EsportsInfo, Health, Kills, Loadout, MatchInfo, MatchPhase, NetTransform, Player, PlayerState, ZoneInfo};
 
 use crate::common::{ClientConfig, LocalPlayer, SpectateTarget};
 
@@ -58,9 +61,9 @@ pub(crate) struct HudCtx {
     pub phase: Option<MatchPhase>,
     pub alive: u8,
     pub total: u8,
-    /// Connected players (replicated `Player` entities).
-    pub player_count: usize,
     pub zone: Option<ZoneInfo>,
+    /// Crownfall entities exist, so competitive weapon tuning/shield rules apply.
+    pub esports: bool,
 }
 
 impl HudCtx {
@@ -82,6 +85,42 @@ impl HudCtx {
     }
 }
 
+/// One replicated player in the broadcast roster snapshot. Gathered once per frame so the
+/// standings, focus card and minimap don't each run their own roster query.
+#[derive(Clone, Debug)]
+pub(crate) struct BroadcastPlayer {
+    pub entity: Entity,
+    pub client_id: u64,
+    pub name: String,
+    pub state: PlayerState,
+    pub hp: f32,
+    pub loadout: Loadout,
+    pub kills: u16,
+    pub pos: Option<Vec3>,
+    seen: u64,
+}
+
+/// Broadcast-only roster in stable client_id/name order.
+#[derive(Resource, Default, Clone, Debug)]
+pub(crate) struct BroadcastRoster {
+    pub players: Vec<BroadcastPlayer>,
+    frame: u64,
+}
+
+pub(crate) fn broadcast_alive(state: PlayerState) -> bool {
+    matches!(state, PlayerState::Alive | PlayerState::Dropping)
+}
+
+/// Deterministic, high-contrast player color used for broadcast chips and minimap dots.
+pub(crate) fn player_color(client_id: u64) -> Color {
+    // SplitMix64 finalizer: nearby client ids still land on distant hues.
+    let mut x = client_id.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    Color::hsl((x % 360) as f32, 0.72, 0.58)
+}
+
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
@@ -91,9 +130,17 @@ impl Plugin for HudPlugin {
             .add_systems(Update, gather_ctx.in_set(HudSet::Gather));
         crosshair::build(app);
         status::build(app);
+        esports::build(app);
         feed::build(app);
         minimap::build(app);
         overlays::build(app);
+        if app.world().get_resource::<ClientConfig>().is_some_and(|config| config.broadcast) {
+            app.init_resource::<BroadcastRoster>().add_systems(
+                Update,
+                (gather_broadcast, sync_broadcast_ctx).chain().in_set(HudSet::Gather).after(gather_ctx),
+            );
+            broadcast::build(app);
+        }
         demo::build(app);
     }
 }
@@ -125,6 +172,7 @@ fn gather_ctx(
     players: Query<(&Player, Option<&Transform>)>,
     match_info: Query<&MatchInfo>,
     zone: Query<&ZoneInfo>,
+    esports: Query<&EsportsInfo>,
 ) {
     let mut c = HudCtx::default();
     if let Some((entity, player, health, state, loadout, kills, transform)) = local.iter().next() {
@@ -138,12 +186,15 @@ fn gather_ctx(
         if let Some(t) = transform {
             c.pos = t.translation;
             c.yaw = yaw_of(t);
-            c.view_pos = Some((c.pos, c.yaw));
+            if !config.broadcast {
+                c.view_pos = Some((c.pos, c.yaw));
+            }
         }
     } else {
         c.name = config.name.clone();
     }
-    if let Some(target) = spectate.0.filter(|e| Some(*e) != c.local)
+    let target = if config.broadcast { spectate.0 } else { spectate.0.filter(|e| Some(*e) != c.local) };
+    if let Some(target) = target
         && let Ok((player, transform)) = players.get(target)
     {
         c.spectating_name = Some(player.name.clone());
@@ -157,8 +208,73 @@ fn gather_ctx(
         c.total = info.total;
     }
     c.zone = zone.iter().next().copied();
-    c.player_count = players.iter().count();
+    c.esports = esports.iter().next().is_some();
     *ctx = c;
+}
+
+#[allow(clippy::type_complexity)]
+fn gather_broadcast(
+    mut roster: ResMut<BroadcastRoster>,
+    players: Query<(
+        Entity,
+        &Player,
+        Option<&PlayerState>,
+        Option<&Health>,
+        Option<&Loadout>,
+        Option<&Kills>,
+        Option<&Transform>,
+        Option<&NetTransform>,
+    )>,
+) {
+    roster.frame = roster.frame.wrapping_add(1).max(1);
+    let frame = roster.frame;
+    for (entity, player, state, health, loadout, kills, transform, net) in &players {
+        let state = state.copied().unwrap_or_default();
+        let hp = health.map_or(MAX_HP, |h| h.0);
+        let loadout = loadout.copied().unwrap_or_default();
+        let kills = kills.map_or(0, |k| k.0);
+        let pos = transform.map(|t| t.translation).or_else(|| net.map(|n| n.pos));
+        let index = match roster.players.iter().position(|p| p.entity == entity) {
+            Some(index) => index,
+            None => {
+                roster.players.push(BroadcastPlayer {
+                    entity,
+                    client_id: player.client_id,
+                    name: String::new(),
+                    state,
+                    hp,
+                    loadout,
+                    kills,
+                    pos,
+                    seen: frame,
+                });
+                roster.players.len() - 1
+            }
+        };
+        let entry = &mut roster.players[index];
+        entry.client_id = player.client_id;
+        if entry.name != player.name {
+            entry.name.clone_from(&player.name);
+        }
+        entry.state = state;
+        entry.hp = hp;
+        entry.loadout = loadout;
+        entry.kills = kills;
+        entry.pos = pos;
+        entry.seen = frame;
+    }
+    roster.players.retain(|p| p.seen == frame);
+    roster.players.sort_by(|a, b| (a.client_id, a.name.as_str()).cmp(&(b.client_id, b.name.as_str())));
+}
+
+/// In broadcast the local replicated entity is a watch-only seat even in the offline sandbox
+/// (where the sandbox spawns it Alive). Force player-only HUD elements off and make the shared
+/// top-bar kill counter describe the focused player rather than the caster seat.
+fn sync_broadcast_ctx(mut ctx: ResMut<HudCtx>, roster: Res<BroadcastRoster>, spectate: Res<SpectateTarget>) {
+    ctx.state = PlayerState::Spectating;
+    if let Some(target) = spectate.0.and_then(|entity| roster.players.iter().find(|p| p.entity == entity)) {
+        ctx.kills = target.kills;
+    }
 }
 
 // ---------- Small UI helpers shared by the element modules ----------

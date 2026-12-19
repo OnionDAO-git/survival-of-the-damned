@@ -1,0 +1,275 @@
+.menu #guide-open, .menu #status, #rooms [hidden] { display: none !important }
+#lobbies:not([hidden]), #guide-open:not([hidden]) {
+    width: 156px;
+    height: 48px;
+    top: max(252px, calc(50% - 51px));
+    transform: none;
+}
+#lobbies:not([hidden]) {
+    position: fixed;
+    left: max(16px, env(safe-area-inset-left));
+    top: max(306px, calc(50% + 3px));
+    z-index: 11;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #081a1deb;
+    border: 1px solid #335251;
+    border-left: 3px solid #65edd3;
+    box-shadow: 0 3px 14px #0005;
+    padding: 11px 14px;
+    color: #eff9f4;
+    font: 650 14px system-ui, sans-serif;
+    cursor: pointer;
+}
+#lobbies svg, #lobbies:hover span { color: #65edd3 }
+@media (max-width: 760px), (max-height: 490px) {
+    #lobbies span { display: none }
+    #guide-open:not([hidden]), #lobbies:not([hidden]) {
+        width: 50px;
+        left: max(6px, env(safe-area-inset-left));
+        padding: 11px;
+    }
+}
+@media (max-height: 425px) {
+    #guide-open:not([hidden]), #lobbies:not([hidden]) {
+        height: clamp(30px, calc(50vh - 160px), 48px);
+        padding-block: 0;
+        top: 246px;
+    }
+    #lobbies:not([hidden]) { top: calc(250px + clamp(30px, 50vh - 160px, 48px)) }
+}
+@media (max-height: 314px) {
+    #guide-open:not([hidden]) { top: calc(100% - 68px) }
+    #lobbies:not([hidden]) { top: calc(100% - 34px) }
+}
+
+#rooms {
+    --display: "DIN Condensed", Impact, "Arial Narrow", "Roboto Condensed", "Liberation Sans Narrow", sans-serif;
+    --mint: #69f3d5;
+    --gold: #ffbe60;
+    --muted: #adc3c8;
+    --edge: #a5dfdf38;
+    --panel: #06151deb;
+    color-scheme: dark;
+    position: fixed;
+    inset: 0;
+    z-index: 12;
+    overflow: auto;
+    overscroll-behavior: contain;
+    color: #f5f7ed;
+    background: linear-gradient(100deg, #020c16ce, #03121945 65%, #030d1780),
+                linear-gradient(0deg, #03101699, transparent 45%);
+    font: 500 16px/1.4 system-ui, sans-serif;
+}
+#rooms *, #rooms { box-sizing: border-box }
+#rooms .station {
+    width: min(960px, 92%);
+    min-height: 100%;
+    margin: auto;
+    padding: 32px 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+#rooms section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .88fr);
+    column-gap: clamp(24px, 6vw, 100px);
+}
+#rooms small, #rooms label[for=name], #rooms li strong {
+    display: block;
+    color: var(--mint);
+    font: 700 13px/1.4 ui-monospace, monospace;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+}
+#rooms header small::before, #role::before {
+    content: "";
+    display: inline-block;
+    width: 2em;
+    height: .8em;
+    margin-right: .7em;
+    background: repeating-linear-gradient(-60deg, currentColor 0 3px, transparent 3px 6px);
+}
+#rooms header { text-shadow: 0 4px 18px #000 }
+#rooms h1, #rooms h2 {
+    font: 900 clamp(48px, 7.6vw, 84px)/.94 var(--display);
+    letter-spacing: -.025em;
+    text-transform: uppercase;
+    margin: .2em 0 .32em;
+}
+#rooms h1 i {
+    display: inline-block;
+    width: 1.8em;
+    font-size: .4em;
+    font-style: normal;
+    color: var(--gold);
+    letter-spacing: 0;
+}
+#rooms h1::first-line { line-height: 1 }
+#rooms button, #rooms input, #rooms select {
+    min-width: 0;
+    min-height: 46px;
+    padding: 8px 12px;
+    background: #081922ed;
+    color: inherit;
+    font: inherit;
+    border: 1px solid var(--edge);
+    border-radius: 0;
+}
+#rooms button, #rooms select {
+    font: 700 20px/1 var(--display);
+    text-transform: uppercase;
+    letter-spacing: .02em;
+    cursor: pointer;
+}
+#rooms button { background: #0c2630f7 }
+#rooms button:disabled { opacity: .5; cursor: default }
+#rooms button:enabled:hover, #rooms select:hover {
+    background: #1a4450;
+    border-color: var(--mint);
+}
+#rooms button:enabled:active { transform: translateY(1px) }
+#rooms :focus-visible { outline: 2px solid white; outline-offset: 2px }
+#rooms input::placeholder { color: var(--muted); opacity: 1 }
+#rooms .strip { display: flex; align-items: center; gap: 6px }
+#rooms .actions, #rooms .rules, #settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+#rooms .actions { align-self: start }
+#rooms .actions > button, #rooms button.primary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    min-height: 58px;
+    font-size: 26px;
+    border-left: 4px solid var(--mint);
+}
+#rooms .actions span, #rooms .primary span { font: 400 32px/1 system-ui }
+#rooms button.primary {
+    background: var(--gold);
+    color: #0b161a;
+    border-color: var(--gold);
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%);
+}
+#rooms button.primary:hover, #rooms button.primary:focus-visible {
+    background: #ffdb97;
+    border-color: white;
+}
+#rooms .secondary button { flex: auto; font-size: 18px; color: #cde5e6; background: var(--panel) }
+#rooms #code { flex: 1; text-transform: uppercase; font: bold 17px monospace; letter-spacing: .12em }
+#rooms #join { flex: 0 0 30%; color: var(--mint) }
+#rooms .identity {
+    grid-area: 1 / 2 / 3;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: 500px;
+    background: radial-gradient(ellipse at top, #57f5df45, #071923aa);
+    border: 1px solid var(--edge);
+    border-top: 3px solid var(--mint);
+    box-shadow: 0 24px 48px #020c1666;
+}
+#portrait {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+}
+#rooms .survivor {
+    position: relative;
+    padding: 64px 18px 18px;
+    background: linear-gradient(transparent, #06151df7 30%, #06151d);
+}
+#rooms .survivor .strip { margin: 6px 0 12px }
+#rooms .survivor button { font: 28px/1 system-ui; width: 44px; padding: 0 }
+#rooms #character { flex: 1; appearance: none; text-align: center; padding: 4px }
+#rooms label[for=name] { font-size: 12px; color: var(--muted) }
+#rooms #name, #manual-copy { margin-top: 5px; width: 100% }
+#rooms #notice {
+    min-height: 36px;
+    margin-top: 12px;
+    text-align: center;
+    font-size: 15px;
+    font-weight: 650;
+    padding: 8px;
+    overflow-wrap: anywhere;
+}
+#rooms #notice:not(:empty) { position: sticky; bottom: 8px }
+#notice:not(:empty) { background: var(--panel); color: var(--mint) }
+#rooms #notice.warning { color: #ffac91 }
+
+#rooms #lobby { gap: 14px; grid-template-rows: auto 1fr }
+#rooms #lobby header { align-self: center }
+#rooms #lobby header .strip { flex-wrap: wrap; margin-top: 6px }
+#rooms h2 { font-size: clamp(44px, 5vw, 60px); color: var(--gold); margin: 0 auto 0 0; letter-spacing: .04em }
+#rooms #lobby button:not(.primary) { font-size: 18px; padding: 6px 10px; min-width: 42px; min-height: 42px }
+#rooms .roster, #rooms .rules {
+    padding: 20px;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-top: 3px solid var(--mint);
+}
+#rooms .roster { display: flex; flex-direction: column }
+#players {
+    flex: 1 0 280px;
+    overflow: auto;
+    margin: 12px 0 0;
+    padding: 0;
+}
+#rooms li {
+    padding: 10px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-bottom: 1px solid var(--edge);
+    background: #96e5f009;
+}
+#rooms li span { color: var(--muted); font: 14px monospace }
+#rooms li bdi { overflow-wrap: anywhere; font-weight: 650 }
+#rooms li strong { margin-left: auto; color: var(--gold); letter-spacing: 0; white-space: nowrap }
+#rooms .bot, #rooms .bot strong { color: var(--muted) }
+#rooms .rules { grid-area: 1 / 2 / 3 }
+#rooms #settings { border: 0; padding: 0; margin: 0; min-width: 0 }
+#rooms #settings:disabled * { opacity: 1; cursor: default }
+#rooms #settings label { flex: 1; font-weight: 650 }
+#rooms #modes button { flex: 1 }
+#rooms #modes [aria-pressed=true] { color: #06151d; background: var(--mint) }
+#rooms p { margin: 0 0 4px; color: var(--muted); font-size: 14px }
+#rooms #target { width: 66px; min-height: 42px; text-align: center; padding: 4px }
+#rooms .toggle { display: flex; align-items: center; gap: 10px; cursor: pointer }
+#rooms #auto { width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--mint) }
+#rooms #countdown {
+    padding: 12px 0 4px;
+    border-top: 1px solid var(--edge);
+    color: var(--gold);
+    font-weight: 700;
+    text-align: center;
+}
+@media (max-width: 800px) {
+    #rooms .station { width: min(470px, 94%); padding: 16px 0 }
+    #rooms section { display: flex; flex-direction: column; gap: 12px }
+    #rooms .actions { width: 100%; gap: 7px }
+    #rooms h1 { font-size: clamp(34px, 10vw, 48px); margin-bottom: 0 }
+    #rooms h1 br { display: none }
+    #rooms h1 i { font-size: .46em; margin-right: .4em }
+    #rooms .identity { min-height: 0; flex-direction: row; background: var(--panel) }
+    #rooms #portrait { width: 30%; object-position: center }
+    #rooms .survivor { width: 70%; padding: 8px; background: transparent }
+    #rooms .survivor .strip { margin: 2px 0 6px; gap: 3px }
+    #rooms .survivor button { width: 32px }
+    #rooms #character { font-size: clamp(13px, 4vw, 18px) }
+    #rooms .actions > button { min-height: 50px }
+    #rooms .roster, #rooms .rules { padding: 12px }
+    #rooms #players { flex: auto; max-height: 160px }
+    #rooms li strong { max-width: 46%; white-space: normal; text-align: right; text-wrap: balance }
+    #rooms #lobby button:not(.primary) { font-size: 16px; padding: 6px }
+    #rooms .secondary button { font-size: 16px; padding: 6px }
+}

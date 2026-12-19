@@ -19,6 +19,10 @@ https://:{$TRUNK_PORT:3510} {
 		format console
 	}
 
+	# Keep private match paths and creq out of access logs.
+	@gameSockets path /ws*
+	log_skip @gameSockets
+
 	handle /ws* {
 		reverse_proxy {$GAME_SERVER_URL:http://127.0.0.1:5001} {
 			header_up Host {upstream_hostport}
@@ -36,7 +40,8 @@ https://:{$TRUNK_PORT:3510} {
 		encode zstd gzip
 		header /index.html Cache-Control "no-cache"
 		header / Cache-Control "no-cache"
-		@hashed path_regexp \.(wasm|js|css)$
+		# Only Trunk's fingerprinted bundles are immutable, not copied game assets.
+		@hashed path_regexp ^/[^/]+-[0-9a-f]{16}(\.js|_bg\.wasm|\.wasm|\.css)$
 		header @hashed Cache-Control "public, max-age=31536000, immutable"
 		header *.wasm Content-Type "application/wasm"
 		try_files {path} /index.html

@@ -1,0 +1,64 @@
+## ThreeJS Assets Icons License
+
+Icons carry their own license, separate from the asset licenses above. You receive a perpetual,
+worldwide, non-exclusive, royalty-free license to use, modify, and reproduce the licensed icons in
+unlimited personal and commercial end products — games, applications, websites, videos, and printed
+or marketing materials — with no attribution required.
+
+A paid icon license covers the icons in the collections attached to your purchase, including icons
+later added to those collections. Free-tier icons carry the same usage grant for any signed-in user.
+
+Not allowed: redistributing, reselling, sublicensing, or sharing the icon files themselves (SVG,
+PNG, or derived formats) as downloadable files — standalone or as part of an icon library, asset
+pack, template, UI kit, design tool, or source-available repository, free or paid. Icons must be
+embedded in an end product, not extractable from it as a reusable icon set. Icons may not be used as
+(part of) a trademark or logo, or in unlawful, defamatory, or misleading material.
+
+One license covers one individual, or one team's use within a single organization on any number of
+that organization's projects.
+
+12
+
+## ThreeJS Assets Icons License — Individual
+
+Who is covered: Just you: one person, including a one-person company. Version v1.
+
+ThreeJS Assets Icons License — Individual (v1)
+
+Grant. Subject to these terms, you receive a perpetual, worldwide, non-exclusive, royalty-free
+license to use, modify, and reproduce the licensed icons in unlimited personal and commercial end
+products — games, applications, websites, videos, and printed or marketing materials — with no
+attribution required.
+
+Scope of entitlement. Paid licenses cover the icons in the collections attached to your purchase,
+including icons later added to those collections. Free-tier icons carry this same grant for any
+signed-in user.
+
+What you may not do. You may not redistribute, resell, sublicense, or share the icon files
+themselves (SVG, PNG, or derived formats) as downloadable files, whether standalone or as part of an
+icon library, asset pack, template, UI kit, design tool, or source-available repository, free or
+paid. Icons must be embedded in an end product, not extractable from it as a reusable icon set. You
+may not use the icons as (part of) a trademark or logo, or in unlawful, defamatory, or misleading
+material.
+
+Who is covered. This licence is granted to one natural person. That person may use the licensed
+assets in their own work, including work for clients and work done through a company in which they
+are the only person working (a one-person company). It does not cover anyone else — not employees,
+contractors, collaborators, or other members of a company or team. Each of them needs their own
+licence, or the organisation needs an Organisation licence.
+
+Eligibility. This licence is available only to an individual who either buys it for themselves, not
+on behalf of a company, or works for a company (including their own one-person company) whose annual
+revenue or total funding is under US$1,000,000. A company's figure is whichever is higher: its
+revenue over the last 12 months, or the total funding it has raised to date, in each case counted
+across the company and its affiliates. This licence may not be paid for or reimbursed, directly or
+indirectly, by a company at or above that limit. A company at or above that limit needs a Company
+licence or Team seats instead.
+
+No warranty. Icons are provided "as is"; liability is limited to the amount paid.
+
+Purchases snapshot the license version current at purchase.
+
+13
+
+Source: https://threejsassets.com/license (retrieved for local provenance)

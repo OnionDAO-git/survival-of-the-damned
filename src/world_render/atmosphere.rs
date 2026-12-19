@@ -39,6 +39,12 @@ pub fn setup_atmosphere(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>
         CascadeShadowConfigBuilder { num_cascades: 3, minimum_distance: 0.3, maximum_distance: 150.0, first_cascade_far_bound: 18.0, overlap_proportion: 0.25 }
             .build(),
     ));
+    // Cool sky-bounce fill opposing the warm sun: lifts shadowed faces toward the sky tint.
+    commands.spawn((
+        Name::new("Sky bounce"),
+        DirectionalLight { color: Color::srgb(0.61, 0.79, 1.), illuminance: 1450., shadow_maps_enabled: false, ..default() },
+        Transform::from_xyz(0.65, 0.64, -0.48).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
     commands.insert_resource(GlobalAmbientLight { color: lin(a.ambient), brightness: a.ambient_brightness, ..default() });
     commands.insert_resource(ClearColor(lin(a.fog)));
 

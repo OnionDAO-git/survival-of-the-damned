@@ -1,8 +1,14 @@
 //! Headless authoritative server for Survival of the Damned.
 
+mod rooms;
+mod gateway;
+mod control;
+mod instances;
+mod esports_mode;
+
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     time::SystemTime,
 };
 
@@ -14,11 +20,13 @@ use bevy_replicon_renet2::{
     netcode::{NetcodeServerTransport, ServerAuthentication, ServerSetupConfig, WebSocketAcceptor, WebSocketServer, WebSocketServerConfig},
     renet2::{ConnectionConfig, RenetServer},
 };
+use esports_mode::{CarryingCore, ChannelKind, DamageLedger, DamageRecord, EsportsRuntime, ZoneModel};
 use sotd_shared::{
-    combat::{raycast_player, raycast_world},
+    combat::{raycast_player, raycast_world, shot_hits},
+    esports,
     consts::*,
     map::WorldMap,
-    movement::{MoveState, PlayerInput, step_drop, step_player},
+    movement::{MoveState, PlayerInput, is_position_free, step_drop, step_player},
     protocol::*,
     rng::SplitMix64,
     weapons::WeaponKind,
@@ -26,10 +34,24 @@ use sotd_shared::{
 };
 
 fn main() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let port: u16 = env_var("SOTD_PORT", DEFAULT_PORT);
+    let port = if std::env::var("SOTD_WORKER").as_deref() == Ok("1") {
+        port
+    } else {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve quickplay port");
+        let quick_port = listener.local_addr().expect("quickplay address").port();
+        drop(listener);
+        let addr = SocketAddr::new(env_var("SOTD_BIND_IP", Ipv4Addr::LOCALHOST).into(), port);
+        gateway::start(&rt, addr, quick_port).expect("start gateway");
+        quick_port
+    };
     let min_players: u8 = env_var("SOTD_MIN_PLAYERS", 2);
     let lobby_countdown: f32 = env_var("SOTD_LOBBY_COUNTDOWN", 20.0);
-    let zone_speed: f32 = env_var("SOTD_ZONE_SPEED", 1.0);
+    let mode = GameMode::parse(&std::env::var("SOTD_GAME_MODE").unwrap_or_default());
+    let private = std::env::var("SOTD_PRIVATE").as_deref() == Ok("1");
+    let zone_speed = env_var("SOTD_ZONE_SPEED", 1.0_f32) * mode.zone_multiplier();
+    let relay_unlock_at = env_var("SOTD_RELAY_UNLOCK_AT", esports::RELAY_UNLOCK_AT);
     let seed: u64 = std::env::var("SOTD_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
         SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x5EED)
     });
@@ -44,9 +66,12 @@ fn main() {
         ProtocolPlugin,
     ))
     .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-    .insert_resource(ServerCfg { port, min_players, lobby_countdown, zone_speed, seed })
-    .insert_resource(TokioRt(tokio::runtime::Runtime::new().expect("tokio runtime")))
+    .insert_resource(ServerCfg { port, min_players, lobby_countdown, zone_speed, relay_unlock_at, seed, mode, private })
+    .insert_resource(TokioRt(rt))
     .insert_resource(MatchState::default())
+    .insert_resource(EsportsRuntime::default())
+    .insert_resource(DamageLedger::default())
+    .insert_resource(JoinCounter::default())
     .insert_resource(InputInbox::default())
     .insert_resource(FireInbox::default())
     .insert_resource(SimClock::default())
@@ -55,13 +80,12 @@ fn main() {
     .add_systems(FixedUpdate, (tick_sim, tick_match).chain())
     .add_systems(PreUpdate, (connect_clients, disconnect_clients))
     .add_observer(on_input)
-    .add_observer(on_set_name)
+    .add_observer(on_join)
     .add_observer(on_fire)
     .add_observer(on_reload)
     .add_observer(on_pickup)
     .add_observer(on_switch_weapon)
     .add_observer(on_use_medkit)
-    .add_observer(on_watch)
     .run();
 }
 
@@ -78,8 +102,109 @@ struct ServerCfg {
     min_players: u8,
     lobby_countdown: f32,
     zone_speed: f32,
+    /// Dev/test override for the competitive objective clock; production default is 120s.
+    relay_unlock_at: f32,
     seed: u64,
+    mode: GameMode,
+    private: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GameMode {
+    Classic,
+    Blitz,
+    Snipers,
+    Esports,
+}
+
+impl GameMode {
+    fn parse(value: &str) -> Self {
+        match value {
+            "blitz" => Self::Blitz,
+            "snipers" => Self::Snipers,
+            "esports" => Self::Esports,
+            _ => Self::Classic,
+        }
+    }
+
+    fn zone_multiplier(self) -> f32 {
+        if self == Self::Blitz { 3.0 } else { 1.0 }
+    }
+
+    fn starter(self) -> WeaponKind {
+        match self {
+            Self::Classic => WeaponKind::Pistol,
+            Self::Blitz | Self::Esports => WeaponKind::Rifle,
+            Self::Snipers => WeaponKind::Sniper,
+        }
+    }
+
+    fn esports(self) -> bool {
+        self == Self::Esports
+    }
+
+    fn weapon_stats(self, weapon: WeaponKind) -> sotd_shared::weapons::WeaponStats {
+        weapon.stats_for_mode(self.esports())
+    }
+
+    fn roll_loot(self, rng: &mut SplitMix64) -> LootKind {
+        let roll = rng.next_f32();
+        if roll < 0.4 {
+            // Consume the same draw in every mode to preserve other seeded loot.
+            let idx = rng.weighted(&WeaponKind::LOOT_WEIGHTS);
+            let w = if self == Self::Snipers { WeaponKind::Sniper } else { WeaponKind::ALL[idx] };
+            LootKind::Weapon(w, self.weapon_stats(w).mag)
+        } else if roll < 0.7 {
+            LootKind::Ammo(AMMO_PICKUP)
+        } else {
+            LootKind::Medkit
+        }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn mode_starters_and_zone_speed() {
+        for (name, starter, multiplier) in [
+            ("classic", WeaponKind::Pistol, 1.0),
+            ("", WeaponKind::Pistol, 1.0),
+            ("blitz", WeaponKind::Rifle, 3.0),
+            ("snipers", WeaponKind::Sniper, 1.0),
+            ("esports", WeaponKind::Rifle, 1.0),
+        ] {
+            let mode = GameMode::parse(name);
+            assert_eq!(mode.starter(), starter);
+            assert_eq!(mode.zone_multiplier(), multiplier);
+        }
+    }
+
+    #[test]
+    fn only_snipers_changes_weapon_loot_and_preserves_supplies() {
+        let mut classic = SplitMix64::new(42);
+        let mut blitz = SplitMix64::new(42);
+        let mut snipers = SplitMix64::new(42);
+        let mut replaced = false;
+        for _ in 0..256 {
+            let normal = GameMode::Classic.roll_loot(&mut classic);
+            assert_eq!(GameMode::Blitz.roll_loot(&mut blitz), normal);
+            let expected = match normal {
+                LootKind::Weapon(w, _) => {
+                    replaced |= w != WeaponKind::Sniper;
+                    LootKind::Weapon(WeaponKind::Sniper, WeaponKind::Sniper.stats().mag)
+                }
+                supply => supply,
+            };
+            assert_eq!(GameMode::Snipers.roll_loot(&mut snipers), expected);
+        }
+        assert!(replaced);
+    }
+}
+
+#[derive(Resource, Default)]
+struct JoinCounter(usize);
 
 #[derive(Resource, Default)]
 struct SimClock {
@@ -91,9 +216,10 @@ struct ServerRng(SplitMix64);
 
 #[derive(Resource, Default)]
 struct MatchState {
-    zone: Option<ZoneState>,
+    zone: Option<ZoneModel>,
     last_zone_phase: u8,
     match_num: u64,
+    last_human_at: Option<f64>,
 }
 
 /// client entity -> pending inputs (they arrive unordered).
@@ -112,9 +238,15 @@ struct Watcher;
 #[derive(Component)]
 struct Sim {
     client_entity: Entity,
+    joined: bool,
+    join_index: Option<usize>,
+    /// True only for players who were in the lobby when the current match started. This keeps
+    /// mid-match joiners (who already know their future squad) out of scoring and placement.
+    in_match: bool,
     last_shot: f32,
     reload_end: Option<f32>,
     medkit_ready_at: f32,
+    last_damage_at: f32,
 }
 
 type PlayerQ = (
@@ -126,14 +258,14 @@ type PlayerQ = (
     &'static mut PlayerState,
     &'static mut Loadout,
     &'static mut Kills,
+    Option<&'static CarryingCore>,
 );
 
 fn setup(mut commands: Commands, cfg: Res<ServerCfg>, rt: Res<TokioRt>, channels: Res<RepliconChannels>, mut rng: ResMut<ServerRng>) {
     let server = RenetServer::new(ConnectionConfig::from_channels(channels.server_configs(), channels.client_configs()));
     let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
-    // Bind address: loopback for local dev (clients reach us through the trunk /ws proxy),
-    // 0.0.0.0 in containers (Dockerfile.server sets SOTD_BIND_IP=0.0.0.0).
-    let public_addr = SocketAddr::new(env_var("SOTD_BIND_IP", Ipv4Addr::LOCALHOST).into(), cfg.port);
+    // Only the gateway listens externally; all gameplay sockets are internal.
+    let public_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), cfg.port);
     let mut ws_config = WebSocketServerConfig::new(public_addr, MAX_CLIENTS);
     // Behind a TLS-terminating proxy (caddy in dev, platform edge in prod) clients connect with
     // wss:// and the wasm netcode client encrypts packets; without this the server can't decode them.
@@ -179,26 +311,21 @@ fn lobby_spawn_pos(rng: &mut SplitMix64) -> Vec3 {
 fn connect_clients(
     mut commands: Commands,
     new_clients: Query<(Entity, &NetworkId), Added<ConnectedClient>>,
-    match_info: Query<&MatchInfo>,
 ) {
     for (client_entity, network_id) in &new_clients {
         let net_id = network_id.get();
-        let in_match = matches!(
-            match_info.single().map(|m| &m.phase),
-            Ok(MatchPhase::InProgress) | Ok(MatchPhase::Ended { .. })
-        );
         let mut rng = SplitMix64::new(net_id);
         let pos = lobby_spawn_pos(&mut rng);
-        let state = if in_match { PlayerState::Spectating } else { PlayerState::Lobby };
-        info!("client {net_id} connected as {state:?}");
+        info!("client {net_id} connected pending join");
         commands.spawn((
-            Player { client_id: net_id, name: format!("player-{net_id:04x}") },
+            Player { client_id: net_id, name: format!("player-{net_id:04x}"), is_bot: false },
             NetTransform { pos, grounded: true, ..default() },
             Health(MAX_HP),
-            state,
+            PlayerState::Spectating,
             Loadout::default(),
             Kills(0),
-            Sim { client_entity, last_shot: -10.0, reload_end: None, medkit_ready_at: 0.0 },
+            Watcher,
+            Sim { client_entity, joined: false, join_index: None, in_match: false, last_shot: -10.0, reload_end: None, medkit_ready_at: 0.0, last_damage_at: -1000.0 },
         ));
     }
 }
@@ -245,6 +372,7 @@ fn tick_sim(world: &mut World) {
     apply_inputs(world);
     finish_reloads(world);
     tick_zone(world);
+    tick_esports(world);
 }
 
 fn apply_inputs(world: &mut World) {
@@ -257,7 +385,8 @@ fn apply_inputs(world: &mut World) {
     world.resource_scope(|world, map: Mut<WorldMap>| {
         let map: &WorldMap = &map;
         let mut query: QueryState<PlayerQ> = world.query();
-        for (entity, sim, _player, mut net, _h, state, _l, _k) in query.iter_mut(world) {
+        let esports_mode = world.resource::<ServerCfg>().mode.esports();
+        for (entity, sim, _player, mut net, _h, state, _l, _k, carrying) in query.iter_mut(world) {
             if matches!(*state, PlayerState::Dead | PlayerState::Spectating) {
                 continue;
             }
@@ -272,6 +401,10 @@ fn apply_inputs(world: &mut World) {
             let mut landed = false;
             let mut applied = false;
             if let Some(input) = latest {
+                let mut input = input;
+                if esports_mode && carrying.is_some() {
+                    input.move_dir *= 1.0 - esports::RELAY_CARRIER_SLOW;
+                }
                 landed |= step_one(&mut ms, &input, *state, map);
                 net.yaw = input.yaw;
                 net.pitch = input.pitch;
@@ -320,6 +453,7 @@ fn step_one(ms: &mut MoveState, input: &PlayerInput, state: PlayerState, map: &W
 
 fn finish_reloads(world: &mut World) {
     let now = world.resource::<SimClock>().now;
+    let mode = world.resource::<ServerCfg>().mode;
     let mut query: QueryState<(&mut Sim, &mut Loadout)> = world.query();
     for (mut sim, mut loadout) in query.iter_mut(world) {
         if !loadout.reloading {
@@ -328,7 +462,7 @@ fn finish_reloads(world: &mut World) {
         }
         if sim.reload_end.is_none() {
             if let Some(w) = loadout.active_weapon() {
-                sim.reload_end = Some(now + w.stats().reload);
+                sim.reload_end = Some(now + mode.weapon_stats(w).reload);
             } else {
                 loadout.reloading = false;
                 continue;
@@ -338,7 +472,7 @@ fn finish_reloads(world: &mut World) {
             if now >= end {
                 let slot = loadout.active as usize;
                 if let Some(w) = loadout.slots[slot] {
-                    let need = w.stats().mag.saturating_sub(loadout.mags[slot]);
+                    let need = mode.weapon_stats(w).mag.saturating_sub(loadout.mags[slot]);
                     let take = need.min(loadout.reserve);
                     loadout.mags[slot] += take;
                     loadout.reserve -= take;
@@ -369,16 +503,16 @@ fn tick_zone(world: &mut World) {
     let zone = match_state.zone.as_mut().unwrap();
     zone.tick(TICK_DT * zone_speed);
     let info_snapshot = zone.info();
-    let phase_changed = zone.phase != last_phase;
-    let dps = zone.dps;
-    let center = zone.center;
-    let radius = zone.radius;
+    let phase_changed = zone.phase() != last_phase;
+    let dps = zone.dps();
+    let center = zone.center();
+    let radius = zone.radius();
     if phase_changed {
         info!(
             "zone phase {} -> {} (center {:.0},{:.0} r {:.0} -> {:.0})",
             last_phase, info_snapshot.phase, center.x, center.y, radius, info_snapshot.next_radius
         );
-        match_state.last_zone_phase = zone.phase;
+        match_state.last_zone_phase = zone.phase();
     }
     drop(match_state);
 
@@ -389,14 +523,18 @@ fn tick_zone(world: &mut World) {
 
     // Damage players outside the zone.
     let mut dead: Vec<Entity> = Vec::new();
+    let damage_now = world.resource::<SimClock>().now;
     {
-        let mut q: QueryState<(Entity, &NetTransform, &mut Health, &PlayerState)> = world.query();
-        for (e, net, mut health, state) in q.iter_mut(world) {
+        let mut q: QueryState<(Entity, &NetTransform, &mut Health, &PlayerState, Option<&mut Sim>)> = world.query();
+        for (e, net, mut health, state, sim) in q.iter_mut(world) {
             if *state != PlayerState::Alive {
                 continue;
             }
             if Vec2::new(net.pos.x, net.pos.z).distance(center) > radius {
                 health.0 -= dps * TICK_DT;
+                if let Some(mut sim) = sim {
+                    sim.last_damage_at = damage_now;
+                }
                 if health.0 <= 0.0 {
                     dead.push(e);
                 }
@@ -408,8 +546,65 @@ fn tick_zone(world: &mut World) {
     }
 }
 
+
+fn credit_esports_elimination(
+    world: &mut World,
+    victim: Entity,
+    victim_client_id: Option<u64>,
+    victim_squad: Option<u8>,
+    cause: KillCause,
+    killer: Option<&(String, WeaponKind, Entity, u64)>,
+) {
+    if !world.resource::<ServerCfg>().mode.esports() || victim_client_id.is_none() || victim_squad.is_none() {
+        return;
+    }
+    let now = world.resource::<SimClock>().now;
+    let records = world.resource::<DamageLedger>().recent(victim, now, esports::DAMAGE_CREDIT_WINDOW);
+    if records.is_empty() {
+        world.resource_mut::<DamageLedger>().by_victim.remove(&victim);
+        return;
+    }
+    let eliminator = match cause {
+        KillCause::Weapon(_) => killer.map(|(_, _, _, client_id)| *client_id),
+        KillCause::Zone => world
+            .resource::<DamageLedger>()
+            .latest_attacker(victim, now, esports::DAMAGE_CREDIT_ZONE_GRACE)
+            .map(|record| record.attacker_client_id),
+        KillCause::Left => None,
+    };
+    let Some(eliminator) = eliminator else {
+        world.resource_mut::<DamageLedger>().by_victim.remove(&victim);
+        return;
+    };
+    let damage: Vec<(u64, f32)> = records.iter().map(|r| (r.attacker_client_id, r.amount)).collect();
+    let credits = esports::elimination_credits(eliminator, &damage, 1.0);
+    if credits.is_empty() {
+        world.resource_mut::<DamageLedger>().by_victim.remove(&victim);
+        return;
+    }
+
+    let players = player_snapshots(world);
+    for credit in credits {
+        let attacker = players.iter().find(|p| p.client_id == credit.client_id).copied();
+        if let Some(attacker) = attacker {
+            if let Ok(mut ent) = world.get_entity_mut(attacker.entity)
+                && let Some(mut score) = ent.get_mut::<PlayerScore>()
+            {
+                score.elimination_credit = esports::add_score(score.elimination_credit, credit.points);
+            }
+        }
+        let squad = attacker
+            .and_then(|p| p.squad)
+            .or_else(|| records.iter().find(|r| r.attacker_client_id == credit.client_id).map(|r| r.attacker_squad));
+        if let Some(squad) = squad {
+            add_squad_points(world, squad, credit.points);
+        }
+    }
+    world.resource_mut::<DamageLedger>().by_victim.remove(&victim);
+}
+
 /// Drops loot, sets Dead, sends KillFeed + MatchResult. `killer` = (name, weapon).
-fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Option<(String, WeaponKind)>) {
+fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Option<(String, WeaponKind, Entity, u64)>) {
     // Alive count before this death.
     let mut alive_before = 0u8;
     let mut total = 0u8;
@@ -428,6 +623,8 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
 
     let mut victim_name = String::new();
     let mut victim_client: Option<Entity> = None;
+    let mut victim_client_id: Option<u64> = None;
+    let mut victim_squad: Option<u8> = None;
     let mut kills = 0u16;
     let mut already_dead = false;
     // Mutate victim.
@@ -436,6 +633,8 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
             already_dead = *state != PlayerState::Alive;
         }
         victim_name = e.get::<Player>().map(|p| p.name.clone()).unwrap_or_default();
+        victim_client_id = e.get::<Player>().map(|p| p.client_id);
+        victim_squad = e.get::<Squad>().map(|s| s.0);
         kills = e.get::<Kills>().map(|k| k.0).unwrap_or(0);
         victim_client = e.get::<Sim>().map(|s| s.client_entity);
         if already_dead {
@@ -469,9 +668,11 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
     }
 
     info!("kill: {:?} -> {} ({cause:?})", killer.as_ref().map(|k| &k.0), victim_name);
+    credit_esports_elimination(world, victim, victim_client_id, victim_squad, cause, killer.as_ref());
+    let killer_feed = killer.map(|(n, _, _, _)| n);
     world.commands().server_trigger(ToClients {
         targets: SendTargets::All,
-        message: KillFeed { killer: killer.map(|(n, _)| n), victim: victim_name, cause },
+        message: KillFeed { killer: killer_feed, victim: victim_name, cause },
     });
     if let Some(client_entity) = victim_client {
         world.commands().server_trigger(ToClients {
@@ -489,6 +690,28 @@ fn tick_match(world: &mut World) {
         mi.iter(world).next().map(|m| m.phase.clone())
     };
     let Some(phase) = phase else { return };
+    if world.resource::<ServerCfg>().private {
+        let has_human = world.query_filtered::<(&Sim, &Player), Without<Watcher>>()
+            .iter(world).any(|(sim, player)| sim.joined && !player.is_bot);
+        let now = world.resource::<Time<Real>>().elapsed_secs_f64();
+        if has_human {
+            world.resource_mut::<MatchState>().last_human_at = Some(now);
+        } else {
+            let deadline = world.resource::<MatchState>().last_human_at.map_or(90.0, |t| t + 15.0);
+            if now >= deadline {
+                info!("private match expired without humans");
+                world.write_message(AppExit::Success);
+                return;
+            }
+            // Bots alone must neither begin nor finish a countdown.
+            if let MatchPhase::Lobby { countdown, min_players } = phase {
+                if countdown.is_some() {
+                    set_match_phase(world, MatchPhase::Lobby { countdown: None, min_players });
+                }
+                return;
+            }
+        }
+    }
     match phase {
         MatchPhase::Lobby { countdown, min_players } => lobby_tick(world, countdown, min_players),
         MatchPhase::InProgress => in_progress_tick(world),
@@ -503,11 +726,16 @@ fn set_match_phase(world: &mut World, phase: MatchPhase) {
     }
 }
 
-fn lobby_tick(world: &mut World, countdown: Option<f32>, min_players: u8) {
+fn lobby_tick(world: &mut World, countdown: Option<f32>, mut min_players: u8) {
     let lobby_count = {
         let mut q: QueryState<&PlayerState> = world.query();
         q.iter(world).filter(|s| **s == PlayerState::Lobby).count() as u8
     };
+    // Private lobbies reach here only with a joined human. After the grace
+    // period, publish the reduced threshold together with the countdown.
+    if world.resource::<ServerCfg>().private && world.resource::<Time<Real>>().elapsed_secs_f64() >= 45.0 {
+        min_players = min_players.min(lobby_count);
+    }
     if lobby_count >= min_players {
         match countdown {
             None => {
@@ -550,6 +778,34 @@ fn in_progress_tick(world: &mut World) {
         }
         total
     };
+    if world.resource::<ServerCfg>().mode.esports() {
+        let (participating, squad_counts, awarded) = {
+            let runtime = world.resource::<EsportsRuntime>();
+            (runtime.participating, runtime.alive, runtime.placement_awarded)
+        };
+        let alive_squads: Vec<u8> = (0..esports::SQUAD_COUNT as u8)
+            .filter(|s| participating[*s as usize] && squad_counts[*s as usize] > 0)
+            .collect();
+        if total > 0 && alive_squads.len() <= 1 {
+            let winner_squad = alive_squads.first().copied();
+            let winner = winner_squad.map(|squad| format!("squad-{:02}", squad + 1));
+            info!("match ended, winner: {winner:?}");
+            if let Some(squad) = winner_squad {
+                if !awarded[squad as usize] {
+                    {
+                        let mut runtime = world.resource_mut::<EsportsRuntime>();
+                        runtime.placement_awarded[squad as usize] = true;
+                        runtime.placements[squad as usize] = 1;
+                    }
+                    add_squad_points(world, squad, esports::placement_points(1) as f32);
+                    send_squad_result(world, squad, 1);
+                }
+                trigger_esports(world, EsportsEventKind::ChampionCrown, Some(squad), None);
+            }
+            set_match_phase(world, MatchPhase::Ended { winner, restart_in: END_RESTART_DELAY });
+        }
+        return;
+    }
     if total > 0 && (alive == 0 || (total > 1 && alive == 1)) {
         let winner = alive_entities.first().map(|(_, n, _, _)| n.clone());
         info!("match ended, winner: {winner:?}");
@@ -569,6 +825,11 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
         set_match_phase(world, MatchPhase::Ended { winner, restart_in: r });
         return;
     }
+    if world.resource::<ServerCfg>().private {
+        info!("private match complete");
+        world.write_message(AppExit::Success);
+        return;
+    }
     info!("resetting to lobby");
     // Despawn loot.
     let loot_entities: Vec<Entity> = {
@@ -578,18 +839,46 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
     for e in loot_entities {
         let _ = world.get_entity_mut(e).map(|e| e.despawn());
     }
+    let objective_entities: Vec<Entity> = {
+        let mut q: QueryState<Entity, Or<(With<RelayCore>, With<RelayPort>, With<EsportsInfo>)>> = world.query_filtered();
+        q.iter(world).collect()
+    };
+    for e in objective_entities {
+        let _ = world.get_entity_mut(e).map(|e| e.despawn());
+    }
+    world.resource_mut::<EsportsRuntime>().clear_after_match();
+    world.resource_mut::<DamageLedger>().by_victim.clear();
     world.resource_mut::<MatchState>().zone = None;
     // Reset players.
     let seed = world.resource::<ServerCfg>().seed;
     let mut rng = SplitMix64::new(seed.wrapping_add(7));
-    let mut q: QueryState<(&mut NetTransform, &mut Health, &mut PlayerState, &mut Loadout), Without<Watcher>> = world.query_filtered();
-    for (mut net, mut health, mut state, mut loadout) in q.iter_mut(world) {
+    let mut q: QueryState<(Entity, &mut NetTransform, &mut Health, &mut PlayerState, &mut Loadout), Without<Watcher>> = world.query_filtered();
+    let mut reset_entities = Vec::new();
+    for (entity, mut net, mut health, mut state, mut loadout) in q.iter_mut(world) {
         *state = PlayerState::Lobby;
         *health = Health(MAX_HP);
         *loadout = Loadout::default();
         net.pos = lobby_spawn_pos(&mut rng);
         net.vel_y = 0.0;
         net.grounded = true;
+        reset_entities.push(entity);
+    }
+    if world.resource::<ServerCfg>().mode.esports() {
+        for entity in reset_entities {
+            if let Ok(mut ent) = world.get_entity_mut(entity) {
+                ent.remove::<CarryingCore>();
+                if let Some(mut shield) = ent.get_mut::<Shield>() {
+                    shield.0 = ESPORTS_START_SHIELD;
+                } else {
+                    ent.insert(Shield(ESPORTS_START_SHIELD));
+                }
+                if let Some(mut score) = ent.get_mut::<PlayerScore>() {
+                    *score = PlayerScore::default();
+                } else {
+                    ent.insert(PlayerScore::default());
+                }
+            }
+        }
     }
     let mut zi: QueryState<&mut ZoneInfo> = world.query();
     for mut z in zi.iter_mut(world) {
@@ -603,17 +892,181 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
     }
 }
 
+
+fn landmark_or_anchor(map: &WorldMap, name: &str, arena: esports::FinalArena) -> Vec2 {
+    map.landmarks.iter().find(|l| l.name == name).map(|l| l.pos).unwrap_or(arena.center())
+}
+
+/// Deterministic nearest-free search around an objective point. Unlike `find_open_spot` this
+/// consumes no RNG and scans outward in fixed ring/angle order, so object placement cannot depend
+/// on Bevy entity/query iteration order.
+fn open_spot_near(map: &WorldMap, desired: Vec2, max_radius: f32, accept: impl Fn(Vec2) -> bool) -> Vec2 {
+    if accept(desired) && is_position_free(map, desired, 0.0) {
+        return desired;
+    }
+    let rings = (max_radius.max(0.5) * 2.0).ceil() as usize;
+    for ring in 1..=rings {
+        let radius = ring as f32 * 0.5;
+        let steps = (12 + ring * 4).min(40);
+        for step in 0..steps {
+            let angle = step as f32 * std::f32::consts::TAU / steps as f32 + ring as f32 * 0.37;
+            let candidate = desired + Vec2::new(angle.cos(), angle.sin()) * radius;
+            if candidate.distance(desired) <= max_radius + 0.001
+                && accept(candidate)
+                && is_position_free(map, candidate, 0.0)
+            {
+                return candidate;
+            }
+        }
+    }
+    desired
+}
+
+/// Vault cores sit just beside the solid centerpiece of each landmark: close enough to read as
+/// the vault, but reachable on foot. The small scan only repairs collisions from seeded jitter.
+fn relay_vault_spot(map: &WorldMap, anchor: Vec2, arena: esports::FinalArena) -> Vec2 {
+    let (offset, scan_radius) = match arena {
+        // East edge of the temple platform (the center itself is a solid plinth).
+        esports::FinalArena::Forest => (Vec2::new(17.0, 0.0), 4.0),
+        // The radome array has an open court inside its fence gates.
+        esports::FinalArena::Snow => (Vec2::ZERO, 6.0),
+        // Just east of the lowest pyramid step.
+        esports::FinalArena::Desert => (Vec2::new(24.0, 0.0), 4.0),
+        // South of the bunker entrance, inside the sandbag gate lane.
+        esports::FinalArena::Wasteland => (Vec2::new(0.0, -16.0), 4.0),
+        esports::FinalArena::Loop => (Vec2::new(8.0, 0.0), 4.0),
+    };
+    open_spot_near(map, anchor + offset, scan_radius, |_| true)
+}
+
+/// Deposit ports ring Crown Spire at about 21m. Cardinal directions prefer the open bridge/road
+/// lanes; the collision scan is bounded so the final radius remains in the requested 18-24m band.
+fn relay_port_spot(map: &WorldMap, index: usize) -> Vec2 {
+    let angle = index as f32 * std::f32::consts::FRAC_PI_2;
+    let desired = Vec2::new(angle.cos(), angle.sin()) * 21.0;
+    open_spot_near(map, desired, 3.5, |p| (18.0..=24.0).contains(&p.length()))
+}
+
+fn spawn_esports_entities(world: &mut World, arena: esports::FinalArena, center: Vec2) {
+    // Remove any entities left by an interrupted previous competitive match before spawning fresh ones.
+    for entity in {
+        let mut q: QueryState<Entity, Or<(With<RelayCore>, With<RelayPort>, With<EsportsInfo>)>> = world.query_filtered();
+        q.iter(world).collect::<Vec<_>>()
+    } {
+        if let Ok(e) = world.get_entity_mut(entity) {
+            e.despawn();
+        }
+    }
+
+    world.spawn(EsportsInfo {
+        final_arena: arena.index() as u8,
+        final_arena_name: arena.display_name().to_string(),
+        final_center: center,
+        match_time: 0.0,
+        relays_unlocked: false,
+        beacon_active: false,
+        beacon_pos: Vec3::new(center.x, 0.0, center.y),
+        beacon_progress: 0.0,
+        beacon_progress_squad: None,
+        beacon_claimed_by: None,
+        squad_scores: vec![0.0; esports::SQUAD_COUNT],
+        squad_alive: vec![0; esports::SQUAD_COUNT],
+        squad_placements: vec![0; esports::SQUAD_COUNT],
+    });
+
+    let homes = [
+        (esports::FinalArena::Forest, "Sunken Doric Temple"),
+        (esports::FinalArena::Snow, "Arctic Radome Array"),
+        (esports::FinalArena::Desert, "Great Pyramid"),
+        (esports::FinalArena::Wasteland, "Sector-4 Fallout Bunker"),
+    ];
+    let mut positions = Vec::new();
+    let mut port_positions = Vec::new();
+    {
+        let map = world.resource::<WorldMap>();
+        for (home_arena, landmark) in homes {
+            let anchor = landmark_or_anchor(map, landmark, home_arena);
+            let spot = relay_vault_spot(map, anchor, home_arena);
+            positions.push(Vec3::new(spot.x, 0.0, spot.y));
+        }
+        for id in 0..esports::RELAY_COUNT {
+            let spot = relay_port_spot(map, id);
+            port_positions.push(Vec3::new(spot.x, 0.0, spot.y));
+        }
+    }
+    for (id, pos) in positions.into_iter().enumerate() {
+        world.spawn(RelayCore {
+            id: id as u8,
+            state: RelayCoreState::Vault,
+            home_pos: pos,
+            pos,
+            carrier_client_id: None,
+            extractor_squad: None,
+            channel: 0.0,
+            channel_total: 0.0,
+            channel_squad: None,
+        });
+    }
+    for (id, pos) in port_positions.into_iter().enumerate() {
+        world.spawn(RelayPort { id: id as u8, pos });
+    }
+
+    world.commands().server_trigger(ToClients {
+        targets: SendTargets::All,
+        message: EsportsEvent { kind: EsportsEventKind::FinalArena, squad: None, relay: None },
+    });
+}
+
+fn add_squad_points(world: &mut World, squad: u8, points: f32) {
+    if !points.is_finite() || points == 0.0 {
+        return;
+    }
+    let mut q: QueryState<&mut EsportsInfo> = world.query();
+    for mut info in q.iter_mut(world) {
+        if let Some(score) = info.squad_scores.get_mut(squad as usize) {
+            *score = esports::add_score(*score, points);
+        }
+    }
+}
+
+fn add_player_objective_points(world: &mut World, player: Entity, points: f32) {
+    if let Ok(mut ent) = world.get_entity_mut(player)
+        && let Some(mut score) = ent.get_mut::<PlayerScore>()
+    {
+        score.objective_points = esports::add_score(score.objective_points, points);
+    }
+}
+
 fn start_match(world: &mut World) {
     let seed = world.resource::<ServerCfg>().seed;
-    let mut match_state = world.resource_mut::<MatchState>();
-    match_state.match_num += 1;
-    let match_num = match_state.match_num;
+    let mode = world.resource::<ServerCfg>().mode;
+    let match_num = {
+        let mut match_state = world.resource_mut::<MatchState>();
+        match_state.match_num += 1;
+        match_state.match_num
+    };
     let zone_seed = seed ^ match_num.wrapping_mul(0x9E37_79B9);
-    let zone = ZoneState::new(zone_seed);
+    let final_arena = mode.esports().then(|| esports::final_arena_for_seed(zone_seed));
+    // Prefer the actual generated landmark (including its seeded jitter) and fall back to the
+    // canonical arena anchor when a map does not contain that landmark.
+    let final_center = final_arena.map(|arena| {
+        let map = world.resource::<WorldMap>();
+        landmark_or_anchor(map, arena.display_name(), arena)
+    });
+    let zone = if let Some(center) = final_center {
+        ZoneModel::Esports(ZoneState::new_esports(zone_seed, center))
+    } else {
+        ZoneModel::Standard(ZoneState::new(zone_seed))
+    };
     let zinfo = zone.info();
-    match_state.zone = Some(zone);
-    match_state.last_zone_phase = 0;
-    drop(match_state);
+    {
+        let mut match_state = world.resource_mut::<MatchState>();
+        match_state.zone = Some(zone);
+        match_state.last_zone_phase = 0;
+    }
+    if let (Some(arena), Some(center)) = (final_arena, final_center) {
+        world.resource_mut::<EsportsRuntime>().reset_for_match(arena, center);
+    }
     info!("match {match_num} starting");
 
     let mut zi: QueryState<&mut ZoneInfo> = world.query();
@@ -630,11 +1083,50 @@ fn start_match(world: &mut World) {
         let _ = world.get_entity_mut(e).map(|e| e.despawn());
     }
     spawn_loot(world);
+    if let (Some(arena), Some(center)) = (final_arena, final_center) {
+        spawn_esports_entities(world, arena, center);
+    }
 
     // Reset and drop players.
+    let world_mode = world.resource::<ServerCfg>().mode;
+    let starter = world_mode.starter();
     let mut total = 0u8;
-    let mut spawn_spots: Vec<(Entity, Vec2)> = Vec::new();
-    {
+    let mut spawn_spots: Vec<(Entity, Vec2, Option<esports::SquadAssignment>)> = Vec::new();
+    let mut starting_squad_counts = [0u8; esports::SQUAD_COUNT];
+    if world_mode.esports() {
+        let mut entrants: Vec<(Entity, usize, u64)> = Vec::new();
+        {
+            let mut q: QueryState<(Entity, &PlayerState, &Sim, &Player), Without<Watcher>> = world.query_filtered();
+            for (e, state, sim, player) in q.iter(world) {
+                if *state != PlayerState::Spectating && sim.joined {
+                    entrants.push((e, sim.join_index.unwrap_or(usize::MAX), player.client_id));
+                }
+            }
+        }
+        // Join order is the primary key; network id only breaks the defensive fallback case of
+        // a missing/corrupt ordinal. Enumeration then compacts holes left by disconnected players.
+        entrants.sort_by_key(|(_, index, client_id)| (*index, *client_id));
+        let map = world.resource::<WorldMap>();
+        for (ordinal, (e, _, _)) in entrants.into_iter().enumerate() {
+            total += 1;
+            let squad = esports::squad_for_join_index(ordinal);
+            let member = (ordinal % esports::ESPORTS_SQUAD_SIZE) as u8;
+            let assignment = esports::SquadAssignment { squad, member };
+            if let Some(count) = starting_squad_counts.get_mut(squad as usize) {
+                *count = count.saturating_add(1);
+            }
+            // Gate anchors are design geometry, not generation-aware spawn spots. Repair the
+            // small fraction that intersect a seeded obstacle in a deterministic outward scan;
+            // the trio keeps its public gate/member ordering and stays within a few metres.
+            let spot = open_spot_near(map, assignment.gate_position(), 5.0, |_| true);
+            spawn_spots.push((e, spot, Some(assignment)));
+        }
+        let mut runtime = world.resource_mut::<EsportsRuntime>();
+        for squad in 0..esports::SQUAD_COUNT {
+            runtime.participating[squad] = starting_squad_counts[squad] > 0;
+        }
+        runtime.alive = starting_squad_counts;
+    } else {
         let cfg_seed = seed ^ match_num.wrapping_mul(0x1234_5678);
         let mut rng = SplitMix64::new(cfg_seed);
         let mut q: QueryState<(Entity, &PlayerState)> = world.query();
@@ -645,10 +1137,11 @@ fn start_match(world: &mut World) {
             }
             total += 1;
             let spot = map.find_open_spot(&mut rng, |p| (DROP_MIN_R..=DROP_MAX_R).contains(&p.length()));
-            spawn_spots.push((e, spot));
+            spawn_spots.push((e, spot, None));
         }
     }
-    for (e, spot) in spawn_spots {
+    let match_started_at = world.resource::<SimClock>().now;
+    for (e, spot, assignment) in spawn_spots {
         if let Ok(mut ent) = world.get_entity_mut(e) {
             if let Some(mut net) = ent.get_mut::<NetTransform>() {
                 net.pos = Vec3::new(spot.x, DROP_HEIGHT, spot.y);
@@ -658,10 +1151,23 @@ fn start_match(world: &mut World) {
             if let Some(mut health) = ent.get_mut::<Health>() {
                 *health = Health(MAX_HP);
             }
+            if let Some(assignment) = assignment {
+                ent.insert((Squad(assignment.squad), Shield(ESPORTS_START_SHIELD), PlayerScore::default()));
+                ent.remove::<CarryingCore>();
+                if let Some(mut sim) = ent.get_mut::<Sim>() {
+                    sim.in_match = true;
+                    sim.last_shot = match_started_at - 10.0;
+                    sim.reload_end = None;
+                    sim.medkit_ready_at = match_started_at;
+                    // Treat match start as the beginning of the no-damage grace window; otherwise
+                    // the starting 25-point shield would begin charging immediately on drop.
+                    sim.last_damage_at = match_started_at;
+                }
+            }
             if let Some(mut lo) = ent.get_mut::<Loadout>() {
                 *lo = Loadout {
-                    slots: [Some(WeaponKind::Pistol), None],
-                    mags: [WeaponKind::Pistol.stats().mag, 0],
+                    slots: [Some(starter), None],
+                    mags: [world_mode.weapon_stats(starter).mag, 0],
                     active: 0,
                     reserve: START_RESERVE,
                     medkits: 0,
@@ -686,6 +1192,7 @@ fn start_match(world: &mut World) {
 }
 
 fn spawn_loot(world: &mut World) {
+    let mode = world.resource::<ServerCfg>().mode;
     let mut rng = {
         let mut r = world.resource_mut::<ServerRng>();
         SplitMix64::new(r.0.next_u64())
@@ -703,21 +1210,490 @@ fn spawn_loot(world: &mut World) {
             } else {
                 map.find_open_spot(&mut rng, |p| p.length() < 290.0)
             };
-            let kind_roll = rng.next_f32();
-            let kind = if kind_roll < 0.4 {
-                let idx = rng.weighted(&WeaponKind::LOOT_WEIGHTS);
-                let w = WeaponKind::ALL[idx];
-                LootKind::Weapon(w, w.stats().mag)
-            } else if kind_roll < 0.7 {
-                LootKind::Ammo(AMMO_PICKUP)
-            } else {
-                LootKind::Medkit
-            };
+            let kind = mode.roll_loot(&mut rng);
             items.push((kind, Vec3::new(spot.x, 0.0, spot.y)));
         }
     }
     for (kind, pos) in items {
         world.spawn(LootItem { kind, pos });
+    }
+}
+
+
+// ---------- esports objective simulation ----------
+
+#[derive(Clone, Copy)]
+struct PlayerSnap {
+    entity: Entity,
+    client_entity: Entity,
+    client_id: u64,
+    squad: Option<u8>,
+    pos: Vec3,
+    state: PlayerState,
+    in_match: bool,
+    last_damage_at: f32,
+}
+
+fn player_snapshots(world: &mut World) -> Vec<PlayerSnap> {
+    let mut q: QueryState<(Entity, &Sim, &Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
+    let mut out: Vec<_> = q
+        .iter(world)
+        .map(|(entity, sim, player, net, state, squad)| PlayerSnap {
+            entity,
+            client_entity: sim.client_entity,
+            client_id: player.client_id,
+            squad: squad.map(|s| s.0),
+            pos: net.pos,
+            state: *state,
+            in_match: sim.in_match,
+            last_damage_at: sim.last_damage_at,
+        })
+        .collect();
+    out.sort_by_key(|p| p.client_id);
+    out
+}
+
+fn trigger_esports(world: &mut World, kind: EsportsEventKind, squad: Option<u8>, relay: Option<u8>) {
+    info!("esports event: {kind:?} squad={squad:?} relay={relay:?}");
+    world.commands().server_trigger(ToClients {
+        targets: SendTargets::All,
+        message: EsportsEvent { kind, squad, relay },
+    });
+}
+
+fn refresh_squad_lifecycle(world: &mut World) {
+    if !world.resource::<ServerCfg>().mode.esports() {
+        return;
+    }
+    let players = player_snapshots(world);
+    let mut counts = [0u8; esports::SQUAD_COUNT];
+    for player in &players {
+        if player.in_match
+            && let Some(squad) = player.squad
+            && matches!(player.state, PlayerState::Alive | PlayerState::Dropping)
+            && let Some(count) = counts.get_mut(squad as usize)
+        {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    let mut eliminated = Vec::new();
+    {
+        let mut runtime = world.resource_mut::<EsportsRuntime>();
+        let mut newly_out = Vec::new();
+        for squad in 0..esports::SQUAD_COUNT {
+            if !runtime.participating[squad] || runtime.placement_awarded[squad] {
+                continue;
+            }
+            let was_alive = runtime.alive[squad] > 0;
+            let is_alive = counts[squad] > 0;
+            if was_alive && !is_alive {
+                newly_out.push(squad);
+            }
+        }
+        // Deaths are often processed as a batch (zone ticks and multi-pellet weapons). Keep
+        // placements unique and deterministic in that case: ascending squad ids fill the batch
+        // from the worse placement downward, while the common single-elimination case remains
+        // exactly `remaining squads + 1`.
+        let remaining = (0..esports::SQUAD_COUNT).filter(|&other| runtime.participating[other] && counts[other] > 0).count();
+        for (offset, squad) in newly_out.iter().copied().enumerate() {
+            let placement = (remaining + newly_out.len() - offset).min(u8::MAX as usize) as u8;
+            runtime.placement_awarded[squad] = true;
+            runtime.placements[squad] = placement;
+            eliminated.push((squad as u8, placement));
+        }
+        runtime.alive = counts;
+    }
+
+    for (squad, placement) in eliminated {
+        add_squad_points(world, squad, esports::placement_points(placement) as f32);
+        send_squad_result(world, squad, placement);
+    }
+
+    let runtime = world.resource::<EsportsRuntime>();
+    let alive = runtime.alive;
+    let placements = runtime.placements;
+    let mut q: QueryState<&mut EsportsInfo> = world.query();
+    for mut info in q.iter_mut(world) {
+        info.squad_alive = alive.to_vec();
+        info.squad_placements = placements.to_vec();
+    }
+}
+
+fn send_squad_result(world: &mut World, squad: u8, placement: u8) {
+    let score = {
+        let mut q: QueryState<&EsportsInfo> = world.query();
+        q.iter(world).next().and_then(|info| info.squad_scores.get(squad as usize).copied()).unwrap_or(0.0)
+    };
+    let mut q: QueryState<(&Sim, &Squad, &PlayerScore)> = world.query();
+    let mut recipients: Vec<(Entity, PlayerScore)> = q
+        .iter(world)
+        .filter(|(sim, sq, _)| sim.in_match && sq.0 == squad)
+        .map(|(sim, _, score)| (sim.client_entity, *score))
+        .collect();
+    recipients.sort_by_key(|(entity, _)| entity.index());
+    for (client_entity, player_score) in recipients {
+        world.commands().server_trigger(ToClients {
+            targets: SendTargets::Single(ClientId::Client(client_entity)),
+            message: EsportsMatchResult {
+                squad,
+                placement,
+                match_score: score,
+                elimination_credit: player_score.elimination_credit,
+                objective_points: player_score.objective_points,
+            },
+        });
+    }
+}
+
+fn tick_shields(world: &mut World) {
+    let now = world.resource::<SimClock>().now;
+    let mut q: QueryState<(&mut Shield, &Sim, &PlayerState)> = world.query();
+    for (mut shield, sim, state) in q.iter_mut(world) {
+        if *state != PlayerState::Alive {
+            continue;
+        }
+        if now - sim.last_damage_at >= ESPORTS_SHIELD_DELAY && shield.0 < ESPORTS_MAX_SHIELD {
+            shield.0 = (shield.0 + ESPORTS_SHIELD_RATE * TICK_DT).min(ESPORTS_MAX_SHIELD);
+        }
+    }
+}
+
+/// Elimination credit is scoped to the victim's current effective-health cycle. Once a victim is
+/// back at the full 100 HP + 50 shield pool, older damage no longer contributes to a later death.
+fn expire_full_health_damage(world: &mut World) {
+    let mut full: Vec<Entity> = Vec::new();
+    {
+        let mut q: QueryState<(Entity, &Health, &Shield)> = world.query();
+        for (entity, health, shield) in q.iter(world) {
+            if health.0 >= MAX_HP - 0.001 && shield.0 >= ESPORTS_MAX_SHIELD - 0.001 {
+                full.push(entity);
+            }
+        }
+    }
+    if full.is_empty() {
+        return;
+    }
+    let mut ledger = world.resource_mut::<DamageLedger>();
+    for victim in full {
+        ledger.by_victim.remove(&victim);
+    }
+}
+
+fn update_carried_and_dropped_cores(world: &mut World) {
+    let now = world.resource::<SimClock>().now;
+    let players = player_snapshots(world);
+    let mut drops = Vec::new();
+    let mut resets = Vec::new();
+    {
+        let dropped_at = world.resource::<EsportsRuntime>().dropped_at;
+        let mut q: QueryState<&mut RelayCore> = world.query();
+        for mut core in q.iter_mut(world) {
+            if core.state == RelayCoreState::Carried {
+                let carrier = core.carrier_client_id.and_then(|id| players.iter().find(|p| p.client_id == id));
+                if let Some(carrier) = carrier.filter(|p| p.state == PlayerState::Alive) {
+                    core.pos = carrier.pos + Vec3::Y * 0.9;
+                } else {
+                    let squad = carrier.and_then(|p| p.squad).or(core.extractor_squad);
+                    let ground_pos = carrier.map(|p| Vec3::new(p.pos.x, 0.0, p.pos.z)).unwrap_or(Vec3::new(core.pos.x, 0.0, core.pos.z));
+                    drops.push((core.id, squad, carrier.map(|p| p.entity), ground_pos));
+                    core.pos = ground_pos;
+                    core.state = RelayCoreState::Dropped;
+                    core.carrier_client_id = None;
+                    core.channel = 0.0;
+                    core.channel_total = 0.0;
+                    core.channel_squad = None;
+                }
+            } else if core.state == RelayCoreState::Dropped
+                && dropped_at.get(core.id as usize).copied().flatten().is_some_and(|at| now - at >= esports::RELAY_RESET_AFTER)
+            {
+                resets.push(core.id);
+                core.state = RelayCoreState::Vault;
+                core.pos = core.home_pos;
+                core.channel = 0.0;
+                core.channel_total = 0.0;
+                core.channel_squad = None;
+            }
+        }
+    }
+    if !drops.is_empty() || !resets.is_empty() {
+        let mut runtime = world.resource_mut::<EsportsRuntime>();
+        for (id, _, _, _) in &drops {
+            if let Some(slot) = runtime.dropped_at.get_mut(*id as usize) {
+                *slot = Some(now);
+            }
+        }
+        for id in &resets {
+            if let Some(slot) = runtime.dropped_at.get_mut(*id as usize) {
+                *slot = None;
+            }
+        }
+    }
+    for (id, squad, entity, _) in drops {
+        if let Some(entity) = entity
+            && let Ok(mut ent) = world.get_entity_mut(entity)
+        {
+            ent.remove::<CarryingCore>();
+        }
+        trigger_esports(world, EsportsEventKind::RelayDropped, squad, Some(id));
+    }
+}
+
+fn update_relay_channels(world: &mut World) {
+    let players = player_snapshots(world);
+    let relays: Vec<(Entity, RelayCore)> = {
+        let mut q: QueryState<(Entity, &RelayCore)> = world.query();
+        let mut out: Vec<_> = q.iter(world).map(|(e, c)| (e, *c)).collect();
+        out.sort_by_key(|(_, c)| c.id);
+        out
+    };
+    let ports: Vec<RelayPort> = {
+        let mut q: QueryState<&RelayPort> = world.query();
+        let mut out: Vec<_> = q.iter(world).copied().collect();
+        out.sort_by_key(|p| p.id);
+        out
+    };
+    let relays_unlocked = world.resource::<EsportsRuntime>().relays_unlocked;
+    let channels = std::mem::take(&mut world.resource_mut::<EsportsRuntime>().channels);
+    let mut active = Vec::new();
+    let mut complete = Vec::new();
+    for mut channel in channels {
+        channel.progress += TICK_DT;
+        let Some(player) = players.iter().find(|p| p.entity == channel.player).copied() else { continue };
+        if player.state != PlayerState::Alive || player.last_damage_at > channel.last_damage_at + 0.001 {
+            continue;
+        }
+        let Some((_, core)) = relays.iter().find(|(_, c)| c.id == channel.relay) else { continue };
+        let valid = match channel.kind {
+            ChannelKind::Extract => {
+                relays_unlocked
+                    && matches!(core.state, RelayCoreState::Vault | RelayCoreState::Dropped)
+                    && player.pos.distance(if core.state == RelayCoreState::Vault { core.home_pos } else { core.pos }) <= PICKUP_RANGE + 0.7
+            }
+            ChannelKind::Deposit => {
+                core.state == RelayCoreState::Carried
+                    && core.carrier_client_id == Some(player.client_id)
+                    && ports.iter().any(|port| player.pos.distance(port.pos) <= PICKUP_RANGE + 0.7)
+            }
+        };
+        if !valid {
+            continue;
+        }
+        if channel.progress >= channel.total {
+            complete.push((channel, player));
+        } else {
+            active.push(channel);
+        }
+    }
+    world.resource_mut::<EsportsRuntime>().channels = active.clone();
+
+    // Mirror channel progress onto relay entities for HUD/broadcast progress bars.
+    let mut progress_by_relay: Vec<(u8, f32, f32, u8)> = active.iter().map(|c| (c.relay, c.progress, c.total, c.squad)).collect();
+    progress_by_relay.sort_by_key(|(id, _, _, _)| *id);
+    {
+        let mut q: QueryState<&mut RelayCore> = world.query();
+        for mut core in q.iter_mut(world) {
+            if let Some((_, progress, total, squad)) = progress_by_relay.iter().find(|(id, _, _, _)| *id == core.id) {
+                core.channel = *progress;
+                core.channel_total = *total;
+                core.channel_squad = Some(*squad);
+            } else {
+                core.channel = 0.0;
+                core.channel_total = 0.0;
+                core.channel_squad = None;
+            }
+        }
+    }
+
+    for (channel, player) in complete {
+        complete_relay_channel(world, channel, player, &relays, &ports);
+    }
+}
+
+fn complete_relay_channel(
+    world: &mut World,
+    channel: esports_mode::RelayChannel,
+    player: PlayerSnap,
+    relays: &[(Entity, RelayCore)],
+    ports: &[RelayPort],
+) {
+    let Some((relay_entity, _)) = relays.iter().find(|(_, c)| c.id == channel.relay).copied() else { return };
+    match channel.kind {
+        ChannelKind::Extract => {
+            let mut first_extract = false;
+            if let Ok(mut ent) = world.get_entity_mut(relay_entity)
+                && let Some(mut core) = ent.get_mut::<RelayCore>()
+            {
+                first_extract = core.extractor_squad.is_none();
+                if first_extract {
+                    core.extractor_squad = Some(channel.squad);
+                }
+                core.state = RelayCoreState::Carried;
+                core.carrier_client_id = Some(player.client_id);
+                core.pos = player.pos + Vec3::Y * 0.9;
+                core.channel = 0.0;
+                core.channel_total = 0.0;
+                core.channel_squad = None;
+            }
+            if let Ok(mut ent) = world.get_entity_mut(player.entity) {
+                ent.insert(CarryingCore(channel.relay));
+            }
+            if let Some(slot) = world.resource_mut::<EsportsRuntime>().dropped_at.get_mut(channel.relay as usize) {
+                *slot = None;
+            }
+            if first_extract {
+                add_squad_points(world, channel.squad, esports::relay_extract_points() as f32);
+                add_player_objective_points(world, player.entity, esports::relay_extract_points() as f32);
+                trigger_esports(world, EsportsEventKind::RelayExtracted, Some(channel.squad), Some(channel.relay));
+            }
+        }
+        ChannelKind::Deposit => {
+            let port_pos = ports
+                .iter()
+                .min_by(|a, b| {
+                    a.pos.distance(player.pos).partial_cmp(&b.pos.distance(player.pos)).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|p| p.pos)
+                .unwrap_or(player.pos);
+            let mut stolen = false;
+            if let Ok(mut ent) = world.get_entity_mut(relay_entity)
+                && let Some(mut core) = ent.get_mut::<RelayCore>()
+            {
+                stolen = core.extractor_squad.is_some_and(|s| s != channel.squad);
+                core.state = RelayCoreState::Deposited;
+                core.pos = port_pos;
+                core.carrier_client_id = None;
+                core.channel = 0.0;
+                core.channel_total = 0.0;
+                core.channel_squad = None;
+            }
+            if let Ok(mut ent) = world.get_entity_mut(player.entity) {
+                ent.remove::<CarryingCore>();
+            }
+            let points = esports::relay_deposit_points() as f32 + if stolen { esports::relay_steal_bonus() as f32 } else { 0.0 };
+            add_squad_points(world, channel.squad, points);
+            add_player_objective_points(world, player.entity, points);
+            // Deposit reward: instant shield recharge for nearby squadmates.
+            let mut q: QueryState<(&Squad, &NetTransform, &mut Shield)> = world.query();
+            for (sq, net, mut shield) in q.iter_mut(world) {
+                if sq.0 == channel.squad && net.pos.distance(port_pos) <= 20.0 {
+                    shield.0 = ESPORTS_MAX_SHIELD;
+                }
+            }
+            trigger_esports(world, if stolen { EsportsEventKind::RelayStolen } else { EsportsEventKind::RelayDeposited }, Some(channel.squad), Some(channel.relay));
+        }
+    }
+}
+
+fn update_beacon(world: &mut World) {
+    let Some(zone) = world.resource::<MatchState>().zone.as_ref() else { return };
+    let zone_phase = zone.phase();
+    if zone_phase < esports::BEACON_PHASE {
+        return;
+    }
+    let beacon_xz = {
+        let runtime = world.resource::<EsportsRuntime>();
+        if runtime.final_arena.is_none() {
+            return;
+        }
+        // Use the generated landmark position selected at match start, not the canonical
+        // unjittered anchor; this is the same center the esports zone is biased toward.
+        runtime.final_center
+    };
+    let beacon_pos = Vec3::new(beacon_xz.x, 0.0, beacon_xz.y);
+    let players = player_snapshots(world);
+    let mut present = [0u8; esports::SQUAD_COUNT];
+    for player in players.iter().filter(|p| p.state == PlayerState::Alive) {
+        if let Some(squad) = player.squad
+            && player.pos.distance(beacon_pos) <= 8.0
+        {
+            present[squad as usize] = present[squad as usize].saturating_add(1);
+        }
+    }
+    let controlling: Vec<u8> = (0..esports::SQUAD_COUNT as u8).filter(|s| present[*s as usize] > 0).collect();
+    let mut claim = None;
+    let mut progress_squad = None;
+    let mut progress = 0.0;
+    {
+        let mut runtime = world.resource_mut::<EsportsRuntime>();
+        if !runtime.beacon_announced {
+            runtime.beacon_announced = true;
+            claim = Some((None, EsportsEventKind::BeaconActive));
+        }
+        if controlling.len() == 1 && runtime.beacon_claimed.is_none() {
+            let squad = controlling[0];
+            let next = (runtime.beacon_progress(squad) + TICK_DT).min(esports::BEACON_CONTROL_TARGET);
+            runtime.beacon_progress[squad as usize] = next;
+            progress_squad = Some(squad);
+            progress = next;
+            if next >= esports::BEACON_CONTROL_TARGET {
+                runtime.beacon_claimed = Some(squad);
+                claim = Some((Some(squad), EsportsEventKind::BeaconClaimed));
+            }
+        }
+    }
+    if matches!(claim, Some((None, EsportsEventKind::BeaconActive))) {
+        trigger_esports(world, EsportsEventKind::BeaconActive, None, None);
+    }
+    if let Some((Some(squad), EsportsEventKind::BeaconClaimed)) = claim {
+        add_squad_points(world, squad, esports::beacon_points() as f32);
+        trigger_esports(world, EsportsEventKind::BeaconClaimed, Some(squad), None);
+    }
+
+    let claimed = world.resource::<EsportsRuntime>().beacon_claimed;
+    let mut q: QueryState<&mut EsportsInfo> = world.query();
+    for mut info in q.iter_mut(world) {
+        info.beacon_active = true;
+        info.beacon_pos = beacon_pos;
+        info.beacon_progress = progress;
+        info.beacon_progress_squad = progress_squad;
+        info.beacon_claimed_by = claimed;
+    }
+}
+
+fn tick_esports(world: &mut World) {
+    if !world.resource::<ServerCfg>().mode.esports() {
+        return;
+    }
+    let in_progress = world
+        .query_filtered::<&MatchInfo, ()>()
+        .iter(world)
+        .next()
+        .map(|m| matches!(m.phase, MatchPhase::InProgress))
+        .unwrap_or(false);
+    if !in_progress {
+        return;
+    }
+
+    let mut unlock = false;
+    let relay_unlock_at = world.resource::<ServerCfg>().relay_unlock_at;
+    {
+        let mut runtime = world.resource_mut::<EsportsRuntime>();
+        runtime.match_time += TICK_DT;
+        if !runtime.relays_unlocked && runtime.match_time >= relay_unlock_at {
+            runtime.relays_unlocked = true;
+            unlock = true;
+        }
+    }
+    if unlock {
+        trigger_esports(world, EsportsEventKind::RelaysUnlocked, None, None);
+    }
+
+    tick_shields(world);
+    expire_full_health_damage(world);
+    update_carried_and_dropped_cores(world);
+    update_relay_channels(world);
+    update_beacon(world);
+    refresh_squad_lifecycle(world);
+
+    let (match_time, relays_unlocked) = {
+        let runtime = world.resource::<EsportsRuntime>();
+        (runtime.match_time, runtime.relays_unlocked)
+    };
+    let mut q: QueryState<&mut EsportsInfo> = world.query();
+    for mut info in q.iter_mut(world) {
+        info.match_time = match_time;
+        info.relays_unlocked = relays_unlocked;
     }
 }
 
@@ -729,12 +1705,49 @@ fn client_player_entity(world: &mut World, client_id: ClientId) -> Option<Entity
     q.iter(world).find(|(_, sim)| sim.client_entity == client_entity).map(|(e, _)| e)
 }
 
-fn on_set_name(trigger: On<FromClient<SetName>>, mut players: Query<(&Sim, &mut Player)>) {
+fn on_join(
+    trigger: On<FromClient<JoinLobby>>,
+    mut commands: Commands,
+    cfg: Res<ServerCfg>,
+    match_info: Query<&MatchInfo>,
+    mut join_counter: ResMut<JoinCounter>,
+    mut players: Query<(Entity, &mut Sim, &mut Player, &mut PlayerState)>,
+) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (sim, mut player) in &mut players {
-        if sim.client_entity == client_entity {
-            player.name = trigger.message.0.chars().take(24).collect();
+    let lobby_open = matches!(match_info.single().map(|m| &m.phase), Ok(MatchPhase::Lobby { .. }));
+    // The public squad hint at join time is based on the currently joined non-watcher roster.
+    // Match start re-enumerates the same deterministic order and compacts holes left by leavers.
+    let joined_nonwatchers = players.iter().filter(|(_, sim, _, _)| sim.joined && sim.join_index.is_some()).count();
+    for (entity, mut sim, mut player, mut state) in &mut players {
+        if sim.client_entity != client_entity || sim.joined {
+            continue;
         }
+        sim.joined = true;
+        let name: String = trigger.message.name.chars()
+            .filter(|c| !c.is_control())
+            .skip_while(|c| c.is_whitespace())
+            .take(24)
+            .collect();
+        let name = name.trim_end();
+        player.name = if name.is_empty() { "Survivor" } else { name }.to_owned();
+        player.is_bot = trigger.message.is_bot;
+        if trigger.message.watch_only {
+            info!("client {} joined watch-only", player.client_id);
+            continue;
+        }
+        if sim.join_index.is_none() {
+            sim.join_index = Some(join_counter.0);
+            join_counter.0 = join_counter.0.saturating_add(1);
+        }
+        if cfg.mode.esports() {
+            let squad = esports::squad_for_join_index(joined_nonwatchers);
+            commands.entity(entity).insert((Squad(squad), Shield(ESPORTS_START_SHIELD), PlayerScore::default()));
+        }
+        commands.entity(entity).remove::<Watcher>();
+        if lobby_open {
+            *state = PlayerState::Lobby;
+        }
+        info!("client {} joined", player.client_id);
     }
 }
 
@@ -764,7 +1777,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
     let now = world.resource::<SimClock>().now;
 
     // Validate.
-    let (weapon, shooter_pos, shooter_net_id) = {
+    let (weapon, shooter_pos, shooter_net_id, shooter_squad) = {
         let ent = world.entity(shooter);
         let state = ent.get::<PlayerState>().copied().unwrap_or_default();
         if state != PlayerState::Alive {
@@ -773,7 +1786,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         let loadout = ent.get::<Loadout>().copied().unwrap_or_default();
         let sim = ent.get::<Sim>().unwrap();
         let Some(weapon) = loadout.active_weapon() else { return };
-        let stats = weapon.stats();
+        let stats = world.resource::<ServerCfg>().mode.weapon_stats(weapon);
         let pos = ent.get::<NetTransform>().map(|n| n.pos).unwrap_or(Vec3::ZERO);
         let valid = !loadout.reloading
             && sim.reload_end.is_none()
@@ -785,7 +1798,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         if !valid {
             return;
         }
-        (weapon, pos, ent.get::<Player>().map(|p| p.client_id).unwrap_or(0))
+        (weapon, pos, ent.get::<Player>().map(|p| p.client_id).unwrap_or(0), ent.get::<Squad>().map(|s| s.0))
     };
 
     // Consume ammo, record shot time.
@@ -799,15 +1812,20 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         }
     }
 
-    let stats = weapon.stats();
+    let stats = world.resource::<ServerCfg>().mode.weapon_stats(weapon);
     let dir_n = fire.dir.normalize_or_zero();
 
     // Snapshot other players for raycasts.
+    let esports_mode = world.resource::<ServerCfg>().mode.esports();
     let targets: Vec<(Entity, Vec3)> = {
-        let mut q: QueryState<(Entity, &NetTransform, &PlayerState)> = world.query();
+        let mut q: QueryState<(Entity, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
         q.iter(world)
-            .filter(|(e, _, s)| *e != shooter && **s == PlayerState::Alive)
-            .map(|(e, n, _)| (e, n.pos))
+            .filter(|(e, _, s, squad)| {
+                *e != shooter
+                    && **s == PlayerState::Alive
+                    && !(esports_mode && shooter_squad.is_some() && squad.is_some_and(|sq| Some(sq.0) == shooter_squad))
+            })
+            .map(|(e, n, _, _)| (e, n.pos))
             .collect()
     };
     // Aim point + pellet raycasts. The map is read-only; scope the rng so no unsafe reborrow is needed.
@@ -828,16 +1846,11 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         let mut tracers: Vec<Vec3> = Vec::new();
         for _ in 0..stats.pellets {
             let dir = if stats.spread > 0.0 { jitter_dir(&mut rng.0, base_dir, stats.spread) } else { base_dir };
-            let mut best = raycast_world(map, muzzle, dir, stats.range).map(|h| h.dist).unwrap_or(stats.range);
-            let mut victim: Option<(Entity, bool)> = None;
-            for (e, pos) in &targets {
-                if let Some((d, head)) = raycast_player(muzzle, dir, best, *pos) {
-                    best = d;
-                    victim = Some((*e, head));
-                }
-            }
-            tracers.push(muzzle + dir * best);
-            if let Some((e, head)) = victim {
+            let limit = raycast_world(map, muzzle, dir, stats.range).map(|h| h.dist).unwrap_or(stats.range);
+            let hits = shot_hits(weapon, muzzle, dir, limit, targets.iter().copied());
+            let end = hits[1].or(hits[0]).map_or(limit, |(_, d, _)| d);
+            tracers.push(muzzle + dir * end);
+            for (e, _, head) in hits.into_iter().flatten() {
                 pellet_hits.push((e, head, stats.damage * if head { HEADSHOT_MULT } else { 1.0 }));
             }
         }
@@ -851,13 +1864,55 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         if killed.contains(e) {
             continue;
         }
+        let damage_amount = *dmg;
+        // Credit only effective health/shield removal. Overkill and damage beyond the remaining
+        // pool must not distort the proportional elimination ledger.
+        let mut effective_damage = damage_amount;
         let mut died = false;
         if let Ok(mut ent) = world.get_entity_mut(*e) {
-            if let Some(mut health) = ent.get_mut::<Health>() {
-                health.0 -= dmg;
+            if esports_mode {
+                effective_damage = 0.0;
+                let mut remaining = damage_amount;
+                if let Some(mut shield) = ent.get_mut::<Shield>() {
+                    let absorbed = shield.0.max(0.0).min(remaining);
+                    shield.0 -= absorbed;
+                    remaining -= absorbed;
+                    effective_damage += absorbed;
+                }
+                if let Some(mut sim) = ent.get_mut::<Sim>() {
+                    sim.last_damage_at = now;
+                }
+                if let Some(mut health) = ent.get_mut::<Health>() {
+                    let hp_loss = remaining.min(health.0.max(0.0));
+                    health.0 -= remaining;
+                    effective_damage += hp_loss;
+                    if health.0 <= 0.0 {
+                        died = true;
+                    }
+                }
+            } else if let Some(mut health) = ent.get_mut::<Health>() {
+                health.0 -= damage_amount;
                 if health.0 <= 0.0 {
                     died = true;
                 }
+            }
+        }
+        if esports_mode && effective_damage > 0.0 {
+            world.resource_mut::<DamageLedger>().record(
+                *e,
+                DamageRecord {
+                    attacker: shooter,
+                    attacker_client_id: shooter_net_id,
+                    attacker_squad: shooter_squad.unwrap_or(0),
+                    amount: effective_damage,
+                    at: now,
+                },
+                esports::DAMAGE_CREDIT_WINDOW,
+            );
+            if let Ok(mut shooter_ent) = world.get_entity_mut(shooter)
+                && let Some(mut score) = shooter_ent.get_mut::<PlayerScore>()
+            {
+                score.damage_dealt += effective_damage;
             }
         }
         if died {
@@ -884,7 +1939,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
         }
         let killer_name = world.entity(shooter).get::<Player>().map(|p| p.name.clone()).unwrap_or_default();
         for v in killed {
-            handle_death(world, v, KillCause::Weapon(weapon), Some((killer_name.clone(), weapon)));
+            handle_death(world, v, KillCause::Weapon(weapon), Some((killer_name.clone(), weapon, shooter, shooter_net_id)));
         }
     }
 }
@@ -898,7 +1953,7 @@ fn jitter_dir(rng: &mut SplitMix64, dir: Vec3, spread: f32) -> Vec3 {
     (dir + right * (a.cos() * r) + up2 * (a.sin() * r)).normalize_or_zero()
 }
 
-fn on_reload(trigger: On<FromClient<Reload>>, mut players: Query<(&Sim, &mut Loadout)>) {
+fn on_reload(trigger: On<FromClient<Reload>>, cfg: Res<ServerCfg>, mut players: Query<(&Sim, &mut Loadout)>) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
     for (sim, mut loadout) in &mut players {
         if sim.client_entity != client_entity {
@@ -906,7 +1961,7 @@ fn on_reload(trigger: On<FromClient<Reload>>, mut players: Query<(&Sim, &mut Loa
         }
         let Some(weapon) = loadout.active_weapon() else { continue };
         let slot = loadout.active as usize;
-        if !loadout.reloading && loadout.mags[slot] < weapon.stats().mag && loadout.reserve > 0 {
+        if !loadout.reloading && loadout.mags[slot] < cfg.mode.weapon_stats(weapon).mag && loadout.reserve > 0 {
             loadout.reloading = true;
         }
     }
@@ -915,14 +1970,71 @@ fn on_reload(trigger: On<FromClient<Reload>>, mut players: Query<(&Sim, &mut Loa
 fn on_pickup(
     trigger: On<FromClient<Pickup>>,
     mut commands: Commands,
-    mut players: Query<(&Sim, &NetTransform, &PlayerState, &mut Loadout)>,
+    cfg: Res<ServerCfg>,
+    clock: Res<SimClock>,
+    mut runtime: ResMut<EsportsRuntime>,
+    relays: Query<&RelayCore>,
+    ports: Query<&RelayPort>,
+    mut players: Query<(Entity, &Sim, &NetTransform, &PlayerState, &mut Loadout, Option<&Squad>, Option<&CarryingCore>)>,
     loot: Query<(Entity, &LootItem)>,
 ) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
-    for (sim, net, state, mut loadout) in &mut players {
+    for (entity, sim, net, state, mut loadout, squad, carrying) in &mut players {
         if sim.client_entity != client_entity || *state != PlayerState::Alive {
             continue;
         }
+        // Crownfall objectives share the interact key and take priority over floor loot.
+        if cfg.mode.esports()
+            && let Some(squad) = squad.map(|s| s.0)
+            && !runtime.channels.iter().any(|c| c.player == entity)
+        {
+            if let Some(carried) = carrying.map(|c| c.0) {
+                if ports.iter().any(|port| port.pos.distance(net.pos) <= PICKUP_RANGE + 0.5) {
+                    runtime.channels.push(esports_mode::RelayChannel {
+                        player: entity,
+                        squad,
+                        relay: carried,
+                        kind: ChannelKind::Deposit,
+                        progress: 0.0,
+                        total: esports::RELAY_DEPOSIT_CHANNEL,
+                        last_damage_at: sim.last_damage_at,
+                    });
+                    return;
+                }
+            } else {
+                let mut candidate: Option<(u8, f32, f32)> = None;
+                for core in &relays {
+                    if !matches!(core.state, RelayCoreState::Vault | RelayCoreState::Dropped) {
+                        continue;
+                    }
+                    if core.state == RelayCoreState::Vault && !runtime.relays_unlocked {
+                        continue;
+                    }
+                    if runtime.channels.iter().any(|c| c.relay == core.id) {
+                        continue;
+                    }
+                    let pos = if core.state == RelayCoreState::Vault { core.home_pos } else { core.pos };
+                    let distance = pos.distance(net.pos);
+                    if distance <= PICKUP_RANGE + 0.5 && candidate.as_ref().map(|(_, best, _)| distance < *best).unwrap_or(true) {
+                        let total = if core.state == RelayCoreState::Vault { esports::RELAY_EXTRACT_CHANNEL } else { esports::RELAY_HANDOFF_CHANNEL };
+                        candidate = Some((core.id, distance, total));
+                    }
+                }
+                if let Some((relay, _, total)) = candidate {
+                    runtime.channels.push(esports_mode::RelayChannel {
+                        player: entity,
+                        squad,
+                        relay,
+                        kind: ChannelKind::Extract,
+                        progress: 0.0,
+                        total,
+                        last_damage_at: sim.last_damage_at,
+                    });
+                    return;
+                }
+            }
+        }
+        let _ = clock;
         let mut best: Option<(Entity, LootItem, f32)> = None;
         for (e, item) in &loot {
             let d = item.pos.distance(net.pos);
@@ -951,16 +2063,6 @@ fn on_pickup(
         }
         commands.entity(loot_e).despawn();
         return;
-    }
-}
-
-fn on_watch(trigger: On<FromClient<WatchOnly>>, mut commands: Commands, mut q: Query<(Entity, &Sim, &mut PlayerState)>) {
-    for (e, sim, mut state) in &mut q {
-        if ClientId::Client(sim.client_entity) == trigger.client_id {
-            *state = PlayerState::Spectating;
-            commands.entity(e).insert(Watcher);
-            info!("client is watch-only");
-        }
     }
 }
 

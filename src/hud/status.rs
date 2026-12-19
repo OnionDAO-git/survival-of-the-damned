@@ -12,7 +12,7 @@ use super::{
 use crate::common::NearbyLoot;
 
 const BAR_W: f32 = 260.0;
-const CARD_W: f32 = 230.0;
+const CARD_W: f32 = 336.0;
 
 pub(super) fn build(app: &mut App) {
     app.add_systems(Startup, (spawn_vignettes, spawn_health, spawn_weapons, spawn_top, spawn_prompt)).add_systems(
@@ -255,7 +255,7 @@ fn spawn_weapons(mut commands: Commands) {
                 .with_children(|card| {
                     card.spawn((SlotKey(i), label(format!("{}", i + 1), 14.0, DIM)));
                     card.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, ..default() }).with_children(|c| {
-                        c.spawn((SlotName(i), label("", 16.0, WHITE)));
+                        c.spawn((SlotName(i), label("", 14.0, WHITE)));
                     });
                     card.spawn((SlotAmmo(i), label("", 20.0, WHITE)));
                 });
@@ -296,7 +296,7 @@ fn update_weapons(
         let mag = lo.mags[i];
         if mag == 0 {
             RED
-        } else if (mag as f32) <= (w.stats().mag as f32 * 0.25).max(1.0) {
+        } else if (mag as f32) <= (w.stats_for_mode(ctx.esports).mag as f32 * 0.25).max(1.0) {
             AMBER
         } else {
             WHITE

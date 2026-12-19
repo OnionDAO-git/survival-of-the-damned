@@ -1,5 +1,12 @@
 # Survival of the Damned — agent notes
 
+## Parallel work
+
+For every task, use as many SWE 2.1 subagents as there are independent workstreams.
+Launch them concurrently with disjoint file ownership, then integrate and verify
+their results. Prefer SWE 2.1 wherever model selection is available; otherwise use
+the available parallel agent profiles. Keep dependent steps sequential.
+
 Multiplayer top-down battle royale. Rust 2024 + Bevy 0.20.1, networking via bevy_replicon +
 renet2 netcode over **WebSockets**. Toolchain: stable Rust 1.97 (`wasm32-unknown-unknown`
 target installed), trunk 0.22.

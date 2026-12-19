@@ -3,8 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Survival of the Damned</title>
 <script>
+{
+    const params = new URLSearchParams(location.search);
+    window.__sotdMenu = params.get('menu') === '1' || params.has('room') ||
+        !['server', 'spectate', 'offline', 'play', 'character', 'name', 'broadcast'].some(key => params.has(key));
+    document.documentElement.classList.toggle('menu', window.__sotdMenu);
+}
 // Browsers start AudioContexts suspended until a user gesture; resume them on first input.
 (function () {
     const contexts = [];
@@ -26,6 +33,11 @@
 })();
 </script>
 <link data-trunk rel="rust" />
+<link data-trunk rel="copy-dir" href="assets" />
+<link rel="stylesheet" href="assets/guide.css">
+<link rel="stylesheet" href="assets/rooms.css">
+<script defer src="assets/guide.js"></script>
+<script defer src="assets/rooms.js"></script>
 <style>
 html, body {
     margin: 0;
@@ -61,11 +73,124 @@ canvas {
 </head>
 <body>
 <div id="status">Loading WebGPU app...</div>
+<button id="guide-open" hidden aria-haspopup="dialog" aria-controls="guide" aria-label="Field Guide">
+    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <path d="M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20M5 9H9M5 12H9M15 9H19M15 12H19"/>
+    </svg>
+    <span>Field Guide</span>
+</button>
+<button id="lobbies" aria-label="Lobbies" hidden>
+    <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 6 0 0 1 14 0v2M15 5a4 4 0 0 1 0 8q7 0 7 7"/>
+    </svg>
+    <span>Lobbies</span>
+</button>
+<main id="rooms" hidden>
+    <div class="station">
+        <section id="home">
+            <header>
+                <small>Chicago &nbsp; / &nbsp; Battle royale</small>
+                <h1>Survival <i>of the</i><br>Damned</h1>
+            </header>
+            <div class="identity">
+                <img id="portrait" alt="">
+                <div class="survivor">
+                    <small id="serial">Survivor</small>
+                    <div class="strip">
+                        <button id="prev" aria-label="Previous survivor">‹</button>
+                        <select id="character" aria-label="Survivor"></select>
+                        <button id="next" aria-label="Next survivor">›</button>
+                    </div>
+                    <label for="name">Display name</label>
+                    <input id="name" maxlength="24" autocomplete="nickname" placeholder="Use survivor name">
+                </div>
+            </div>
+            <div class="actions">
+                <button id="quick" class="primary">Quick Play <span>»</span></button>
+                <button id="create">Create Lobby <span>+</span></button>
+                <form id="join-form" class="strip">
+                    <input id="code" maxlength="6" aria-label="Lobby code" placeholder="6-char code" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                    <button id="join">Join</button>
+                </form>
+                <div class="strip secondary">
+                    <button id="spectate">Spectate</button>
+                    <button id="practice">Offline Practice</button>
+                </div>
+            </div>
+        </section>
+        <section id="lobby" hidden>
+            <header>
+                <small>Private lobby &nbsp; / &nbsp; Invite code</small>
+                <div class="strip">
+                    <h2 id="room-code"></h2>
+                    <button id="copy-code">Copy code</button>
+                    <button id="copy-link">Copy link</button>
+                </div>
+                <input id="manual-copy" aria-label="Select to copy" readonly hidden>
+            </header>
+            <div class="roster">
+                <small id="counts"></small>
+                <ol id="players" tabindex="0" aria-label="Players"></ol>
+            </div>
+            <div class="rules">
+                <small id="role"></small>
+                <fieldset id="settings" aria-label="Host controls">
+                    <div class="strip" id="modes">
+                        <button data-mode="classic">Classic</button>
+                        <button data-mode="blitz">Blitz</button>
+                        <button data-mode="snipers">Snipers</button>
+                        <button data-mode="esports">Esports</button>
+                    </div>
+                    <p id="description"></p>
+                    <div class="strip">
+                        <label for="target">Target</label>
+                        <button id="lower" aria-label="Lower target">−</button>
+                        <input type="number" id="target" min="1" max="32" required>
+                        <button id="raise" aria-label="Raise target">+</button>
+                    </div>
+                    <label class="toggle"><input id="auto" type="checkbox"> Auto-start at target · 5 seconds</label>
+                    <p>Target is a start threshold, not a player limit.</p>
+                    <div class="strip">
+                        <label id="bots">Bots</label>
+                        <button id="remove" aria-label="Remove bot">−</button>
+                        <button id="add" aria-label="Add bot">+</button>
+                        <button id="fill">Fill to target</button>
+                    </div>
+                </fieldset>
+                <div id="countdown" role="status"></div>
+                <button id="start" class="primary">Start Now <span>»</span></button>
+                <button id="leave">Leave lobby</button>
+            </div>
+        </section>
+        <div id="notice" role="status"></div>
+    </div>
+</main>
+<dialog id="guide" aria-labelledby="guide-title">
+    <header>
+        <h1 id="guide-title">Field Guide</h1>
+        <div role="tablist" aria-label="Field guide sections">
+            <button id="survivors" role="tab" aria-controls="guide-panel" aria-selected="true">Survivors</button>
+            <button id="armory" role="tab" aria-controls="guide-panel" aria-selected="false" tabindex="-1">Armory</button>
+        </div>
+        <button id="guide-close" aria-label="Close field guide" autofocus>×</button>
+    </header>
+    <div id="guide-panel" role="tabpanel" aria-labelledby="survivors" hidden>
+        <div id="guide-list" role="group" aria-label="Entries"></div>
+        <select id="guide-picker" aria-label="Select entry"></select>
+        <article id="guide-file" tabindex="0" aria-live="polite"></article>
+    </div>
+    <p id="guide-status" role="status">Retrieving records…</p>
+</dialog>
 <script>
+window.__sotdGuideOpen = false;
 const statusEl = document.getElementById("status");
-const sotdSpectate = new URLSearchParams(location.search).get('spectate');
-document.addEventListener('mousedown', (e) => {
-    if (window.__sotdSpectate || (sotdSpectate !== null && sotdSpectate !== '0')) return;
+const sotdParams = new URLSearchParams(location.search);
+const sotdSpectate = sotdParams.get('spectate');
+const sotdBroadcast = sotdParams.get('broadcast');
+const broadcastMode = () => window.__sotdBroadcast || (sotdBroadcast !== null && sotdBroadcast !== '0');
+document.addEventListener('pointerdown', (e) => {
+    if (window.__sotdMenu || window.__sotdGuideOpen || window.__sotdSpectate || broadcastMode() ||
+        (sotdSpectate !== null && sotdSpectate !== '0')) return;
     if (e.button === 0 && e.target instanceof HTMLCanvasElement && !document.pointerLockElement) {
         try {
             e.target.requestPointerLock()?.catch(err => console.warn('Pointer lock refused', err));
@@ -73,6 +198,9 @@ document.addEventListener('mousedown', (e) => {
             console.warn('Pointer lock unavailable', err);
         }
     }
+});
+document.addEventListener('contextmenu', (e) => {
+    if (broadcastMode() && e.target instanceof HTMLCanvasElement) e.preventDefault();
 });
 
 const showError = (msg) => {

@@ -30,6 +30,10 @@ pub const DROP_MIN_R: f32 = 110.0;
 pub const DROP_MAX_R: f32 = 280.0;
 
 pub const MAX_HP: f32 = 100.0;
+pub const ESPORTS_START_SHIELD: f32 = 25.0;
+pub const ESPORTS_MAX_SHIELD: f32 = 50.0;
+pub const ESPORTS_SHIELD_DELAY: f32 = 7.0;
+pub const ESPORTS_SHIELD_RATE: f32 = 15.0;
 pub const START_RESERVE: u16 = 36;
 pub const AMMO_PICKUP: u16 = 30;
 pub const MEDKIT_HEAL: f32 = 50.0;
@@ -39,5 +43,5 @@ pub const PICKUP_RANGE: f32 = 2.5;
 pub const MAX_FIRE_ORIGIN_DIST: f32 = 5.0;
 pub const LOOT_COUNT: usize = 250;
 
-pub const MAX_CLIENTS: usize = 32;
+pub const MAX_CLIENTS: usize = 48;
 pub const END_RESTART_DELAY: f32 = 10.0;

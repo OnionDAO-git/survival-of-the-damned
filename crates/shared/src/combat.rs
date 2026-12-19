@@ -2,6 +2,7 @@ use bevy::prelude::*;
 
 use crate::consts::*;
 use crate::map::{Shape, WorldMap, GRID_CELL};
+use crate::weapons::WeaponKind;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RayHit {
@@ -189,4 +190,57 @@ pub fn raycast_player(origin: Vec3, dir: Vec3, max_dist: f32, player_pos: Vec3) 
     }
     let y = origin.y + dir.y * t;
     Some((t, y > player_pos.y + HEADSHOT_HEIGHT))
+}
+
+/// Resolve one pellet up to the first world obstruction or range limit.
+/// Supply each player once (as in an ECS query). Only the Pipe Rifle penetrates.
+pub fn shot_hits<T: Copy>(
+    weapon: WeaponKind,
+    origin: Vec3,
+    dir: Vec3,
+    limit: f32,
+    targets: impl IntoIterator<Item = (T, Vec3)>,
+) -> [Option<(T, f32, bool)>; 2] {
+    let mut hits = [None, None];
+    let penetrates = weapon == WeaponKind::Sniper;
+    for (id, pos) in targets {
+        let Some((dist, head)) = raycast_player(origin, dir, limit, pos) else { continue };
+        let hit = Some((id, dist, head));
+        if hits[0].is_none_or(|(_, d, _)| dist <= d) {
+            if penetrates {
+                hits[1] = hits[0];
+            }
+            hits[0] = hit;
+        } else if penetrates && hits[1].is_none_or(|(_, d, _)| dist <= d) {
+            hits[1] = hit;
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aligned_targets() -> [(u8, Vec3); 3] {
+        [(3, Vec3::X * 15.0), (1, Vec3::X * 5.0), (2, Vec3::X * 10.0)]
+    }
+
+    #[test]
+    fn shot_hits_sniper_nearest_two_in_order() {
+        let hits = shot_hits(WeaponKind::Sniper, Vec3::Y, Vec3::X, 20.0, aligned_targets());
+        assert_eq!(hits.map(|hit| hit.map(|h| h.0)), [Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn shot_hits_sniper_stops_at_obstruction() {
+        let hits = shot_hits(WeaponKind::Sniper, Vec3::Y, Vec3::X, 7.0, aligned_targets());
+        assert_eq!(hits.map(|hit| hit.map(|h| h.0)), [Some(1), None]);
+    }
+
+    #[test]
+    fn shot_hits_ordinary_rifle_nearest_only() {
+        let hits = shot_hits(WeaponKind::Rifle, Vec3::Y, Vec3::X, 20.0, aligned_targets());
+        assert_eq!(hits.map(|hit| hit.map(|h| h.0)), [Some(1), None]);
+    }
 }

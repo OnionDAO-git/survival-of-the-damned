@@ -99,7 +99,7 @@ fn update_crosshair(
     if !visible {
         return;
     }
-    let spread = ctx.loadout.active_weapon().map_or(0.02, |w| w.stats().spread);
+    let spread = ctx.loadout.active_weapon().map_or(0.02, |w| w.stats_for_mode(ctx.esports).spread);
     let aim = if view.aiming { 0.45 } else { 1.0 };
     let target = (4.0 + spread * 650.0) * aim + if view.aiming { 0.0 } else { 2.0 };
     // Ease toward the target gap so switching weapons / aiming animates.

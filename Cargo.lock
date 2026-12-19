@@ -5679,9 +5679,13 @@ dependencies = [
  "bevy",
  "bevy_replicon",
  "bevy_replicon_renet2",
+ "futures-util",
+ "rand 0.9.5",
  "serde",
+ "serde_json",
  "sotd-shared",
  "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

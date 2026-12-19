@@ -3,12 +3,12 @@
 # Headless authoritative game server (sotd-server) + headless bot client (sotd-bot).
 #
 #   docker build -f Dockerfile.server -t sotd-server .
-#   docker run --rm -p 5001:5001 -e SOTD_MIN_PLAYERS=2 sotd-server
+#   docker run --rm -p 5001:5001 -e SOTD_TLS_PROXY=0 sotd-server  # direct ws:// development
 #
 # Port: $PORT (Railway convention) -> $SOTD_PORT -> 5001. The server speaks renet2 netcode over
 # plain WebSockets (ws://); TLS is terminated in front of it (web container / Railway edge).
 # Bots can be run from the same image:  docker run --rm --network ... sotd-server \
-#   sotd-bot --count 6 --server ws://<server-host>:5001
+#   sotd-bot --count 6 --server wss://<web-host>/ws
 
 ARG RUST_VERSION=1.97
 ARG CHEF_VERSION=0.1.78
@@ -22,6 +22,10 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
+# sotd-bot uses native-tls (OpenSSL on Linux).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends pkg-config libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=planner /app/recipe.json recipe.json
 # Build only the native headless crates' dependencies (the root crate is the wasm/WebGPU client
 # and would pull in desktop-only system libraries).
@@ -33,14 +37,16 @@ RUN cargo build --release -p sotd-server -p sotd-bot \
 # ---- runtime ----
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates libssl3 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 sotd \
  && useradd --system --uid 10001 --gid sotd --home-dir /nonexistent --shell /usr/sbin/nologin sotd
 COPY --from=builder /usr/local/bin/sotd-server /usr/local/bin/sotd-bot /usr/local/bin/
 
+# The production HTTPS edge terminates TLS; browsers use wss:// and encrypted netcode.
 ENV RUST_LOG=info \
-ENV SOTD_BIND_IP=0.0.0.0
+    SOTD_BIND_IP=0.0.0.0 \
+    SOTD_TLS_PROXY=1 \
     SOTD_MIN_PLAYERS=2
 USER 10001:10001
 EXPOSE 5001

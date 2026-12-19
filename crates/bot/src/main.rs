@@ -1,6 +1,15 @@
 //! Headless bot client for Survival of the Damned: dev/test tool and lobby filler.
 //!
 //! `sotd-bot --count N --server ws://127.0.0.1:5001`
+//!
+//! Flags:
+//!   `--squads N`  squad-aware competitive behavior (0 = off, the default). Bots read the
+//!                 replicated `Squad` components, never aim or fire at squadmates, and run
+//!                 relay-core objectives once `EsportsInfo.relays_unlocked` replicates.
+//!   `--spectate`  join watch-only (`JoinLobby.watch_only`) and stay connected without
+//!                 sending inputs; intended for broadcast/spectator validation. Watch-only
+//!                 players never enter the Lobby state server-side, so they do not count
+//!                 toward `min_players`.
 
 mod ws_client;
 
@@ -27,6 +36,7 @@ use ws_client::NativeWsClientSocket;
 fn main() {
     let mut count = 1usize;
     let mut server = "ws://127.0.0.1:5001".to_string();
+    let mut cfg = BotCfg { squads: 0, spectate: false, debug: std::env::var("SOTD_BOT_DEBUG").as_deref() == Ok("1") };
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -39,22 +49,36 @@ fn main() {
                 server = args.get(i + 1).cloned().unwrap_or(server);
                 i += 2;
             }
+            "--squads" => {
+                cfg.squads = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                i += 2;
+            }
+            "--spectate" => {
+                cfg.spectate = true;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
-    println!("sotd-bot: spawning {count} bots -> {server}");
+    println!(
+        "sotd-bot: spawning {count} {} -> {server}",
+        if cfg.spectate { "spectators" } else { "bots" },
+    );
+    if cfg.squads > 0 {
+        println!("sotd-bot: squad rules enabled ({} squads)", cfg.squads);
+    }
 
     let mut handles = Vec::new();
     for idx in 0..count {
         let url = server.clone();
-        handles.push(std::thread::spawn(move || run_bot(&url, idx)));
+        handles.push(std::thread::spawn(move || run_bot(&url, idx, cfg)));
     }
     for h in handles {
         let _ = h.join();
     }
 }
 
-fn run_bot(server_url: &str, idx: usize) {
+fn run_bot(server_url: &str, idx: usize, cfg: BotCfg) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     // Keep the runtime alive on this thread; tasks are driven because the bevy
     // schedule runner yields often enough? No — current_thread runtime needs pumping.
@@ -90,11 +114,36 @@ fn run_bot(server_url: &str, idx: usize) {
         clock: 0.0,
         drop_target: None,
         name_sent: false,
+        obj_role: 0,
+        squad_logged: false,
+        obj_progress_log: 0.0,
     })
     .insert_resource(BotNetSetup { server_url: server_url.to_string(), client_id, runtime })
+    .insert_resource(cfg)
     .add_systems(Startup, connect)
-    .add_systems(FixedUpdate, bot_tick)
-    .run();
+    .add_systems(FixedUpdate, bot_tick);
+    if std::env::var_os("SOTD_BOT_TLS_PROXY").is_some() || std::env::var("SOTD_PRIVATE").as_deref() == Ok("1") {
+        app.add_systems(Update, exit_private_worker);
+    }
+    app.run();
+}
+
+// The parent server owns the other end of the socket. Renet reports its closure
+// even on abrupt shutdown; bound the initial handshake separately.
+fn exit_private_worker(
+    time: Res<Time<Real>>,
+    client: Option<Res<RenetClient>>,
+    transport: Option<Res<NetcodeClientTransport>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if let (Some(client), Some(transport)) = (client, transport)
+        && !client.is_disconnected()
+        && !transport.is_disconnected()
+        && (client.is_connected() || time.elapsed_secs() < 45.0)
+    {
+        return;
+    }
+    exit.write(AppExit::Success);
 }
 
 #[derive(Resource)]
@@ -102,6 +151,18 @@ struct BotNetSetup {
     server_url: String,
     client_id: u64,
     runtime: tokio::runtime::Runtime,
+}
+
+/// Process-wide behavior knobs, identical for every bot in this process (CLI flags).
+#[derive(Resource, Clone, Copy)]
+struct BotCfg {
+    /// Number of squads in the match (Crownfall: 16). Zero disables all squad logic and
+    /// reproduces the classic free-for-all behavior exactly.
+    squads: u8,
+    /// Join watch-only and idle; the bot stays connected but never plays.
+    spectate: bool,
+    /// `SOTD_BOT_DEBUG=1`: print squad/objective role transitions for e2e verification.
+    debug: bool,
 }
 
 #[derive(Resource)]
@@ -120,6 +181,12 @@ struct BotState {
     clock: f32,
     drop_target: Option<Vec2>,
     name_sent: bool,
+    /// Last logged objective role (debug aid): 0 none, 1 core, 2 port, 3 escort.
+    obj_role: u8,
+    /// Debug aid: squad assignment was printed once.
+    squad_logged: bool,
+    /// Debug aid: clock time of the last periodic objective progress line.
+    obj_progress_log: f32,
 }
 
 fn connect(mut commands: Commands, setup: Res<BotNetSetup>, channels: Res<RepliconChannels>) {
@@ -145,8 +212,12 @@ fn bot_tick(world: &mut World) {
     // Advance bot clock.
     world.resource_mut::<BotState>().clock += TICK_DT;
 
+    // Spectators skip map generation and all gameplay: they only need the replicated player
+    // entity (proof the server spawned it) so the join below is never lost.
+    let spectate = world.resource::<BotCfg>().spectate;
+
     // Ensure the map exists once the seed is known.
-    if world.get_resource::<WorldMap>().is_none() {
+    if !spectate && world.get_resource::<WorldMap>().is_none() {
         let seed = {
             let mut q: QueryState<&MatchInfo> = world.query();
             q.iter(world).next().map(|m| m.seed)
@@ -161,27 +232,51 @@ fn bot_tick(world: &mut World) {
 
     // Snapshot of own player.
     let my_id = world.resource::<BotState>().client_id;
-    let mut q: QueryState<(&Player, &NetTransform, &PlayerState, &Loadout, &Health)> = world.query();
+    let squad_cap = world.resource::<BotCfg>().squads;
+    let valid_squad = |s: Option<&Squad>| -> Option<u8> {
+        // Squad ids are zero-based; anything at or beyond the configured squad count is
+        // treated as absent (defensive: never invent hostility from corrupt data).
+        s.map(|sq| sq.0).filter(|v| squad_cap == 0 || *v < squad_cap)
+    };
+    let mut q: QueryState<(&Player, &NetTransform, &PlayerState, &Loadout, &Health, Option<&Squad>)> = world.query();
     let me = q
         .iter(world)
-        .find(|(p, _, _, _, _)| p.client_id == my_id)
-        .map(|(_, net, state, loadout, health)| (net.pos, net.yaw, net.pitch, *state, *loadout, health.0));
-    let Some((pos, yaw, pitch, state, loadout, hp)) = me else { return };
+        .find(|(p, _, _, _, _, _)| p.client_id == my_id)
+        .map(|(_, net, state, loadout, health, squad)| (net.pos, net.yaw, net.pitch, *state, *loadout, health.0, valid_squad(squad)));
+    let Some((pos, yaw, pitch, state, loadout, hp, my_squad)) = me else { return };
 
-    if !world.resource::<BotState>().name_sent {
-        if world.resource::<RenetClient>().is_connected() {
-            world.resource_mut::<BotState>().name_sent = true;
-            let name = format!("Bot {:02}", world.resource::<BotState>().idx + 1);
-            world.commands().client_trigger(SetName(name));
+    // Debug aid (SOTD_BOT_DEBUG=1): log the replicated squad assignment once, so e2e kill
+    // feeds (keyed by bot name) can be cross-checked for friendly-fire violations.
+    if world.resource::<BotCfg>().debug && my_squad.is_some() {
+        let mut bs = world.resource_mut::<BotState>();
+        if !bs.squad_logged {
+            println!("[bot {:02} cid={:x}] squad assigned: {:?}", bs.idx + 1, bs.client_id, my_squad);
+            bs.squad_logged = true;
         }
     }
 
-    // Snapshots of others + loot + zone.
-    let others: Vec<(u64, Vec3)> = {
-        let mut q: QueryState<(&Player, &NetTransform, &PlayerState)> = world.query();
+    // Register in the lobby once connected. Gated on the replicated player entity above so
+    // the server's `on_join` always finds its entity. Watch-only spectators join passively
+    // and never count toward `min_players` server-side (they stay out of the Lobby state).
+    if !world.resource::<BotState>().name_sent && world.resource::<RenetClient>().is_connected() {
+        world.resource_mut::<BotState>().name_sent = true;
+        let idx = world.resource::<BotState>().idx;
+        let name = if spectate { format!("Spectator {:02}", idx + 1) } else { format!("Bot {:02}", idx + 1) };
+        world.commands().client_trigger(JoinLobby { name, is_bot: true, watch_only: spectate });
+    }
+
+    // Spectators only need to stay connected: no inputs, no commands.
+    if spectate {
+        return;
+    }
+
+    // Snapshots of others + loot + zone. `others` carries (client_id, squad, pos); squad is
+    // `None` in standard modes where the server never replicates the component.
+    let others: Vec<(u64, Option<u8>, Vec3)> = {
+        let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
         q.iter(world)
-            .filter(|(p, _, s)| p.client_id != my_id && matches!(**s, PlayerState::Alive | PlayerState::Dropping))
-            .map(|(p, n, _)| (p.client_id, n.pos))
+            .filter(|(p, _, s, _)| p.client_id != my_id && matches!(**s, PlayerState::Alive | PlayerState::Dropping))
+            .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
             .collect()
     };
     let loot: Vec<Vec3> = {
@@ -195,6 +290,28 @@ fn bot_tick(world: &mut World) {
     let in_match = {
         let mut q: QueryState<&MatchInfo> = world.query();
         q.iter(world).next().map(|m| matches!(m.phase, MatchPhase::InProgress)).unwrap_or(false)
+    };
+
+    // Competitive snapshots. Cheap no-ops in standard modes: the server only spawns these
+    // entities in esports matches, and the queries are empty.
+    let squads_enabled = squad_cap > 0;
+    let relays_unlocked = squads_enabled && {
+        let mut q: QueryState<&EsportsInfo> = world.query();
+        q.iter(world).next().map(|e| e.relays_unlocked).unwrap_or(false)
+    };
+    let cores: Vec<CoreSnap> = if squads_enabled {
+        let mut q: QueryState<&RelayCore> = world.query();
+        q.iter(world)
+            .map(|c| CoreSnap { id: c.id, state: c.state, pos: c.pos, home_pos: c.home_pos, carrier: c.carrier_client_id })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let ports: Vec<(u8, Vec3)> = if squads_enabled {
+        let mut q: QueryState<&RelayPort> = world.query();
+        q.iter(world).map(|p| (p.id, p.pos)).collect()
+    } else {
+        Vec::new()
     };
 
     let now = world.resource::<BotState>().clock;
@@ -246,19 +363,86 @@ fn bot_tick(world: &mut World) {
             move_dir = Vec2::new(0.0, 1.0);
         }
         PlayerState::Alive => {
-            // Acquire nearest visible enemy within 60m.
+            // Acquire nearest visible enemy within 60m. Squadmates are excluded before any
+            // distance or visibility check: a bot must never even aim at (let alone fire on)
+            // a member of its own squad. Candidates are ordered by (distance, client_id) so
+            // equal-distance picks are deterministic across ticks.
             let eye = pos + Vec3::Y * EYE_HEIGHT;
-            let mut target: Option<(Vec3, f32)> = None;
-            for (_, opos) in &others {
+            let mut candidates: Vec<(f32, u64, Vec3)> = Vec::new();
+            for &(cid, their_squad, opos) in &others {
+                if !hostile(squads_enabled, my_squad, their_squad) {
+                    continue;
+                }
                 let d = opos.distance(pos);
                 if d > 60.0 {
                     continue;
                 }
-                let chest = *opos + Vec3::Y * 1.2;
+                candidates.push((d, cid, opos));
+            }
+            candidates.sort_by(|a, b| {
+                a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1))
+            });
+            let mut target: Option<(Vec3, f32)> = None;
+            for &(d, _, opos) in &candidates {
+                let chest = opos + Vec3::Y * 1.2;
                 let dir = (chest - eye).normalize_or_zero();
-                let clear = raycast_world(map, eye, dir, d).is_none();
-                if clear && target.as_ref().map(|(_, td)| d < *td).unwrap_or(true) {
+                if raycast_world(map, eye, dir, d).is_none() {
                     target = Some((chest, d));
+                    break;
+                }
+            }
+
+            // Relay/objective layer. Only produces a goal once relays have unlocked in a
+            // squad-rules match; `None` everywhere in classic/blitz/snipers. Combat movement
+            // takes precedence while a hostile target is acquired, but the pickup logic below
+            // uses this either way.
+            let objective = if relays_unlocked {
+                squad_objective(my_id, my_squad, pos, &others, &cores, &ports)
+            } else {
+                None
+            };
+
+            // Debug aid (SOTD_BOT_DEBUG=1): objective role transitions, so e2e runs can prove
+            // the runner/carrier/escort layer activated without any server-side logging.
+            if world.resource::<BotCfg>().debug {
+                let role = match objective {
+                    None => 0u8,
+                    Some(Objective::Core(_)) => 1,
+                    Some(Objective::Port(_)) => 2,
+                    Some(Objective::Escort(_)) => 3,
+                };
+                let mut bs = world.resource_mut::<BotState>();
+                if bs.obj_role != role {
+                    println!(
+                        "[bot {:02} t={:.0}s cid={:x} squad {:?}] objective role {} -> {}",
+                        bs.idx + 1,
+                        bs.clock,
+                        bs.client_id,
+                        my_squad,
+                        bs.obj_role,
+                        role,
+                    );
+                    bs.obj_role = role;
+                }
+                // Periodic progress line while an objective is active: reveals stuck pathing
+                // vs. zone/objective oscillation in e2e diagnosis.
+                if let Some(obj) = objective {
+                    let obj_target = match obj {
+                        Objective::Core(t) | Objective::Port(t) | Objective::Escort(t) => t,
+                    };
+                    if bs.clock - bs.obj_progress_log > 5.0 {
+                        bs.obj_progress_log = bs.clock;
+                        println!(
+                            "[bot {:02} t={:.0}s] objective progress: pos ({:.0},{:.0}) target ({:.0},{:.0}) dist {:.1}",
+                            bs.idx + 1,
+                            bs.clock,
+                            pos.x,
+                            pos.z,
+                            obj_target.x,
+                            obj_target.y,
+                            xz.distance(obj_target),
+                        );
+                    }
                 }
             }
 
@@ -269,7 +453,7 @@ fn bot_tick(world: &mut World) {
                 // Shoot if we can.
                 let slot = loadout.active as usize;
                 if let Some(w) = loadout.active_weapon() {
-                    let stats = w.stats();
+                    let stats = w.stats_for_mode(squads_enabled);
                     let mag = loadout.mags[slot];
                     if mag == 0 && !loadout.reloading {
                         want_reload = true;
@@ -284,21 +468,44 @@ fn bot_tick(world: &mut World) {
                     world.resource_mut::<BotState>().strafe *= -1.0;
                 }
             } else {
-                // Move: stay inside zone, hunt loot.
+                // Move: stay inside zone, run squad objectives, hunt loot.
                 let zone_center = zone.map(|z| z.center).unwrap_or(Vec2::ZERO);
                 let zone_radius = zone.map(|z| z.radius).unwrap_or(430.0);
                 let near_loot = loot.iter().min_by(|a, b| a.distance(pos).partial_cmp(&b.distance(pos)).unwrap_or(std::cmp::Ordering::Equal)).copied();
-                let target_xz = if xz.distance(zone_center) > zone_radius * 0.85 {
-                    zone_center
+
+                // (goal, sprint, hold radius): hold radius > 0 stops the bot inside it so
+                // extraction/deposit channels are not disturbed and escorts loiter instead
+                // of body-blocking the carrier.
+                let mut goal: Option<(Vec2, bool, f32)> = None;
+                if xz.distance(zone_center) > zone_radius * 0.85 {
+                    // Survival first: outside the zone everything else waits.
+                    goal = Some((zone_center, true, 0.0));
+                } else if let Some(obj) = objective {
+                    goal = Some(match obj {
+                        Objective::Core(t) | Objective::Port(t) => {
+                            let d = xz.distance(t);
+                            (t, d > 14.0, 1.8)
+                        }
+                        Objective::Escort(t) => {
+                            let d = xz.distance(t);
+                            (t, d > 12.0, 7.0)
+                        }
+                    });
                 } else if let Some(l) = near_loot {
-                    if l.distance(pos) < 60.0 { Vec2::new(l.x, l.z) } else { zone_center }
-                } else {
-                    zone_center
-                };
+                    if l.distance(pos) < 60.0 {
+                        goal = Some((Vec2::new(l.x, l.z), true, 0.0));
+                    }
+                }
+                let (target_xz, goal_sprint, hold) = goal.unwrap_or((zone_center, true, 0.0));
                 new_yaw = yaw_toward(xz, target_xz);
                 new_pitch = 0.0;
-                move_dir = Vec2::new(0.0, 1.0);
-                sprint = true;
+                if hold > 0.0 && xz.distance(target_xz) <= hold {
+                    move_dir = Vec2::ZERO;
+                    sprint = false;
+                } else {
+                    move_dir = Vec2::new(0.0, 1.0);
+                    sprint = goal_sprint;
+                }
             }
 
             // Crude obstacle avoidance: probe ahead, steer around.
@@ -317,9 +524,12 @@ fn bot_tick(world: &mut World) {
                 }
             }
 
-            // Pickup.
+            // Pickup. Besides loot, objective runners prods cores and carriers prod ports:
+            // extraction/deposit channels are keyed off the interact event. Never fires for
+            // objectives in standard modes (objective is always None there).
             if now - world.resource::<BotState>().last_pickup_try > 0.5 {
-                if loot.iter().any(|l| l.distance(pos) < PICKUP_RANGE * 0.9) {
+                let near_objective = matches!(objective, Some(Objective::Core(t) | Objective::Port(t)) if xz.distance(t) < PICKUP_RANGE * 1.5);
+                if near_objective || loot.iter().any(|l| l.distance(pos) < PICKUP_RANGE * 0.9) {
                     want_pickup = true;
                     world.resource_mut::<BotState>().last_pickup_try = now;
                 }
@@ -377,4 +587,192 @@ fn yaw_toward(from: Vec2, to: Vec2) -> f32 {
 
 fn dir_yaw(d: Vec3) -> f32 {
     (-d.x).atan2(-d.z)
+}
+
+// ---------- squad / competitive helpers ----------
+
+/// Snapshot of one replicated `RelayCore` (copy out of the world so no borrow is held).
+#[derive(Clone, Copy)]
+struct CoreSnap {
+    id: u8,
+    state: RelayCoreState,
+    pos: Vec3,
+    home_pos: Vec3,
+    carrier: Option<u64>,
+}
+
+impl CoreSnap {
+    /// Ground position to walk to. `pos` is documented as the current ground position when
+    /// not carried; fall back to the vault anchor if the server leaves it zeroed.
+    fn ground_pos(&self) -> Vec3 {
+        if self.pos.length_squared() > 1e-6 { self.pos } else { self.home_pos }
+    }
+}
+
+/// Movement objective for one bot this tick. Distances are re-evaluated every tick.
+#[derive(Clone, Copy)]
+enum Objective {
+    /// Run to a Vault/Dropped core and channel extraction (or pick it up).
+    Core(Vec2),
+    /// Carry the core to a relay port and channel the deposit.
+    Port(Vec2),
+    /// Loiter near the squad's carrier (position of the carrier, updated per tick).
+    Escort(Vec2),
+}
+
+/// Hostility rule. With squad rules off this is the classic free-for-all: everyone is a
+/// valid target. With squad rules on, a target is hostile only when BOTH squads are known
+/// and differ — a player whose squad has not replicated yet (including the bot itself) is
+/// never mistaken for an enemy, so squadmates can never be aimed at or shot, even
+/// transiently. The tradeoff is that bots go passive if the server never replicates `Squad`
+/// at all, which is a loud, easy-to-diagnose failure mode compared to friendly fire.
+fn hostile(squads_enabled: bool, my_squad: Option<u8>, their_squad: Option<u8>) -> bool {
+    if !squads_enabled {
+        return true;
+    }
+    match (my_squad, their_squad) {
+        (Some(mine), Some(theirs)) => mine != theirs,
+        _ => false,
+    }
+}
+
+/// Deterministic ordering key: ascending distance, ties broken by ascending id.
+fn by_dist_then_id<T>(a: &(f32, u8, T), b: &(f32, u8, T)) -> std::cmp::Ordering {
+    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1))
+}
+
+/// Pick this bot's squad objective for the tick, or `None` to fall back to loot/zone
+/// movement. Pure function of the replicated snapshots, so every bot in a squad running the
+/// same replicated state reaches the same role assignment: the lowest client_id among the
+/// squad's alive/dropping members is the designated runner.
+///
+/// Priority: carrier self -> port; squad has a carrier -> escort it; runner self -> nearest
+/// Vault/Dropped core; otherwise no objective (keep fighting/looting).
+fn squad_objective(
+    my_id: u64,
+    my_squad: Option<u8>,
+    pos: Vec3,
+    others: &[(u64, Option<u8>, Vec3)],
+    cores: &[CoreSnap],
+    ports: &[(u8, Vec3)],
+) -> Option<Objective> {
+    let mine = my_squad?;
+
+    // I am the carrier: deposit at the nearest port. Returns `None` when no port has
+    // replicated yet — carrying is all-consuming either way, so never fall through to
+    // core-hunting while holding one.
+    if cores.iter().any(|c| c.state == RelayCoreState::Carried && c.carrier == Some(my_id)) {
+        let mut ranked: Vec<(f32, u8, Vec3)> = ports.iter().map(|&(id, p)| (pos.distance(p), id, p)).collect();
+        ranked.sort_by(by_dist_then_id);
+        return ranked.first().map(|&(_, _, p)| Objective::Port(Vec2::new(p.x, p.z)));
+    }
+
+    // Squad members (alive/dropping), including me; deterministic ascending client_id.
+    let mut members: Vec<u64> = others
+        .iter()
+        .filter(|(_, squad, _)| *squad == Some(mine))
+        .map(|&(cid, _, _)| cid)
+        .collect();
+    members.push(my_id);
+    members.sort_unstable();
+
+    // Someone in the squad is carrying: everyone else converges on the carrier and loiters.
+    let squad_carrier = cores
+        .iter()
+        .filter(|c| c.state == RelayCoreState::Carried)
+        .filter_map(|c| c.carrier)
+        .find(|cid| members.contains(cid));
+    if let Some(carrier_id) = squad_carrier {
+        // The carrier is another squadmate here (the self-carrier case returned above).
+        if let Some(carrier_pos) = others.iter().find(|o| o.0 == carrier_id).map(|o| o.2) {
+            return Some(Objective::Escort(Vec2::new(carrier_pos.x, carrier_pos.z)));
+        }
+    }
+
+    // No squad carrier: the runner (lowest client_id) goes for the nearest obtainable core.
+    if members.first() == Some(&my_id) {
+        let mut ranked: Vec<(f32, u8, Vec3)> = cores
+            .iter()
+            .filter(|c| matches!(c.state, RelayCoreState::Vault | RelayCoreState::Dropped))
+            .map(|c| {
+                let g = c.ground_pos();
+                (pos.distance(g), c.id, g)
+            })
+            .collect();
+        ranked.sort_by(by_dist_then_id);
+        if let Some(&(_, _, g)) = ranked.first() {
+            return Some(Objective::Core(Vec2::new(g.x, g.z)));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn core(id: u8, state: RelayCoreState, pos: Vec3, carrier: Option<u64>) -> CoreSnap {
+        CoreSnap { id, state, pos, home_pos: pos, carrier }
+    }
+
+    #[test]
+    fn hostility_requires_known_distinct_squads() {
+        // Classic free-for-all: everyone is hostile regardless of squad data.
+        assert!(hostile(false, None, None));
+        assert!(hostile(false, Some(1), Some(1)));
+        // Squad rules: same squad or unknown squad is never hostile.
+        assert!(!hostile(true, Some(2), Some(2)));
+        assert!(!hostile(true, Some(2), None));
+        assert!(!hostile(true, None, Some(3)));
+        assert!(!hostile(true, None, None));
+        assert!(hostile(true, Some(2), Some(3)));
+    }
+
+    #[test]
+    fn runner_is_the_lowest_client_id_in_the_squad() {
+        let cores = [core(0, RelayCoreState::Vault, Vec3::new(50.0, 0.0, 0.0), None)];
+        let ports = [(0u8, Vec3::ZERO)];
+        // I am client 10; squadmates 5 and 8 are alive. 5 must run, not me.
+        let others = [(5u64, Some(1u8), Vec3::new(10.0, 0.0, 0.0)), (8, Some(1), Vec3::ZERO), (2, Some(0), Vec3::ZERO)];
+        assert!(squad_objective(10, Some(1), Vec3::ZERO, &others, &cores, &ports).is_none());
+        // From client 5's perspective it is the runner and heads for the core.
+        let others5 = [(10u64, Some(1u8), Vec3::ZERO), (8, Some(1), Vec3::ZERO), (2, Some(0), Vec3::ZERO)];
+        let obj = squad_objective(5, Some(1), Vec3::ZERO, &others5, &cores, &ports);
+        assert!(matches!(obj, Some(Objective::Core(t)) if t.distance(Vec2::new(50.0, 0.0)) < 1e-3));
+        // An enemy (squad 0) never affects the runner election.
+    }
+
+    #[test]
+    fn carrier_goes_to_port_and_squadmates_escort() {
+        let cores = [core(1, RelayCoreState::Carried, Vec3::ZERO, Some(7))];
+        let ports = [(0u8, Vec3::new(100.0, 0.0, 0.0)), (1u8, Vec3::new(-100.0, 0.0, 0.0))];
+        // Carrier 7 at (10,0,0): nearest port is +X.
+        let others = [(5u64, Some(1u8), Vec3::ZERO)];
+        let obj = squad_objective(7, Some(1), Vec3::new(10.0, 0.0, 0.0), &others, &cores, &ports);
+        assert!(matches!(obj, Some(Objective::Port(t)) if t.x > 90.0));
+        // Squadmate 5 escorts the carrier instead of hunting cores.
+        let others5 = [(7u64, Some(1u8), Vec3::new(10.0, 0.0, 0.0))];
+        let obj5 = squad_objective(5, Some(1), Vec3::ZERO, &others5, &cores, &ports);
+        assert!(matches!(obj5, Some(Objective::Escort(t)) if (t.x - 10.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn dropped_cores_are_targets_and_deposited_or_enemy_carried_are_not() {
+        let cores = [
+            core(0, RelayCoreState::Deposited, Vec3::new(5.0, 0.0, 0.0), None),
+            core(1, RelayCoreState::Carried, Vec3::new(5.0, 0.0, 0.0), Some(999)), // enemy carry
+            core(2, RelayCoreState::Dropped, Vec3::new(40.0, 0.0, 0.0), None),
+        ];
+        let ports = [];
+        let obj = squad_objective(1, Some(0), Vec3::ZERO, &[], &cores, &ports);
+        assert!(matches!(obj, Some(Objective::Core(t)) if (t.x - 40.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn vault_core_falls_back_to_home_pos_when_pos_is_zeroed() {
+        let mut c = core(0, RelayCoreState::Vault, Vec3::ZERO, None);
+        c.home_pos = Vec3::new(200.0, 0.0, 0.0);
+        let obj = squad_objective(1, Some(0), Vec3::ZERO, &[], &[c], &[]);
+        assert!(matches!(obj, Some(Objective::Core(t)) if (t.x - 200.0).abs() < 1e-3));
+    }
 }

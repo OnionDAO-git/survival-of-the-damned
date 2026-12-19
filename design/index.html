@@ -548,6 +548,30 @@
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+    import { createCharacter as createLoopRunner } from './characters/loop-runner.js';
+    import { createCharacter as createWildlandsHunter } from './characters/wildlands-hunter.js';
+    import { createCharacter as createWhiteoutMountaineer } from './characters/whiteout-mountaineer.js';
+    import { createCharacter as createDuneNomad } from './characters/dune-nomad.js';
+    import { createCharacter as createFalloutDrifter } from './characters/fallout-drifter.js';
+    import { createCharacterTurntable } from './characters/showcase-rig.js';
+    import { createVfxEngine } from './vfx/magicka-vfx.js';
+    import { createPlayableController } from './systems/playable-controller.js';
+    import { buildLoopPolish } from './systems/biome-loop.js';
+    import { buildForestBiome } from './systems/biome-forest.js';
+    import { buildSnowBiome } from './systems/biome-snow.js';
+    import { buildDesertBiome } from './systems/biome-desert.js';
+    import { buildWastelandBiome } from './systems/biome-wasteland.js';
+    import { buildWaterAndBridges } from './systems/water-and-bridges.js';
+    import { buildAtmosphere } from './systems/sky-and-atmosphere.js';
+    import { createPlayableHud } from './systems/hud-and-minimap.js';
+
+    const CHAR_FACTORIES = {
+      'loop-runner': createLoopRunner,
+      'wildlands-hunter': createWildlandsHunter,
+      'whiteout-mountaineer': createWhiteoutMountaineer,
+      'dune-nomad': createDuneNomad,
+      'fallout-drifter': createFalloutDrifter
+    };
 
     // ---------------------------------------------------------
     // 1. WORLD DESIGN & STORYBOARD DATA
@@ -1373,10 +1397,64 @@
       dirLight.color.set(m.dirColor);
       dirLight.intensity = m.dirInt;
       auroraMat.opacity = m.auroraOp;
+      if (atmosphere && atmosphere.setMood) atmosphere.setMood(moodKey);
       document.querySelectorAll('#mood-pills .pill').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.mood === moodKey);
       });
     }
+
+    // ---------------------------------------------------------
+    // 7B. WORLD POLISH, BIOME CREATURES, 3D CHARACTERS & PLAYABLE MODE
+    // ---------------------------------------------------------
+    const atmosphere = buildAtmosphere(THREE, scene);
+    const loopPolish = buildLoopPolish(THREE, scene, terrainHeight);
+    const forestBiome = buildForestBiome(THREE, scene, terrainHeight);
+    const snowBiome = buildSnowBiome(THREE, scene, terrainHeight);
+    const desertBiome = buildDesertBiome(THREE, scene, terrainHeight);
+    const wastelandBiome = buildWastelandBiome(THREE, scene, terrainHeight);
+    const waterBridges = buildWaterAndBridges(THREE, scene, terrainHeight);
+    const vfxEngine = createVfxEngine(THREE, scene);
+    const playableCtrl = createPlayableController(
+      THREE, scene, camera, controls, terrainHeight, vfxEngine, SPAWN_POINTS
+    );
+    playableCtrl.setCharacter(CHAR_FACTORIES['loop-runner'], '#38bdf8');
+
+    // Place all 5 stylized 3D origin characters standing live in their home zones
+    const worldCharacters = [];
+    [
+      { id: 'loop-runner', x: 6.5, z: 7.5, rot: -0.6 },
+      { id: 'wildlands-hunter', x: -35, z: -2, rot: 0.9 },
+      { id: 'whiteout-mountaineer', x: 2.5, z: -33, rot: 0.2 },
+      { id: 'dune-nomad', x: -6, z: 32, rot: 0.5 },
+      { id: 'fallout-drifter', x: 32, z: 5, rot: -1.1 }
+    ].forEach(cfg => {
+      const inst = CHAR_FACTORIES[cfg.id](THREE);
+      inst.group.scale.setScalar(1.35);
+      inst.group.position.set(cfg.x, terrainHeight(cfg.x, cfg.z), cfg.z);
+      inst.group.rotation.y = cfg.rot;
+      scene.add(inst.group);
+      worldCharacters.push(inst);
+    });
+
+    const playableHud = createPlayableHud(
+      document.body,
+      () => {
+        const next = !playableCtrl.isEnabled();
+        camAnim = null;
+        playableCtrl.setEnabled(next);
+        if (next) {
+          setTacticalOverlay(true);
+          if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
+        }
+      },
+      (zoneId) => {
+        if (playableCtrl.isEnabled()) {
+          playableCtrl.teleportToZone(zoneId);
+        } else {
+          selectZone(zoneId);
+        }
+      }
+    );
 
     document.querySelectorAll('#mood-pills .pill').forEach(btn => {
       btn.addEventListener('click', () => applyMood(btn.dataset.mood));
@@ -1388,6 +1466,7 @@
     let activeTab = 'design';
     let activeZone = 'overview';
     let activeCharId = 'loop-runner';
+    let charTurntable = null;
     let activeSpawnId = null;
     let tacticalVisible = false;
     let activeBeatIdx = 0;
@@ -1530,9 +1609,13 @@
           });
         });
       } else if (activeTab === 'characters') {
+        const activeCh = CHARACTERS.find(x => x.id === activeCharId) || CHARACTERS[0];
         drawerBody.innerHTML = `
+          <div id="char-turntable-wrap" style="width:100%;height:210px;border-radius:12px;overflow:hidden;border:1px solid rgba(56,189,248,0.35);background:radial-gradient(circle at 50% 35%, #16233d, #070b14);margin-bottom:10px;position:relative">
+            <div style="position:absolute;left:10px;top:8px;font-size:10.5px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#93c5fd;pointer-events:none;z-index:2">3D Turntable · Drag to Spin</div>
+          </div>
           <div class="char-note">
-            <strong>Pure Lore & Visual Identity:</strong> Each preset survivor originates from one of the 5 zones with zero zone-based buffs or nerfs. Click any character to fly to their home zone.
+            <strong>Pure Lore & Visual Identity:</strong> Zero biome buffs or nerfs. Clicking any character updates the 3D showcase, switches your Play Mode survivor, and flies to their origin zone.
           </div>
           ${CHARACTERS.map(c => `
             <div class="char-card ${c.id === activeCharId ? 'active' : ''}" data-char="${c.id}">
@@ -1549,6 +1632,12 @@
             </div>
           `).join('')}
         `;
+        if (charTurntable) { charTurntable.dispose(); charTurntable = null; }
+        const ttWrap = document.getElementById('char-turntable-wrap');
+        if (ttWrap) {
+          charTurntable = createCharacterTurntable(THREE, ttWrap);
+          charTurntable.setCharacter(CHAR_FACTORIES[activeCh.id], activeCh.color);
+        }
         drawerBody.querySelectorAll('.char-card').forEach(card => {
           card.addEventListener('click', () => {
             const ch = CHARACTERS.find(x => x.id === card.dataset.char);
@@ -1556,8 +1645,11 @@
             activeCharId = ch.id;
             activeZone = ch.zone;
             convergenceGroup.visible = false;
-            const z = ZONES[ch.zone];
-            flyTo(z.camPos, z.camTarget);
+            playableCtrl.setCharacter(CHAR_FACTORIES[ch.id], ch.color);
+            if (!playableCtrl.isEnabled()) {
+              const z = ZONES[ch.zone];
+              flyTo(z.camPos, z.camTarget);
+            }
             document.querySelectorAll('#zone-pills .pill').forEach(b => b.classList.toggle('active', b.dataset.zone === ch.zone));
             renderDrawer();
           });
@@ -1593,8 +1685,13 @@
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         activeTab = btn.dataset.tab;
+        if (activeTab !== 'characters' && charTurntable) {
+          charTurntable.dispose();
+          charTurntable = null;
+        }
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === activeTab));
         if (activeTab === 'storyboard') {
+          if (playableCtrl.isEnabled()) playableCtrl.setEnabled(false);
           selectBeat(activeBeatIdx);
         } else {
           if (autoPlayTimer) { clearInterval(autoPlayTimer); autoPlayTimer = null; }
@@ -1605,6 +1702,7 @@
     });
 
     window.addEventListener('keydown', (e) => {
+      if (playableCtrl.isEnabled()) return;
       if (e.key === 'ArrowRight') {
         activeTab = 'storyboard';
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === 'storyboard'));
@@ -1622,12 +1720,15 @@
     // 9. ANIMATION LOOP
     // ---------------------------------------------------------
     const projV = new THREE.Vector3();
+    let lastNow = performance.now();
     function animate(now) {
       requestAnimationFrame(animate);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
+      lastNow = now;
       const t = now * 0.001;
 
-      // Smooth camera flight
-      if (camAnim) {
+      // Smooth camera flight (Orbit Mode only)
+      if (camAnim && !playableCtrl.isEnabled()) {
         const p = Math.min(1, (now - camAnim.startTime) / camAnim.duration);
         const ease = 1 - Math.pow(1 - p, 3);
         camera.position.lerpVectors(camAnim.fromPos, camAnim.toPos, ease);
@@ -1655,6 +1756,19 @@
       radGlow.intensity = 48 + Math.sin(t * 3.2) * 16;
       crystalMat.emissiveIntensity = 1.8 + Math.sin(t * 2.6) * 0.6;
 
+      // Update all 5 biome polish + creature + water + sky + 3D character systems
+      atmosphere.update(t);
+      loopPolish.update(t);
+      forestBiome.update(t);
+      snowBiome.update(t);
+      desertBiome.update(t);
+      wastelandBiome.update(t);
+      waterBridges.update(t);
+      worldCharacters.forEach(wc => wc.update(t));
+      vfxEngine.update(dt);
+      playableCtrl.update(dt, t);
+      playableHud.update(playableCtrl.getState(), SPAWN_POINTS);
+
       // Tactical spawn pad hover & spin
       if (tacticalVisible) {
         spawnRings.forEach((s, idx) => {
@@ -1677,7 +1791,9 @@
       }
       snowGeo.attributes.position.needsUpdate = true;
 
-      controls.update();
+      if (!playableCtrl.isEnabled()) {
+        controls.update();
+      }
       renderer.render(scene, camera);
 
       // Update projected 3D zone pins

@@ -2,17 +2,35 @@
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use sotd_shared::protocol::{LootItem, LootKind, Player, PlayerState};
+use sotd_shared::protocol::{Loadout, LootItem, LootKind, Player, PlayerState};
+use sotd_shared::weapons::WeaponKind;
 
 use super::kit::{RenderKit, weapon_index};
-use super::palette::player_hue_bucket;
-use crate::common::LocalPlayer;
+
+#[path = "armory.rs"]
+mod armory;
 
 /// On the player entity: handles to our visual children.
 #[derive(Component)]
 pub struct PlayerVisuals {
     body: Entity,
     parachute: Entity,
+    held: Option<(WeaponKind, Entity)>,
+}
+
+#[derive(Component, Default)]
+pub struct Stride {
+    last: Option<Vec2>,
+    phase: f32,
+    amount: f32,
+}
+
+#[derive(Component)]
+pub struct Leg {
+    body: Entity,
+    rest: Quat,
+    side: f32,
+    knee: bool,
 }
 
 /// Hovering, spinning part of a loot visual.
@@ -21,46 +39,19 @@ pub struct LootSpin {
     phase: f32,
 }
 
-pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Query<(&Player, Has<LocalPlayer>)>, kit: Res<RenderKit>) {
+pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Query<&Player>, kit: Res<RenderKit>, server: Res<AssetServer>) {
     let e = add.event().entity;
-    let Ok((player, local)) = players.get(e) else { return };
-    let body_mat = if local { kit.player_local.clone() } else { kit.player_hues[player_hue_bucket(player.client_id) as usize].clone() };
+    let Ok(player) = players.get(e) else { return };
+    let id = super::roster::IDS[(player.client_id % super::roster::IDS.len() as u64) as usize];
     let mesh = |m: &Handle<Mesh>| Mesh3d(m.clone());
     let body = commands
         .spawn((
-            Name::new("PlayerBody"),
-            mesh(&kit.capsule),
-            MeshMaterial3d(body_mat),
-            Transform::from_xyz(0.0, 0.675, 0.0),
+            Name::new(id),
+            WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(format!("survivors/{id}.glb")))),
+            Stride::default(),
             ChildOf(e),
         ))
         .id();
-    // Head, visor, gun (pointing -Z at the right hand), backpack.
-    commands.spawn((
-        mesh(&kit.sphere),
-        MeshMaterial3d(kit.player_skin.clone()),
-        Transform::from_xyz(0.0, 1.56, 0.0).with_scale(Vec3::splat(0.21)),
-        ChildOf(e),
-    ));
-    commands.spawn((
-        mesh(&kit.cube),
-        MeshMaterial3d(kit.player_visor.clone()),
-        Transform::from_xyz(0.0, 1.58, -0.16).with_scale(Vec3::new(0.3, 0.08, 0.12)),
-        NotShadowCaster,
-        ChildOf(e),
-    ));
-    commands.spawn((
-        mesh(&kit.cube),
-        MeshMaterial3d(kit.player_dark.clone()),
-        Transform::from_xyz(0.3, 1.2, -0.38).with_scale(Vec3::new(0.08, 0.11, 0.6)),
-        ChildOf(e),
-    ));
-    commands.spawn((
-        mesh(&kit.cube),
-        MeshMaterial3d(kit.backpack.clone()),
-        Transform::from_xyz(0.0, 1.0, 0.3).with_scale(Vec3::new(0.42, 0.52, 0.22)),
-        ChildOf(e),
-    ));
     // Parachute: dome canopy + 4 lines, shown only while Dropping.
     let parachute = commands
         .spawn((Name::new("Parachute"), Transform::default(), Visibility::Hidden, ChildOf(e)))
@@ -86,13 +77,95 @@ pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Qu
             }
         })
         .id();
-    commands.entity(e).insert(PlayerVisuals { body, parachute });
+    commands.entity(e).insert(PlayerVisuals { body, parachute, held: None });
 }
 
-/// The net plugin may tag `LocalPlayer` after `Player` arrives: swap to the local color.
-pub fn on_local_added(add: On<Add<LocalPlayer>>, visuals: Query<&PlayerVisuals>, mut commands: Commands, kit: Res<RenderKit>) {
-    if let Ok(v) = visuals.get(add.event().entity) {
-        commands.entity(v.body).insert(MeshMaterial3d(kit.player_local.clone()));
+/// Follow the smoothed horizontal displacement; never modify the net-driven parent.
+pub fn animate_survivors(
+    time: Res<Time>,
+    players: Query<(&Transform, &PlayerState), With<Player>>,
+    mut bodies: Query<(&ChildOf, &mut Stride, &mut Transform), Without<Player>>,
+) {
+    let dt = time.delta_secs().max(0.0001);
+    for (parent, mut stride, mut body) in &mut bodies {
+        let Ok((player, state)) = players.get(parent.parent()) else { continue };
+        let pos = player.translation.xz();
+        let distance = stride.last.replace(pos).map_or(0.0, |last| pos.distance(last));
+        let speed = distance / dt;
+        let running = matches!(state, PlayerState::Alive | PlayerState::Lobby) && speed < 15.0;
+        let target = if running { (speed / 5.0).min(1.0) } else { 0.0 };
+        if target == 0.0 && stride.amount == 0.0 {
+            continue;
+        }
+        stride.amount = target + (stride.amount - target) * (-14.0 * dt).exp();
+        if stride.amount < 0.001 {
+            stride.amount = 0.0;
+        }
+        if running {
+            stride.phase = (stride.phase + distance * 2.2) % std::f32::consts::TAU;
+        }
+        let sway = stride.phase.sin();
+        body.translation.y = 0.045 * sway.abs() * stride.amount;
+        body.rotation = Quat::from_rotation_z(0.025 * sway * stride.amount);
+    }
+}
+
+/// Bind each bone once as its GLB appears. Deferred inserts join the animation next frame.
+#[allow(clippy::type_complexity)]
+pub fn animate_legs(
+    mut commands: Commands,
+    named: Query<(Entity, &Name, &Transform), (Added<Name>, Without<Leg>)>,
+    parents: Query<&ChildOf>,
+    strides: Query<&Stride>,
+    mut legs: Query<(&Leg, &mut Transform)>,
+) {
+    for (entity, name, transform) in &named {
+        let (side, knee) = match name.as_str() {
+            "mixamorig:LeftUpLeg" => (1.0, false),
+            "mixamorig:RightUpLeg" => (-1.0, false),
+            "mixamorig:LeftLeg" => (1.0, true),
+            "mixamorig:RightLeg" => (-1.0, true),
+            _ => continue,
+        };
+        if let Some(body) = parents.iter_ancestors::<ChildOf>(entity).find(|&ancestor| strides.contains(ancestor)) {
+            commands.entity(entity).insert(Leg { body, rest: transform.rotation, side, knee });
+        }
+    }
+
+    for (leg, mut transform) in &mut legs {
+        let Ok(stride) = strides.get(leg.body) else { continue };
+        // Fold the trailing shin as the thigh swings forward, then extend for footfall.
+        let angle = if leg.knee {
+            -0.72 * (leg.side * stride.phase.cos()).max(0.0)
+        } else {
+            0.48 * leg.side * stride.phase.sin()
+        };
+        let rotation = leg.rest * Quat::from_rotation_x(angle * stride.amount);
+        if transform.rotation != rotation {
+            transform.rotation = rotation;
+        }
+    }
+}
+
+#[allow(clippy::type_complexity)]
+pub fn update_held_weapons(
+    mut commands: Commands,
+    kit: Res<RenderKit>,
+    mut players: Query<(&Loadout, &mut PlayerVisuals), Or<(Changed<Loadout>, Added<PlayerVisuals>)>>,
+) {
+    for (loadout, mut visuals) in &mut players {
+        let active = loadout.active_weapon();
+        if visuals.held.map(|(kind, _)| kind) == active {
+            continue;
+        }
+        if let Some((_, old)) = visuals.held.take() {
+            commands.entity(old).despawn();
+        }
+        if let Some(kind) = active {
+            let grip = Transform::from_xyz(0.20, 1.19, -0.35);
+            let weapon = armory::spawn(&mut commands, &kit, visuals.body, kind, grip);
+            visuals.held = Some((kind, weapon));
+        }
     }
 }
 
@@ -128,16 +201,10 @@ pub fn on_loot_added(add: On<Add<LootItem>>, mut commands: Commands, loot: Query
     };
     match item.kind {
         LootKind::Weapon(w, _) => {
-            let mat = kit.weapon[weapon_index(w)].clone();
-            let len = match w {
-                sotd_shared::weapons::WeaponKind::Pistol => 0.4,
-                sotd_shared::weapons::WeaponKind::Smg => 0.6,
-                sotd_shared::weapons::WeaponKind::Shotgun => 0.85,
-                sotd_shared::weapons::WeaponKind::Rifle => 0.9,
-                sotd_shared::weapons::WeaponKind::Sniper => 1.15,
-            };
-            part(&kit.cube, mat, Transform::from_scale(Vec3::new(0.12, 0.16, len)));
-            part(&kit.cube, kit.player_dark.clone(), Transform::from_xyz(0.0, -0.14, len * 0.15).with_scale(Vec3::new(0.1, 0.2, 0.1)));
+            let display = Transform::from_xyz(0.0, 0.0, 0.17)
+                .with_rotation(Quat::from_rotation_z(0.8))
+                .with_scale(Vec3::splat(1.25));
+            armory::spawn(&mut commands, &kit, spin, w, display);
         }
         LootKind::Ammo(_) => {
             part(&kit.cube, kit.ammo.clone(), Transform::from_scale(Vec3::new(0.32, 0.22, 0.22)));

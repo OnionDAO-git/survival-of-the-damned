@@ -12,33 +12,42 @@ use bevy_replicon_renet2::{
 };
 use sotd_shared::{
     map::WorldMap,
-    protocol::{LootItem, MatchInfo, PROTOCOL_ID, Player, SetName, WatchOnly},
+    protocol::{JoinLobby, LootItem, MatchInfo, MatchPhase, PROTOCOL_ID, Player},
 };
 
-use crate::common::{ClientConfig, ConnStatus, LocalPlayer};
+use crate::common::{ClientConfig, ConnStatus, LocalPlayer, return_to_menu};
 
 const RETRY_SECS: f32 = 3.0;
 
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<Reconnect>()
-        .add_systems(Update, (manage_connection, send_name, despawn_on_disconnect).chain())
+        .add_systems(Startup, menu_background)
+        .add_systems(Update, (manage_connection, send_join, despawn_on_disconnect).chain())
         .add_systems(Update, (generate_map, mark_local_player))
         .add_observer(add_player_spatial)
         .add_observer(add_loot_spatial);
+}
+
+fn menu_background(mut commands: Commands, config: Res<ClientConfig>) {
+    if config.menu {
+        commands.insert_resource(WorldMap::generate(1));
+    }
 }
 
 #[derive(Resource)]
 struct Reconnect {
     /// Seconds since the last connection attempt (starts "due").
     since_attempt: f32,
-    /// Whether the current connection already sent `SetName`.
-    named: bool,
-    was_connected: bool,
+    /// Whether the current connection already sent `JoinLobby`.
+    joined: bool,
+    unavailable_secs: f32,
+    return_at: Option<f32>,
+    leaving: bool,
 }
 
 impl Default for Reconnect {
     fn default() -> Self {
-        Self { since_attempt: RETRY_SECS, named: false, was_connected: false }
+        Self { since_attempt: RETRY_SECS, joined: false, unavailable_secs: 0.0, return_at: None, leaving: false }
     }
 }
 
@@ -51,14 +60,31 @@ fn manage_connection(
     mut reconnect: ResMut<Reconnect>,
     client: Option<Res<RenetClient>>,
     transport: Option<Res<NetcodeClientTransport>>,
+    matches: Query<&MatchInfo>,
 ) {
-    if config.offline {
+    if config.offline || config.menu || reconnect.leaving {
         return;
+    }
+    if config.private_match {
+        // Keep results on screen even if the instance closes before the countdown finishes.
+        if let Ok(info) = matches.single()
+            && let MatchPhase::Ended { restart_in, .. } = &info.phase
+        {
+            reconnect.return_at.get_or_insert(time.elapsed_secs() + restart_in.max(0.0));
+        }
+        if let Some(deadline) = reconnect.return_at {
+            if time.elapsed_secs() >= deadline {
+                reconnect.leaving = true;
+                return_to_menu();
+            }
+            return;
+        }
     }
     reconnect.since_attempt += time.delta_secs();
     let new_status = match (&client, &transport) {
         (Some(client), _) if client.is_connected() => ConnStatus::Connected,
         (Some(client), Some(transport)) if !client.is_disconnected() && !transport.is_disconnected() => ConnStatus::Connecting,
+        (Some(_), _) if config.private_match => ConnStatus::Disconnected("private match unavailable".into()),
         (Some(client), transport) => {
             let reason = transport
                 .as_ref()
@@ -75,29 +101,41 @@ fn manage_connection(
     };
     if *status != new_status {
         match &new_status {
-            ConnStatus::Connected => info!("connected to {}", config.server_url),
-            ConnStatus::Disconnected(reason) => warn!("disconnected from {}: {reason}; retrying every {RETRY_SECS}s", config.server_url),
+            ConnStatus::Connected => info!("connected to {}", config.server_label()),
+            ConnStatus::Disconnected(reason) => warn!("disconnected from {}: {reason}; retrying every {RETRY_SECS}s", config.server_label()),
             _ => {}
         }
         *status = new_status;
     }
-    reconnect.was_connected = *status == ConnStatus::Connected;
+    if config.private_match {
+        if *status == ConnStatus::Connected {
+            reconnect.unavailable_secs = 0.0;
+        } else {
+            reconnect.unavailable_secs += time.delta_secs();
+            if reconnect.unavailable_secs >= 15.0 {
+                reconnect.leaving = true;
+                return_to_menu();
+                return;
+            }
+        }
+    }
 
     let needs_connect = !matches!(*status, ConnStatus::Connected | ConnStatus::Connecting) || client.is_none();
     if needs_connect && reconnect.since_attempt >= RETRY_SECS {
         reconnect.since_attempt = 0.0;
-        reconnect.named = false;
+        reconnect.joined = false;
         commands.remove_resource::<NetcodeClientTransport>();
         commands.remove_resource::<RenetClient>();
         match connect(&config, &channels) {
             Ok((client, transport)) => {
-                info!("connecting to {} as client {}", config.server_url, config.client_id);
+                info!("connecting to {} as client {}", config.server_label(), config.client_id);
                 commands.insert_resource(client);
                 commands.insert_resource(transport);
                 *status = ConnStatus::Connecting;
             }
             Err(err) => {
-                warn!("failed to connect to {}: {err}", config.server_url);
+                let err = if config.private_match { "private match unavailable".into() } else { err };
+                warn!("failed to connect to {}: {err}", config.server_label());
                 *status = ConnStatus::Disconnected(err);
             }
         }
@@ -144,24 +182,21 @@ fn now() -> Duration {
     }
 }
 
-/// Sends `SetName` once per connection, as soon as the server has spawned our player.
-fn send_name(
+/// Sends `JoinLobby` once per connection, as soon as the server has spawned our player.
+fn send_join(
     mut commands: Commands,
     config: Res<ClientConfig>,
     status: Res<ConnStatus>,
     mut reconnect: ResMut<Reconnect>,
     local: Query<&Player, With<LocalPlayer>>,
 ) {
-    if config.offline || reconnect.named || *status != ConnStatus::Connected {
+    if config.offline || reconnect.joined || *status != ConnStatus::Connected {
         return;
     }
     if local.single().is_ok() {
-        commands.client_trigger(SetName(config.name.clone()));
-        if config.spectate {
-            commands.client_trigger(WatchOnly);
-        }
-        reconnect.named = true;
-        info!("sent SetName({:?})", config.name);
+        commands.client_trigger(JoinLobby { name: config.name.clone(), is_bot: false, watch_only: config.spectate });
+        reconnect.joined = true;
+        info!("sent JoinLobby({:?})", config.name);
     }
 }
 

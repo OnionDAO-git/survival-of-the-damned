@@ -4,10 +4,16 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use sotd_shared::consts::{LOOP_RADIUS, MAP_HALF, RIVER_INNER, RIVER_OUTER};
+use sotd_shared::consts::{LOOP_RADIUS, MAP_HALF, MAX_CLIENTS, RIVER_INNER, RIVER_OUTER};
+use sotd_shared::esports::RELAY_COUNT;
 use sotd_shared::map::{Biome, biome_at, in_river};
+use sotd_shared::protocol::{EsportsInfo, RelayCore, RelayCoreState, RelayPort};
 
-use super::{ACCENT, HudCtx, HudSet, PANEL_EDGE, WHITE, ZONE, label, layer, set_text, set_visible};
+use super::{
+    ACCENT, AMBER, BroadcastRoster, DIM, HudCtx, HudSet, PANEL_EDGE, RED, WHITE, ZONE, broadcast_alive, label, layer, player_color,
+    set_text, set_visible,
+};
+use crate::common::{ClientConfig, SpectateTarget};
 
 /// Minimap side in logical pixels.
 const SIZE: f32 = 200.0;
@@ -26,6 +32,14 @@ struct ZoneRing;
 struct NextZoneRing;
 #[derive(Component)]
 struct PlayerMarker;
+#[derive(Component)]
+struct BroadcastDot(usize);
+#[derive(Component)]
+struct CoreMarker(usize);
+#[derive(Component)]
+struct PortMarker(usize);
+#[derive(Component)]
+struct BeaconMarker;
 #[derive(Component)]
 struct BiomeLabel;
 
@@ -93,7 +107,7 @@ fn ring_node(center: Vec2, radius: f32, width: f32) -> Node {
     }
 }
 
-fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, config: Res<ClientConfig>) {
     let image = images.add(background_image());
     let mid = Vec2::splat(SIZE * 0.5);
     let scale = SIZE / (2.0 * MAP_HALF);
@@ -134,6 +148,52 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 map.spawn((ring_node(mid, RIVER_OUTER * scale, 1.0), BorderColor::all(Color::srgba(0.55, 0.75, 1.0, 0.2))));
                 map.spawn((NextZoneRing, ring_node(mid, 0.0, 1.0), BorderColor::all(WHITE.with_alpha(0.85)), Visibility::Hidden));
                 map.spawn((ZoneRing, ring_node(mid, 0.0, 2.0), BorderColor::all(ZONE), Visibility::Hidden));
+                // Crownfall objective markers: diamonds for stealable cores, small squares for
+                // deposit ports, and a ring for the final beacon. They stay hidden unless the
+                // server has replicated esports entities.
+                for i in 0..RELAY_COUNT {
+                    map.spawn((
+                        CoreMarker(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: px(8),
+                            height: px(8),
+                            border: UiRect::all(px(1)),
+                            ..default()
+                        },
+                        UiTransform::from_rotation(Rot2::degrees(45.0)),
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(Color::BLACK.with_alpha(0.7)),
+                        Visibility::Hidden,
+                    ));
+                    map.spawn((
+                        PortMarker(i),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: px(6),
+                            height: px(6),
+                            border: UiRect::all(px(1)),
+                            border_radius: BorderRadius::all(px(1)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(Color::BLACK.with_alpha(0.7)),
+                        Visibility::Hidden,
+                    ));
+                }
+                map.spawn((
+                    BeaconMarker,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(11),
+                        height: px(11),
+                        border: UiRect::all(px(2)),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BorderColor::all(AMBER),
+                    Visibility::Hidden,
+                ));
                 // Player marker: rotating container with a heading tick and a dot.
                 map.spawn((
                     PlayerMarker,
@@ -168,6 +228,25 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                         BorderColor::all(Color::BLACK.with_alpha(0.7)),
                     ));
                 });
+                if config.broadcast {
+                    // Fixed pool: broadcast mode only, so the normal player minimap pays no cost.
+                    for i in 0..MAX_CLIENTS {
+                        map.spawn((
+                            BroadcastDot(i),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(5),
+                                height: px(5),
+                                border: UiRect::all(px(1)),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                            Visibility::Hidden,
+                        ));
+                    }
+                }
             });
             col.spawn((BiomeLabel, label("", 15.0, WHITE.with_alpha(0.9))));
         });
@@ -177,10 +256,56 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 #[allow(clippy::type_complexity)]
 fn update(
     ctx: Res<HudCtx>,
+    roster: Option<Res<BroadcastRoster>>,
+    spectate: Res<SpectateTarget>,
     mut root: Query<&mut Visibility, With<MinimapRoot>>,
     mut zone: Query<(&mut Node, &mut Visibility), (With<ZoneRing>, Without<NextZoneRing>, Without<PlayerMarker>, Without<MinimapRoot>)>,
     mut next: Query<(&mut Node, &mut Visibility), (With<NextZoneRing>, Without<ZoneRing>, Without<PlayerMarker>, Without<MinimapRoot>)>,
     mut marker: Query<(&mut Node, &mut UiTransform, &mut Visibility), (With<PlayerMarker>, Without<ZoneRing>, Without<NextZoneRing>, Without<MinimapRoot>)>,
+    mut dots: Query<
+        (&BroadcastDot, &mut Node, &mut BackgroundColor, &mut BorderColor, &mut Visibility),
+        (Without<ZoneRing>, Without<NextZoneRing>, Without<PlayerMarker>, Without<MinimapRoot>),
+    >,
+    cores: Query<&RelayCore>,
+    ports: Query<&RelayPort>,
+    esports_info: Query<&EsportsInfo>,
+    mut core_markers: Query<
+        (&CoreMarker, &mut Node, &mut BackgroundColor, &mut Visibility),
+        (
+            Without<ZoneRing>,
+            Without<NextZoneRing>,
+            Without<PlayerMarker>,
+            Without<MinimapRoot>,
+            Without<BroadcastDot>,
+            Without<PortMarker>,
+            Without<BeaconMarker>,
+        ),
+    >,
+    mut port_markers: Query<
+        (&PortMarker, &mut Node, &mut BackgroundColor, &mut Visibility),
+        (
+            Without<ZoneRing>,
+            Without<NextZoneRing>,
+            Without<PlayerMarker>,
+            Without<MinimapRoot>,
+            Without<BroadcastDot>,
+            Without<CoreMarker>,
+            Without<BeaconMarker>,
+        ),
+    >,
+    mut beacon_markers: Query<
+        (&mut Node, &mut BorderColor, &mut Visibility),
+        (
+            With<BeaconMarker>,
+            Without<ZoneRing>,
+            Without<NextZoneRing>,
+            Without<PlayerMarker>,
+            Without<MinimapRoot>,
+            Without<BroadcastDot>,
+            Without<CoreMarker>,
+            Without<PortMarker>,
+        ),
+    >,
     mut biome_label: Query<&mut Text, With<BiomeLabel>>,
 ) {
     let visible = ctx.phase.is_some();
@@ -217,14 +342,93 @@ fn update(
             place(&mut node, z.next_center, z.next_radius);
         }
     }
+    let broadcast = roster.is_some();
     for (mut node, mut tf, mut vis) in &mut marker {
-        set_visible(&mut vis, ctx.view_pos.is_some());
+        set_visible(&mut vis, ctx.view_pos.is_some() && !broadcast);
         if let Some((pos, yaw)) = ctx.view_pos {
             let c = world_to_map(Vec2::new(pos.x, pos.z));
             node.left = px(c.x - 8.0);
             node.top = px(c.y - 8.0);
             // yaw rotates -Z (map up) toward -X (map left): counter-clockwise on screen.
             tf.rotation = Rot2::radians(-yaw);
+        }
+    }
+    if let Some(roster) = roster.as_deref() {
+        for (dot, mut node, mut bg, mut border, mut vis) in &mut dots {
+            let entry = roster.players.get(dot.0).filter(|p| broadcast_alive(p.state) && p.pos.is_some());
+            set_visible(&mut vis, entry.is_some());
+            let Some(p) = entry else { continue };
+            let Some(pos) = p.pos else { continue };
+            let focused = Some(p.entity) == spectate.0;
+            let diameter = if focused { 9.0 } else { 5.0 };
+            let c = world_to_map(Vec2::new(pos.x, pos.z));
+            let (left, top) = (px(c.x - diameter * 0.5), px(c.y - diameter * 0.5));
+            if node.left != left || node.top != top {
+                node.left = left;
+                node.top = top;
+            }
+            let size = px(diameter);
+            if node.width != size {
+                node.width = size;
+                node.height = size;
+            }
+            let color = player_color(p.client_id);
+            if bg.0 != color {
+                bg.0 = color;
+            }
+            let edge = BorderColor::all(if focused { WHITE } else { Color::BLACK.with_alpha(0.65) });
+            if *border != edge {
+                *border = edge;
+            }
+        }
+    }
+    let esports_active = ctx.in_progress() && esports_info.iter().next().is_some();
+    let relays_unlocked = esports_info.iter().next().is_some_and(|info| info.relays_unlocked);
+    let mut core_states: Vec<RelayCore> = cores.iter().copied().collect();
+    core_states.sort_by_key(|core| core.id);
+    for (marker, mut node, mut bg, mut vis) in &mut core_markers {
+        let core = esports_active.then(|| core_states.get(marker.0)).flatten().copied();
+        set_visible(&mut vis, core.is_some());
+        let Some(core) = core else { continue };
+        let c = world_to_map(Vec2::new(core.pos.x, core.pos.z));
+        let diameter = if core.state == RelayCoreState::Carried { 10.0 } else { 8.0 };
+        node.left = px(c.x - diameter * 0.5);
+        node.top = px(c.y - diameter * 0.5);
+        let size = px(diameter);
+        if node.width != size {
+            node.width = size;
+            node.height = size;
+        }
+        bg.0 = match core.state {
+            RelayCoreState::Vault if !relays_unlocked => DIM.with_alpha(0.45),
+            RelayCoreState::Vault => ACCENT,
+            RelayCoreState::Carried => AMBER,
+            RelayCoreState::Dropped => RED,
+            RelayCoreState::Deposited => ZONE,
+        };
+    }
+    let mut port_positions: Vec<Vec3> = ports.iter().map(|port| port.pos).collect();
+    port_positions.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal)));
+    for (marker, mut node, mut bg, mut vis) in &mut port_markers {
+        let pos = esports_active.then(|| port_positions.get(marker.0)).flatten().copied();
+        set_visible(&mut vis, pos.is_some());
+        let Some(pos) = pos else { continue };
+        let c = world_to_map(Vec2::new(pos.x, pos.z));
+        node.left = px(c.x - 3.0);
+        node.top = px(c.y - 3.0);
+        bg.0 = if relays_unlocked { AMBER } else { DIM.with_alpha(0.45) };
+    }
+    let beacon = esports_info.iter().next().filter(|info| esports_active && (info.beacon_active || info.beacon_claimed_by.is_some()));
+    for (mut node, mut border, mut vis) in &mut beacon_markers {
+        set_visible(&mut vis, beacon.is_some());
+        let Some(info) = beacon else { continue };
+        let c = world_to_map(Vec2::new(info.beacon_pos.x, info.beacon_pos.z));
+        node.left = px(c.x - 5.5);
+        node.top = px(c.y - 5.5);
+        let color = if info.beacon_claimed_by.is_some() { ZONE } else { AMBER };
+        let edge = BorderColor::all(color);
+        if *border != edge {
+            *border = edge;
         }
     }
     let biome = ctx.view_pos.map(|(p, _)| biome_name(biome_at(Vec2::new(p.x, p.z)))).unwrap_or("");

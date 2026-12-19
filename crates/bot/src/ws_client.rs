@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 
 pub struct NativeWsClientSocket {
     server_address: SocketAddr,
-    has_tls: bool,
+    encrypted_netcode: bool,
     connect_req_sender: mpsc::UnboundedSender<Vec<u8>>,
     incoming_receiver: crossbeam::channel::Receiver<Vec<u8>>,
     outgoing_sender: mpsc::UnboundedSender<Vec<u8>>,
@@ -59,11 +59,15 @@ pub fn resolve_server_addr(server_url: &str) -> std::io::Result<SocketAddr> {
 impl NativeWsClientSocket {
     /// `server_url` like `ws://127.0.0.1:5001`. `handle` is a tokio runtime handle that outlives the socket.
     pub fn new(server_url: &str, handle: tokio::runtime::Handle) -> Result<Self, anyhow::Error> {
-    let has_tls = server_url.starts_with("wss://");
+        let has_tls = server_url.starts_with("wss://");
         if !has_tls && !server_url.starts_with("ws://") {
             return Err(std::io::Error::other("url must start with ws:// or wss://").into());
         }
         let server_address = resolve_server_addr(server_url)?;
+        // A local worker bypasses the TLS proxy but must use the same netcode
+        // packet mode as the server's public wss clients.
+        let encrypted_netcode = has_tls
+            || (server_address.ip().is_loopback() && std::env::var("SOTD_BOT_TLS_PROXY").as_deref() == Ok("1"));
 
         let (connect_req_sender, mut connect_req_receiver) = mpsc::unbounded_channel::<Vec<u8>>();
         let (incoming_sender, incoming_receiver) = crossbeam::channel::bounded::<Vec<u8>>(1024);
@@ -124,7 +128,7 @@ impl NativeWsClientSocket {
 
         Ok(Self {
             server_address,
-            has_tls,
+            encrypted_netcode,
             connect_req_sender,
             incoming_receiver,
             outgoing_sender,
@@ -152,7 +156,7 @@ impl Drop for NativeWsClientSocket {
 
 impl ClientSocket for NativeWsClientSocket {
     fn is_encrypted(&self) -> bool {
-        self.has_tls
+        self.encrypted_netcode
     }
     fn is_reliable(&self) -> bool {
         true
