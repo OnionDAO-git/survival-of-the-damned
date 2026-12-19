@@ -69,7 +69,7 @@ struct Toast {
 #[derive(Component, Clone, Copy)]
 struct ToastPart(Color);
 
-fn spawn(mut commands: Commands) {
+fn spawn(mut commands: Commands, config: Res<ClientConfig>) {
     commands.spawn(layer("HUD esports", 9)).with_children(|l| {
         // Eclipse/Night pressure tint, click-through and below the interactive HUD layers.
         l.spawn((
@@ -83,7 +83,7 @@ fn spawn(mut commands: Commands) {
             EsportsStatusRoot,
             Node {
                 position_type: PositionType::Absolute,
-                top: px(58),
+                top: px(96),
                 width: percent(100),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
@@ -154,7 +154,7 @@ fn spawn(mut commands: Commands) {
             ScoreRoot,
             panel(Node {
                 position_type: PositionType::Absolute,
-                right: px(16),
+                right: px(if config.broadcast { 458 } else { 16 }),
                 top: px(184),
                 width: px(178),
                 padding: UiRect::axes(px(10), px(8)),
