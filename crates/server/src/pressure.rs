@@ -16,6 +16,7 @@ pub(super) struct Pressure {
     noise: VecDeque<(Entity, Noise)>,
     unsent: usize,
     hunts: BTreeMap<Team, Hunt>,
+    endgame_announced: bool,
 }
 struct Hunt {
     entity: Entity,
@@ -114,6 +115,25 @@ pub(super) fn tick(world: &mut World) {
         world.entity_mut(info).insert(phase);
         info!("pressure eclipse {phase:?} (pacing clock {paced:.1}s)");
     }
+    let phase4_started = endgame_started(
+        world.resource::<MatchState>().last_zone_phase,
+        esports::BEACON_PHASE,
+    );
+    let announce_endgame = {
+        let mut pressure = world.resource_mut::<Pressure>();
+        if phase4_started && !pressure.endgame_announced {
+            pressure.endgame_announced = true;
+            true
+        } else {
+            false
+        }
+    };
+    if announce_endgame {
+        world.commands().server_trigger(ToClients {
+            targets: SendTargets::All,
+            message: EndgameStarted,
+        });
+    }
     world.resource_scope(|world, mut p: Mut<Pressure>| {
         p.active = true;
         p.objectives.extend(
@@ -203,17 +223,28 @@ fn evaluate(world: &mut World, p: &mut Pressure, t: f32, phase: Eclipse, paced: 
             info!("pressure {key:?}: {previous:?} -> {stage:?}");
         }
         let ping = trail.ping_due(t);
+        let global = stage == Stage::Exposed;
+        let uncertainty_radius = if global {
+            TIGHT_FUZZ_RADIUS
+        } else {
+            FUZZ_RADIUS
+        };
         for &(client, person, own, watch) in &listeners {
             if (own == key && !watch || watch && stage >= Stage::Hunted) && stage != Stage::Clear {
                 deliveries.insert((client, key), stage);
             }
-            if ping && (watch || own != key && in_range(center, person.pos.xz(), PING_RANGE)) {
+            if ping
+                && (watch
+                    || own != key
+                        && (global || in_range(center, person.pos.xz(), PING_RANGE)))
+            {
                 world.commands().server_trigger(ToClients {
                     targets: target(client),
                     message: ExposurePing {
                         team: key,
-                        center: fuzz(center),
+                        center: fuzz_with_radius(center, uncertainty_radius),
                         at: t,
+                        uncertainty_radius,
                     },
                 });
             }

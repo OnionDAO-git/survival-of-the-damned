@@ -13,6 +13,7 @@ pub const DAMAGE: f32 = 50.;
 pub const PING_INTERVAL: f32 = 15.;
 pub const PING_RANGE: f32 = 120.;
 pub const FUZZ_RADIUS: f32 = 15.;
+pub const TIGHT_FUZZ_RADIUS: f32 = 5.;
 pub const NOISE_LIFE: f32 = 10.;
 pub const HUNT_AT: f32 = 75.;
 pub const PING_AT: f32 = 105.;
@@ -41,6 +42,10 @@ pub fn eclipse(esports: bool, paced: f32) -> Eclipse {
 }
 pub fn evaluating(esports: bool, paced: f32) -> bool {
     esports && paced >= START
+}
+
+pub const fn endgame_started(zone_phase: u8, beacon_phase: u8) -> bool {
+    zone_phase >= beacon_phase
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -82,6 +87,7 @@ pub struct ExposurePing {
     pub center: Vec2,
     pub team: Team,
     pub at: f32,
+    pub uncertainty_radius: f32,
 }
 
 /// Many-to-one cell (not a reversible random offset from the exact centroid).
@@ -90,6 +96,15 @@ pub fn fuzz(p: Vec2) -> Vec2 {
     let center = cell + Vec2::splat(8.);
     if center.distance_squared(p) < 1. {
         center + Vec2::X * 2.
+    } else {
+        center
+    }
+}
+pub fn fuzz_with_radius(p: Vec2, radius: f32) -> Vec2 {
+    let cell_size = radius * 1.2;
+    let center = (p / cell_size).floor() * cell_size + Vec2::splat(cell_size * 0.5);
+    if center.distance_squared(p) < 1. {
+        center + Vec2::X * 0.5
     } else {
         center
     }
@@ -151,6 +166,7 @@ pub struct Trail {
     last_combat: Option<f32>,
     pub stage: Stage,
     last_ping: Option<f32>,
+    last_ping_stage: Option<Stage>,
 }
 impl Trail {
     pub fn sample(&mut self, t: f32, pos: Vec2, dealt: f32, hit: bool, objective: bool, eclipse: Eclipse) {
@@ -212,6 +228,7 @@ impl Trail {
         {
             self.stage = Stage::Clear;
             self.last_ping = None;
+            self.last_ping_stage = None;
             self.idle_from = t;
         }
         if objective || displaced && moved || dealt > 0. && active_window {
@@ -222,8 +239,16 @@ impl Trail {
         }
     }
     pub fn ping_due(&mut self, t: f32) -> bool {
-        if self.stage == Stage::Exposed && self.last_ping.is_none_or(|last| t - last >= PING_INTERVAL) {
+        if self.stage < Stage::Hunted {
+            self.last_ping = None;
+            self.last_ping_stage = None;
+            return false;
+        }
+        if self.last_ping_stage != Some(self.stage)
+            || self.last_ping.is_none_or(|last| t - last >= PING_INTERVAL)
+        {
             self.last_ping = Some(t);
+            self.last_ping_stage = Some(self.stage);
             true
         } else {
             false
@@ -263,6 +288,8 @@ mod tests {
                 Eclipse::Night
             ]
         );
+        assert!(!endgame_started(3, 4));
+        assert!(endgame_started(4, 4));
     }
     #[test]
     fn contact_hysteresis_and_ping_cadence() {
@@ -270,7 +297,7 @@ mod tests {
         for i in 0..=240 {
             let t = i as f32 * SAMPLE;
             trail.sample(t, Vec2::ZERO, 0., false, false, Eclipse::Day);
-            assert_eq!(trail.ping_due(t), t == 105. || t == 120.);
+            assert_eq!(trail.ping_due(t), [75., 90., 105., 120.].contains(&t));
         }
         for i in 0..=20 {
             trail.sample(121. + i as f32 * SAMPLE, Vec2::ZERO, 0., true, false, Eclipse::Day);
@@ -324,6 +351,11 @@ mod tests {
         for i in -300..300 {
             let p = Vec2::splat(i as f32);
             assert!((1.0..=FUZZ_RADIUS).contains(&p.distance(fuzz(p))));
+        }
+        for i in -300..300 {
+            let p = Vec2::splat(i as f32);
+            assert!(p.distance(fuzz_with_radius(p, FUZZ_RADIUS)) <= FUZZ_RADIUS);
+            assert!(p.distance(fuzz_with_radius(p, TIGHT_FUZZ_RADIUS)) <= TIGHT_FUZZ_RADIUS);
         }
     }
 

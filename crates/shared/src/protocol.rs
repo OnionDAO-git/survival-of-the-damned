@@ -339,6 +339,9 @@ pub struct EsportsMatchResult {
     pub objective_points: f32,
 }
 
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EndgameStarted;
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
@@ -384,6 +387,7 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<crate::pressure::ScentStatus>(Channel::Ordered)
             .add_server_event::<crate::pressure::ExposurePing>(Channel::Ordered)
             .add_server_event::<crate::pressure::NoiseBatch>(Channel::Unreliable)
+            .add_server_event::<EndgameStarted>(Channel::Ordered)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
         crate::utility::register(app);
         crate::throwables::register(app);
