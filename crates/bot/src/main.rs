@@ -33,6 +33,10 @@ use sotd_shared::{
 };
 use ws_client::NativeWsClientSocket;
 
+const REVIVE_SEARCH_RANGE: f32 = 25.0;
+const REVIVE_THREAT_RANGE: f32 = 20.0;
+const REVIVE_INTERACTION_RANGE: f32 = PICKUP_RANGE * 0.8;
+
 fn main() {
     let mut count = 1usize;
     let mut server = "ws://127.0.0.1:5001".to_string();
@@ -279,6 +283,13 @@ fn bot_tick(world: &mut World) {
             .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
             .collect()
     };
+    let downed: Vec<(u64, Option<u8>, Vec3)> = {
+        let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
+        q.iter(world)
+            .filter(|(p, _, s, _)| p.client_id != my_id && **s == PlayerState::Downed)
+            .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
+            .collect()
+    };
     let loot: Vec<Vec3> = {
         let mut q: QueryState<&LootItem> = world.query();
         q.iter(world).map(|l| l.pos).collect()
@@ -295,6 +306,33 @@ fn bot_tick(world: &mut World) {
     // Competitive snapshots. Cheap no-ops in standard modes: the server only spawns these
     // entities in esports matches, and the queries are empty.
     let squads_enabled = squad_cap > 0;
+    let revive_target = if state == PlayerState::Alive && squads_enabled {
+        my_squad.and_then(|mine| {
+            downed
+                .iter()
+                .filter(|(_, squad, _)| *squad == Some(mine))
+                .filter_map(|&(client_id, _, target_pos)| {
+                    let distance = pos.distance(target_pos);
+                    if distance > REVIVE_SEARCH_RANGE {
+                        return None;
+                    }
+                    let threatened = others.iter().any(|(_, enemy_squad, enemy_pos)| {
+                        hostile(squads_enabled, my_squad, *enemy_squad)
+                            && (enemy_pos.distance(pos) <= REVIVE_THREAT_RANGE
+                                || enemy_pos.distance(target_pos) <= REVIVE_THREAT_RANGE)
+                    });
+                    (!threatened).then_some((distance, client_id, target_pos))
+                })
+                .min_by(|a, b| {
+                    a.0.partial_cmp(&b.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.1.cmp(&b.1))
+                })
+                .map(|(_, client_id, target_pos)| (client_id, target_pos))
+        })
+    } else {
+        None
+    };
     let relays_unlocked = squads_enabled && {
         let mut q: QueryState<&EsportsInfo> = world.query();
         q.iter(world).next().map(|e| e.relays_unlocked).unwrap_or(false)
@@ -328,6 +366,7 @@ fn bot_tick(world: &mut World) {
     let mut want_pickup = false;
     let mut want_medkit = false;
     let mut jump = false;
+    let mut interact = false;
 
     let xz = Vec2::new(pos.x, pos.z);
 
@@ -361,6 +400,38 @@ fn bot_tick(world: &mut World) {
                 new_yaw = yaw_toward(xz, target);
             }
             move_dir = Vec2::new(0.0, 1.0);
+        }
+        PlayerState::Downed => {
+            if squads_enabled
+                && let Some(mine) = my_squad
+                && let Some((_, _, target_pos)) = others
+                    .iter()
+                    .filter(|(_, squad, _)| *squad == Some(mine))
+                    .min_by(|a, b| {
+                        pos.distance(a.2)
+                            .partial_cmp(&pos.distance(b.2))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(&b.0))
+                    })
+            {
+                let target_xz = Vec2::new(target_pos.x, target_pos.z);
+                if pos.distance(*target_pos) > REVIVE_INTERACTION_RANGE {
+                    new_yaw = yaw_toward(xz, target_xz);
+                    move_dir = Vec2::Y;
+
+                    let eye = pos + Vec3::Y * EYE_HEIGHT;
+                    let fwd = Vec3::new(-new_yaw.sin(), 0.0, -new_yaw.cos());
+                    if raycast_world(map, eye, fwd, 3.0).is_some() {
+                        let left = new_yaw + 0.8;
+                        let lfwd = Vec3::new(-left.sin(), 0.0, -left.cos());
+                        new_yaw = if raycast_world(map, eye, lfwd, 3.0).is_none() {
+                            left
+                        } else {
+                            new_yaw - 1.6
+                        };
+                    }
+                }
+            }
         }
         PlayerState::Alive => {
             // Acquire nearest visible enemy within 60m. Squadmates are excluded before any
@@ -446,7 +517,17 @@ fn bot_tick(world: &mut World) {
                 }
             }
 
-            if let Some((aim, dist)) = target {
+            if let Some((_, ally_pos)) = revive_target {
+                let ally_xz = Vec2::new(ally_pos.x, ally_pos.z);
+                new_yaw = yaw_toward(xz, ally_xz);
+                new_pitch = 0.0;
+                if pos.distance(ally_pos) <= REVIVE_INTERACTION_RANGE {
+                    interact = true;
+                } else {
+                    move_dir = Vec2::Y;
+                    sprint = pos.distance(ally_pos) > 10.0;
+                }
+            } else if let Some((aim, dist)) = target {
                 let dir = (aim - eye).normalize_or_zero();
                 new_yaw = dir_yaw(dir);
                 new_pitch = dir.y.asin();
@@ -527,7 +608,7 @@ fn bot_tick(world: &mut World) {
             // Pickup. Besides loot, objective runners prods cores and carriers prod ports:
             // extraction/deposit channels are keyed off the interact event. Never fires for
             // objectives in standard modes (objective is always None there).
-            if now - world.resource::<BotState>().last_pickup_try > 0.5 {
+            if revive_target.is_none() && now - world.resource::<BotState>().last_pickup_try > 0.5 {
                 let near_objective = matches!(objective, Some(Objective::Core(t) | Objective::Port(t)) if xz.distance(t) < PICKUP_RANGE * 1.5);
                 if near_objective || loot.iter().any(|l| l.distance(pos) < PICKUP_RANGE * 0.9) {
                     want_pickup = true;
@@ -535,7 +616,11 @@ fn bot_tick(world: &mut World) {
                 }
             }
             // Medkit.
-            if hp < 55.0 && loadout.medkits > 0 && now - world.resource::<BotState>().last_medkit_try > 4.5 {
+            if revive_target.is_none()
+                && hp < 55.0
+                && loadout.medkits > 0
+                && now - world.resource::<BotState>().last_medkit_try > 4.5
+            {
                 want_medkit = true;
                 world.resource_mut::<BotState>().last_medkit_try = now;
             }
@@ -550,23 +635,25 @@ fn bot_tick(world: &mut World) {
         bs.seq = bs.seq.wrapping_add(1);
         bs.seq
     };
-    let input = PlayerInput { seq, move_dir, yaw: new_yaw, pitch: new_pitch, sprint, jump };
+    let input = PlayerInput { seq, move_dir, yaw: new_yaw, pitch: new_pitch, sprint, jump, interact };
     let connected = world.resource::<RenetClient>().is_connected();
     if !connected {
         return;
     }
     world.commands().client_trigger(input);
-    if let Some(fire) = fire_cmd {
-        world.commands().client_trigger(fire);
-    }
-    if want_reload {
-        world.commands().client_trigger(Reload);
-    }
-    if want_pickup {
-        world.commands().client_trigger(Pickup);
-    }
-    if want_medkit {
-        world.commands().client_trigger(UseMedkit);
+    if state == PlayerState::Alive {
+        if let Some(fire) = fire_cmd {
+            world.commands().client_trigger(fire);
+        }
+        if want_reload {
+            world.commands().client_trigger(Reload);
+        }
+        if want_pickup {
+            world.commands().client_trigger(Pickup);
+        }
+        if want_medkit {
+            world.commands().client_trigger(UseMedkit);
+        }
     }
     // Switch to slot 0 by default; if it is empty but slot 1 has a weapon, switch.
     if matches!(state, PlayerState::Alive) && loadout.slots[0].is_none() && loadout.slots[1].is_some() && loadout.active != 1 {
