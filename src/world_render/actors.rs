@@ -20,10 +20,10 @@ pub struct PlayerVisuals {
 }
 
 #[derive(Component)]
-struct DownedMaterial(Handle<StandardMaterial>);
+pub(super) struct DownedMaterial(Handle<StandardMaterial>);
 
 #[derive(Component)]
-struct DownedMarkerPart;
+pub(super) struct DownedMarkerPart;
 
 #[derive(Component, Default)]
 pub struct Stride {
@@ -150,7 +150,7 @@ pub fn update_squad_downed_markers(
     }
 }
 
-pub fn update_downed_materials(
+pub(super) fn update_downed_materials(
     mut commands: Commands,
     players: Query<(Entity, Ref<PlayerState>), With<Player>>,
     parents: Query<&ChildOf>,
