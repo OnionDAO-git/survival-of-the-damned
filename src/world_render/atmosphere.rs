@@ -122,6 +122,8 @@ pub fn configure_camera(mut commands: Commands, cams: Query<Entity, (With<MainCa
 #[allow(clippy::too_many_arguments)]
 pub fn update_atmosphere(
     time: Res<Time>,
+    eclipse: Query<&sotd_shared::pressure::Eclipse>,
+    mut darkness: Local<f32>,
     mut state: ResMut<AtmosState>,
     mut cams: Query<(&GlobalTransform, &mut DistanceFog), With<MainCamera>>,
     mut sky: Query<&mut Transform, With<SkyDome>>,
@@ -142,7 +144,8 @@ pub fn update_atmosphere(
             Some(t) => t.lerp(&a, 1.0 / (k as f32 + 1.0)),
         });
     }
-    let Some(target) = target else { return };
+    let Some(mut target) = target else { return };
+    super::pressure::shade(&mut target, eclipse.single().ok().copied().unwrap_or_default(), &mut darkness, time.delta_secs());
     let t = 1.0 - (-time.delta_secs() * 1.2).exp();
     let cur = state.current.lerp(&target, t);
     state.current = cur;

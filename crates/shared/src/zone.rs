@@ -14,13 +14,27 @@ pub struct ZonePhaseDef {
     pub dps: f32,
 }
 
+/// Storm pulse interval in seconds. Each round escalates: 5 -> 10 (+5) -> 20 (+10) -> 30 (+10) -> 40 (+10) HP per pulse.
+pub const STORM_PULSE_SECS: f32 = 4.0;
+
 pub const ZONE_PHASES: [ZonePhaseDef; 5] = [
-    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 220.0, dps: 1.0 },
-    ZonePhaseDef { wait: 45.0, shrink: 40.0, end_radius: 120.0, dps: 2.0 },
-    ZonePhaseDef { wait: 40.0, shrink: 35.0, end_radius: 60.0, dps: 4.0 },
-    ZonePhaseDef { wait: 30.0, shrink: 30.0, end_radius: 25.0, dps: 8.0 },
-    ZonePhaseDef { wait: 20.0, shrink: 25.0, end_radius: 0.0, dps: 15.0 },
+    ZonePhaseDef { wait: 60.0, shrink: 45.0, end_radius: 220.0, dps: 5.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 45.0, shrink: 40.0, end_radius: 120.0, dps: 10.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 40.0, shrink: 35.0, end_radius: 60.0, dps: 20.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 30.0, shrink: 30.0, end_radius: 25.0, dps: 30.0 / STORM_PULSE_SECS },
+    ZonePhaseDef { wait: 20.0, shrink: 25.0, end_radius: 0.0, dps: 40.0 / STORM_PULSE_SECS },
 ];
+
+/// HP taken per 4-second storm pulse for a given 0-based zone phase.
+pub const fn storm_pulse_hp(phase: u8) -> u16 {
+    match phase {
+        0 => 5,
+        1 => 10,
+        2 => 20,
+        3 => 30,
+        _ => 40,
+    }
+}
 
 /// Authoritative zone state (server). Phase `i` = waiting then shrinking from (center, radius)
 /// to (next_center, next_radius). After the last phase `finished()` is true and radius == 0.

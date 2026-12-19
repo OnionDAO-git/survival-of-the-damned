@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use sotd_shared::{
     esports::{BEACON_CONTROL_TARGET, FinalArena, RELAY_COUNT, SQUAD_COUNT},
-    protocol::ZoneInfo,
+    protocol::{RelayCoreState, ZoneInfo},
     zone::ZoneState,
 };
 
@@ -60,9 +60,10 @@ impl ZoneModel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum ChannelKind {
-    Extract,
+    Extract(RelayCoreState),
+    Handoff { donor: Entity, donor_damage_at: f32 },
     Deposit,
 }
 
@@ -135,6 +136,7 @@ pub struct EsportsRuntime {
     pub beacon_announced: bool,
     pub relays_unlocked: bool,
     pub dropped_at: [Option<f32>; RELAY_COUNT],
+    pub outside_since: [Option<f32>; RELAY_COUNT],
     pub channels: Vec<RelayChannel>,
 }
 
@@ -153,6 +155,7 @@ impl Default for EsportsRuntime {
             beacon_announced: false,
             relays_unlocked: false,
             dropped_at: [None; RELAY_COUNT],
+            outside_since: [None; RELAY_COUNT],
             channels: Vec::new(),
         }
     }

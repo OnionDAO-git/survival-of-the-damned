@@ -239,7 +239,11 @@
 #rooms .rules { grid-area: 1 / 2 / 3 }
 #rooms #settings { border: 0; padding: 0; margin: 0; min-width: 0 }
 #rooms #settings:disabled * { opacity: 1; cursor: default }
+#rooms #seat-controls { display: grid; gap: 6px; margin-bottom: 12px }
+#rooms #seat-controls select, #rooms #join-role { min-width: 0; max-width: 100% }
+#rooms #players { max-height: 62vh }
 #rooms #settings label { flex: 1; font-weight: 650 }
+#rooms #difficulty { width: min(160px, 50%) }
 #rooms #modes button { flex: 1 }
 #rooms #modes [aria-pressed=true] { color: #06151d; background: var(--mint) }
 #rooms p { margin: 0 0 4px; color: var(--muted); font-size: 14px }
@@ -270,6 +274,6 @@
     #rooms .roster, #rooms .rules { padding: 12px }
     #rooms #players { flex: auto; max-height: 160px }
     #rooms li strong { max-width: 46%; white-space: normal; text-align: right; text-wrap: balance }
-    #rooms #lobby button:not(.primary) { font-size: 16px; padding: 6px }
+    #rooms #lobby button:not(.primary), #rooms #difficulty { font-size: 16px; padding: 6px }
     #rooms .secondary button { font-size: 16px; padding: 6px }
 }

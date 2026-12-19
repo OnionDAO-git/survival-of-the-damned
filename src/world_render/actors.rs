@@ -104,12 +104,15 @@ pub fn on_player_added(add: On<Add<Player>>, mut commands: Commands, players: Qu
 /// Follow the smoothed horizontal displacement; never modify the net-driven parent.
 pub fn animate_survivors(
     time: Res<Time>,
-    players: Query<(&Transform, &PlayerState), With<Player>>,
-    mut bodies: Query<(&ChildOf, &mut Stride, &mut Transform), Without<Player>>,
+    view: Res<crate::common::LocalView>,
+    players: Query<(&Transform, &PlayerState, Has<crate::common::LocalPlayer>), With<Player>>,
+    mut bodies: Query<(&ChildOf, &mut Stride, &mut Transform, &mut Visibility), Without<Player>>,
 ) {
     let dt = time.delta_secs().clamp(0.0001, 0.1);
-    for (parent, mut stride, mut body) in &mut bodies {
-        let Ok((player, state)) = players.get(parent.parent()) else { continue };
+    for (parent, mut stride, mut body, mut vis) in &mut bodies {
+        let Ok((player, state, is_local)) = players.get(parent.parent()) else { continue };
+        let hide_fp = is_local && view.first_person && *state == PlayerState::Alive;
+        vis.set_if_neq(if hide_fp { Visibility::Hidden } else { Visibility::Inherited });
 
         let pos = player.translation.xz();
         let distance = stride.last.replace(pos).map_or(0.0, |last| pos.distance(last));

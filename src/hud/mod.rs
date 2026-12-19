@@ -11,10 +11,13 @@
 mod broadcast;
 mod crosshair;
 mod demo;
+mod draft;
+mod series;
 mod esports;
 mod feed;
 mod lobby;
 mod minimap;
+mod pressure;
 mod overlays;
 mod status;
 
@@ -131,8 +134,11 @@ impl Plugin for HudPlugin {
         crosshair::build(app);
         status::build(app);
         esports::build(app);
+        draft::build(app);
+        series::build(app);
         feed::build(app);
         minimap::build(app);
+        pressure::build(app);
         overlays::build(app);
         if app.world().get_resource::<ClientConfig>().is_some_and(|config| config.broadcast) {
             app.init_resource::<BroadcastRoster>().add_systems(
@@ -204,6 +210,7 @@ fn gather_ctx(
     }
     if let Some(info) = match_info.iter().next() {
         c.phase = Some(info.phase.clone());
+        // A culled enemy despawns locally without dying. Never derive this from the player query.
         c.alive = info.alive;
         c.total = info.total;
     }

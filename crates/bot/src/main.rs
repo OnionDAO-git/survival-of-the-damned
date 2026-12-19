@@ -10,7 +10,10 @@
 //!                 sending inputs; intended for broadcast/spectator validation. Watch-only
 //!                 players never enter the Lobby state server-side, so they do not count
 //!                 toward `min_players`.
+//!   `--difficulty easy|medium|hard|mixed`  combat profile (default medium). `mixed`
+//!                 resolves per bot index: idx % 3 -> easy, medium, hard.
 
+mod difficulty;
 mod ws_client;
 
 use std::{net::SocketAddr, time::SystemTime};
@@ -31,12 +34,13 @@ use sotd_shared::{
     rng::SplitMix64,
     weapons::WeaponKind,
 };
+use difficulty::{Difficulty, Engagement};
 use ws_client::NativeWsClientSocket;
 
 fn main() {
     let mut count = 1usize;
     let mut server = "ws://127.0.0.1:5001".to_string();
-    let mut cfg = BotCfg { squads: 0, spectate: false, debug: std::env::var("SOTD_BOT_DEBUG").as_deref() == Ok("1") };
+    let mut cfg = BotCfg { squads: 0, spectate: false, debug: std::env::var("SOTD_BOT_DEBUG").as_deref() == Ok("1"), difficulty: Difficulty::Medium };
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -56,6 +60,17 @@ fn main() {
             "--spectate" => {
                 cfg.spectate = true;
                 i += 1;
+            }
+            "--difficulty" => {
+                let parsed = args.get(i + 1).filter(|v| !v.starts_with("--")).and_then(|v| Difficulty::parse(v));
+                match parsed {
+                    Some(d) => cfg.difficulty = d,
+                    None => {
+                        eprintln!("sotd-bot: --difficulty requires one of easy|medium|hard|mixed");
+                        std::process::exit(2);
+                    }
+                }
+                i += 2;
             }
             _ => i += 1,
         }
@@ -118,15 +133,34 @@ fn run_bot(server_url: &str, idx: usize, cfg: BotCfg) {
         squad_logged: false,
         obj_progress_log: 0.0,
         esports_snap_log: 0.0,
+        stuck_ref_pos: Vec2::ZERO,
+        stuck_ref_time: 0.0,
+        stuck_until: 0.0,
+        stuck_sign: 1.0,
+        engagement: Engagement::default(),
     })
     .insert_resource(BotNetSetup { server_url: server_url.to_string(), client_id, runtime })
     .insert_resource(cfg)
     .add_systems(Startup, connect)
+    .add_systems(FixedUpdate, pick_draft_gate)
     .add_systems(FixedUpdate, bot_tick);
     if std::env::var_os("SOTD_BOT_TLS_PROXY").is_some() || std::env::var("SOTD_PRIVATE").as_deref() == Ok("1") {
         app.add_systems(Update, exit_private_worker);
     }
     app.run();
+}
+
+fn pick_draft_gate(board: Query<&sotd_shared::draft_series::DraftBoard>, bot: Res<BotState>,
+    mut commands: Commands, mut sent: Local<Option<u64>>) {
+    let Ok(b) = board.single() else { return };
+    let Some(squad) = b.current() else { return };
+    if *sent == Some(b.round) || b.captains[squad as usize] != Some(bot.client_id) { return; }
+    // Stable across network timing and random client ids.
+    let preferred = (b.round.wrapping_mul(7) + squad as u64 * 11) as u8 % 16;
+    if let Some(gate) = (0..16).map(|i| (preferred+i)%16).find(|&g| b.free(g)) {
+        commands.client_trigger(sotd_shared::draft_series::PickGate { round: b.round, gate });
+        *sent = Some(b.round);
+    }
 }
 
 // The parent server owns the other end of the socket. Renet reports its closure
@@ -164,6 +198,8 @@ struct BotCfg {
     spectate: bool,
     /// `SOTD_BOT_DEBUG=1`: print squad/objective role transitions for e2e verification.
     debug: bool,
+    /// Combat difficulty profile (`--difficulty`); `Mixed` is resolved per bot index.
+    difficulty: Difficulty,
 }
 
 #[derive(Resource)]
@@ -190,6 +226,16 @@ struct BotState {
     obj_progress_log: f32,
     /// Debug aid: clock time of the last periodic esports snapshot heartbeat line.
     esports_snap_log: f32,
+    /// Stuck recovery: position/time reference for the detection window. While the bot is
+    /// trying to move but covers < 1m in a window, an evasive heading is held until
+    /// `stuck_until`, steering steadily to `stuck_sign`'s side so repeated traps slide the
+    /// bot along the wall in one consistent direction instead of ping-ponging.
+    stuck_ref_pos: Vec2,
+    stuck_ref_time: f32,
+    stuck_until: f32,
+    stuck_sign: f32,
+    /// Aim/engagement state driven by the difficulty profile.
+    engagement: Engagement,
 }
 
 fn connect(mut commands: Commands, setup: Res<BotNetSetup>, channels: Res<RepliconChannels>) {
@@ -265,7 +311,9 @@ fn bot_tick(world: &mut World) {
         world.resource_mut::<BotState>().name_sent = true;
         let idx = world.resource::<BotState>().idx;
         let name = if spectate { format!("Spectator {:02}", idx + 1) } else { format!("Bot {:02}", idx + 1) };
-        world.commands().client_trigger(JoinLobby { name, is_bot: true, watch_only: spectate });
+        let room_claim = std::env::var("SOTD_BOT_ROOM_CLAIMS").ok()
+            .and_then(|s| s.split(',').nth(idx).and_then(sotd_shared::room_claim::RoomClaim::parse));
+        world.commands().client_trigger(JoinLobby { name, is_bot: true, watch_only: spectate, caster: None, room_claim });
     }
 
     // Spectators only need to stay connected: no inputs, no commands.
@@ -344,6 +392,12 @@ fn bot_tick(world: &mut World) {
     }
 
     let now = world.resource::<BotState>().clock;
+    // Own death (or any non-Alive transition) drops all aim state: a respawned bot
+    // reacts fresh instead of inheriting a stale reaction clock or error.
+    if state != PlayerState::Alive {
+        world.resource_mut::<BotState>().engagement = Engagement::default();
+    }
+    let profile = world.resource::<BotCfg>().difficulty.resolve(world.resource::<BotState>().idx).profile();
     let map_ptr = world.resource::<WorldMap>() as *const WorldMap;
     let map: &WorldMap = unsafe { &*map_ptr };
 
@@ -403,7 +457,7 @@ fn bot_tick(world: &mut World) {
                     continue;
                 }
                 let d = opos.distance(pos);
-                if d > 60.0 {
+                if d > profile.range {
                     continue;
                 }
                 candidates.push((d, cid, opos));
@@ -411,15 +465,24 @@ fn bot_tick(world: &mut World) {
             candidates.sort_by(|a, b| {
                 a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1))
             });
-            let mut target: Option<(Vec3, f32)> = None;
-            for &(d, _, opos) in &candidates {
+            let mut target: Option<(u64, Vec3, f32)> = None;
+            for &(d, cid, opos) in &candidates {
                 let chest = opos + Vec3::Y * 1.2;
                 let dir = (chest - eye).normalize_or_zero();
                 if raycast_world(map, eye, dir, d).is_none() {
-                    target = Some((chest, d));
+                    target = Some((cid, chest, d));
                     break;
                 }
             }
+
+            // Difficulty layer: track the engaged target. Any change (switch or loss)
+            // restarts the reaction clock and resamples the signed yaw error.
+            let aim_error = {
+                let mut bs = world.resource_mut::<BotState>();
+                let BotState { engagement, rng, .. } = &mut *bs;
+                engagement.track(target.map(|(cid, _, _)| cid), now, profile.error, rng);
+                engagement.error
+            };
 
             // Relay/objective layer. Only produces a goal once relays have unlocked in a
             // squad-rules match; `None` everywhere in classic/blitz/snipers. Combat movement
@@ -475,8 +538,10 @@ fn bot_tick(world: &mut World) {
                 }
             }
 
-            if let Some((aim, dist)) = target {
-                let dir = (aim - eye).normalize_or_zero();
+            if let Some((_, aim, dist)) = target {
+                // The same errored direction drives both where the bot looks and where the
+                // shot actually goes: aim error is a single per-shot perturbation.
+                let dir = Quat::from_rotation_y(aim_error) * (aim - eye).normalize_or_zero();
                 new_yaw = dir_yaw(dir);
                 new_pitch = dir.y.asin();
                 // Shoot if we can.
@@ -486,9 +551,17 @@ fn bot_tick(world: &mut World) {
                     let mag = loadout.mags[slot];
                     if mag == 0 && !loadout.reloading {
                         want_reload = true;
-                    } else if mag > 0 && !loadout.reloading && now - world.resource::<BotState>().last_fire >= stats.fire_interval * 1.3 && dist <= stats.range {
+                    } else if mag > 0
+                        && !loadout.reloading
+                        && now - world.resource::<BotState>().last_fire >= stats.fire_interval * profile.cadence
+                        && dist <= stats.range
+                        && world.resource::<BotState>().engagement.ready(now, profile.reaction)
+                    {
                         fire_cmd = Some(Fire { origin: eye, dir });
-                        world.resource_mut::<BotState>().last_fire = now;
+                        let mut bs = world.resource_mut::<BotState>();
+                        bs.last_fire = now;
+                        let BotState { engagement, rng, .. } = &mut *bs;
+                        engagement.resample(profile.error, rng);
                     }
                 }
                 // Strafe sideways while engaging.
@@ -535,6 +608,35 @@ fn bot_tick(world: &mut World) {
                 } else {
                     move_dir = Vec2::new(0.0, 1.0);
                     sprint = goal_sprint;
+                }
+
+                // Stuck recovery. River banks (invisible to the probe raycast) and obstacle
+                // corners can wedge the probe-and-steer heuristic in a perfect equilibrium:
+                // the input is exactly cancelled by collision push-out and the bot freezes
+                // in place forever. Detect windows with clear intent to move but no progress
+                // and hold an evasive heading for a moment, steering consistently to one
+                // side so repeated traps slide along the wall in one direction rather than
+                // ping-ponging. Inert unless the bot is already making zero progress, so
+                // healthy movement is unchanged in every mode.
+                if move_dir.length_squared() > 0.0 {
+                    let mut bs = world.resource_mut::<BotState>();
+                    let clock = bs.clock;
+                    if clock - bs.stuck_ref_time >= 1.2 {
+                        if xz.distance(bs.stuck_ref_pos) < 1.0 && clock >= bs.stuck_until {
+                            bs.stuck_until = clock + 0.9;
+                            // Mostly keep one consistent slide direction; flip occasionally
+                            // so a long pocket that only opens the other way is escapable.
+                            if bs.rng.chance(0.25) {
+                                bs.stuck_sign = -bs.stuck_sign;
+                            }
+                        }
+                        bs.stuck_ref_pos = xz;
+                        bs.stuck_ref_time = clock;
+                    }
+                    if clock < bs.stuck_until {
+                        new_yaw = yaw_toward(xz, target_xz) + bs.stuck_sign * 1.4;
+                        sprint = true;
+                    }
                 }
             }
 

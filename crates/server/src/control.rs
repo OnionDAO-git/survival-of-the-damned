@@ -117,8 +117,8 @@ impl Lobby {
         self.peers.retain(|&id, peer| {
             let snapshot = self.rooms.snapshot(id);
             if snapshot != peer.snapshot {
-                if let Some(text) = &snapshot
-                    && peer.out.try_send(text.clone()).is_err()
+                let text = snapshot.clone().unwrap_or_else(|| json!({"type":"closed"}).to_string());
+                if peer.out.try_send(text).is_err()
                 {
                     self.rooms.disconnect(id);
                     return false;
@@ -150,7 +150,7 @@ impl Lobby {
                 match &result {
                     Err(message) => self.send(id, json!({"type":"error", "message":message})),
                     Ok(port) => {
-                        let Some(peer) = self.peers.get(&id) else {
+                        let Some(peer) = self.peers.get_mut(&id) else {
                             continue;
                         };
                         let Ok(permit) = peer.out.clone().try_reserve_owned() else {
@@ -158,9 +158,14 @@ impl Lobby {
                             continue;
                         };
                         let ticket = issue_ticket(tickets, *port);
+                        peer.snapshot = None;
+                        let seat = launch.manifest.as_ref().and_then(|m| m.for_member(&id.to_string()));
+                        let watch = seat.is_some_and(|(_,slot)| slot >= crate::room_seats::PLAYERS);
                         permit.send(
                             json!({
                                 "type":"play", "ticket":ticket,
+                                "claim":seat.map(|(key,_)| key), "watch":watch,
+                                "casterAuth":watch && std::env::var_os("SOTD_CASTER_TOKEN").is_some(),
                                 "mode":launch.mode, "code":launch.code
                             })
                             .to_string(),

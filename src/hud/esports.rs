@@ -3,14 +3,14 @@
 
 use bevy::prelude::*;
 use sotd_shared::consts::{ESPORTS_MAX_SHIELD, PICKUP_RANGE};
-use sotd_shared::esports::{BEACON_CONTROL_TARGET, RELAY_DEPOSIT_CHANNEL, RELAY_EXTRACT_CHANNEL, SQUAD_COUNT};
+use sotd_shared::esports::{BEACON_CONTROL_TARGET, RELAY_DEPOSIT_CHANNEL, RELAY_EXTRACT_CHANNEL, RELAY_HANDOFF_CHANNEL, SQUAD_COUNT};
 use sotd_shared::protocol::{
-    EsportsEvent, EsportsEventKind, EsportsInfo, Health, Player, PlayerState, RelayCore, RelayCoreState, RelayPort, Shield,
+    EsportsEvent, EsportsEventKind, EsportsInfo, Health, NetTransform, Player, PlayerState, RelayCore, RelayCoreState, RelayPort, Shield,
     Squad,
 };
 
 use super::{ACCENT, AMBER, DIM, HudCtx, HudSet, PANEL_EDGE, RED, WHITE, ZONE, font, label, layer, mmss, panel, set_text, set_visible};
-use crate::common::{ClientConfig, LocalPlayer};
+use crate::common::ClientConfig;
 
 const SCORE_ROWS: usize = 5;
 const SQUAD_ROWS: usize = 3;
@@ -235,7 +235,7 @@ fn squad_name(squad: u8) -> String {
 
 fn update_status(
     info: Query<&EsportsInfo>,
-    time: Res<Time>,
+    eclipse: Query<&sotd_shared::pressure::Eclipse>,
     mut root: Query<&mut Visibility, With<EsportsStatusRoot>>,
     mut arena: Query<&mut Text, With<ArenaText>>,
     mut clock: Query<&mut Text, (With<ClockText>, Without<ArenaText>)>,
@@ -277,12 +277,10 @@ fn update_status(
 
     // Eclipse warning at 8:00, full night pressure from 9:00. This is a readability cue only;
     // the authoritative anti-camping pressure lives server-side.
-    let alpha = if info.match_time < 480.0 {
-        0.0
-    } else if info.match_time < 540.0 {
-        0.04 + (info.match_time - 480.0) / 60.0 * 0.10
-    } else {
-        0.14 + 0.025 * (time.elapsed_secs() * 1.7).sin().abs()
+    let alpha = match eclipse.single().ok() {
+        Some(sotd_shared::pressure::Eclipse::Warning) => 0.04,
+        Some(sotd_shared::pressure::Eclipse::Night) => 0.12,
+        _ => 0.0,
     };
     for (mut bg, mut vis) in &mut shade {
         set_visible(&mut vis, alpha > 0.001);
@@ -445,14 +443,15 @@ fn update_prompt(
     info: Query<&EsportsInfo>,
     cores: Query<&RelayCore>,
     ports: Query<&RelayPort>,
-    local_players: Query<&Player, With<LocalPlayer>>,
+    players: Query<(&Player, &Squad, &PlayerState, &NetTransform)>,
     mut root: Query<&mut Visibility, With<ObjectivePrompt>>,
     mut text: Query<&mut Text, With<ObjectivePromptText>>,
 ) {
     let mut prompt = String::new();
     if ctx.playing() && info.iter().next().is_some() {
         let pos = ctx.pos;
-        let my_client_id = local_players.iter().next().map(|p| p.client_id);
+        let local = ctx.local.and_then(|e| players.get(e).ok());
+        let my_client_id = local.map(|(p, ..)| p.client_id);
         let carrying = my_client_id.is_some_and(|id| {
             cores.iter().any(|c| c.state == RelayCoreState::Carried && c.carrier_client_id == Some(id))
         });
@@ -462,6 +461,11 @@ fn update_prompt(
             } else {
                 prompt = "CARRYING RELAY CORE — reach a Crown deposit port".into();
             }
+        } else if local.is_some_and(|(_, squad, ..)| players.iter().any(|(p, sq, state, net)| {
+            squad == sq && *state == PlayerState::Alive && net.pos.distance(pos) <= PICKUP_RANGE + 0.5
+                && cores.iter().any(|c| c.state == RelayCoreState::Carried && c.carrier_client_id == Some(p.client_id))
+        })) {
+            prompt = format!("E — RECEIVE TEAMMATE'S CORE ({RELAY_HANDOFF_CHANNEL:.0}s)");
         } else if let Some(core) = cores.iter().filter(|c| matches!(c.state, RelayCoreState::Vault | RelayCoreState::Dropped)).min_by(|a, b| {
             let ap = if a.state == RelayCoreState::Vault { a.home_pos } else { a.pos };
             let bp = if b.state == RelayCoreState::Vault { b.home_pos } else { b.pos };
@@ -497,7 +501,7 @@ fn on_esports_event(ev: On<EsportsEvent>, mut commands: Commands, list: Query<(E
     let (body, color) = match ev.kind {
         EsportsEventKind::FinalArena => ("Final arena revealed".into(), ZONE),
         EsportsEventKind::RelaysUnlocked => ("Relay cores unlocked".into(), ACCENT),
-        EsportsEventKind::RelayExtracted => (format!("{squad} extracted a core"), ACCENT),
+        EsportsEventKind::RelayExtracted => (format!("{squad} picked up a core"), ACCENT),
         EsportsEventKind::RelayDropped => (format!("{squad} dropped a core"), RED),
         EsportsEventKind::RelayDeposited => (format!("{squad} deposited a core"), AMBER),
         EsportsEventKind::RelayStolen => (format!("{squad} stole a relay deposit"), AMBER),

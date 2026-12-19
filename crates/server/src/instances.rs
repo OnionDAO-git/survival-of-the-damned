@@ -53,15 +53,20 @@ impl Instances {
         // Inherit SOTD_TLS_PROXY: the public proxy terminates TLS for private games too.
         let mut command = Command::new(&exe);
         command
+            .env_remove("SOTD_ROOM_MANIFEST")
+            .env_remove("SOTD_BOT_ROOM_CLAIMS")
             .env("SOTD_WORKER", "1")
             .env("SOTD_PRIVATE", "1")
             .env("SOTD_GAME_MODE", &launch.mode)
             .env("SOTD_PORT", port.to_string())
             .env("SOTD_BIND_IP", "127.0.0.1")
-            .env("SOTD_MIN_PLAYERS", (launch.humans.len() + launch.bots).to_string())
+            .env("SOTD_MIN_PLAYERS", launch.competitors.to_string())
             .env("SOTD_LOBBY_COUNTDOWN", "4")
             .env("SOTD_ZONE_SPEED", "1")
             .env("TOKIO_WORKER_THREADS", "1");
+        if let Some(manifest) = &launch.manifest {
+            command.env("SOTD_ROOM_MANIFEST", serde_json::to_string(manifest).expect("serialize roster"));
+        }
         drop(reservation);
         let worker = command.spawn().map_err(|e| format!("Cannot start worker: {e}"))?;
         // Install cleanup before any further fallible operation.
@@ -81,14 +86,23 @@ impl Instances {
             let tls = env::var_os("SOTD_TLS_PROXY").unwrap_or_else(|| "0".into());
             let mut bot_command = Command::new(bin);
             bot_command
+                .env_remove("SOTD_ROOM_MANIFEST")
+                .env_remove("SOTD_BOT_ROOM_CLAIMS")
+                .env_remove("SOTD_CASTER_TOKEN") // Seat-specific bots must not inherit the organizer credential.
                 .arg("--count")
                 .arg(launch.bots.to_string())
+                .arg("--difficulty")
+                .arg(launch.difficulty.as_str())
                 .arg("--server")
                 .arg(format!("ws://{addr}"))
                 .env("SOTD_BOT_TLS_PROXY", tls)
                 .env("TOKIO_WORKER_THREADS", "1");
             if launch.mode == "esports" {
                 bot_command.arg("--squads").arg("16");
+                let manifest = launch.manifest.as_ref().ok_or("Missing private roster")?;
+                let keys: Vec<_> = (1..=launch.bots).map(|n| manifest.for_member(&format!("bot-{n}"))
+                    .map(|(key,_)| key).ok_or("Missing bot reservation")).collect::<Result<_,_>>()?;
+                bot_command.env("SOTD_BOT_ROOM_CLAIMS", keys.join(","));
             }
             let bots = bot_command.spawn().map_err(|e| format!("Cannot start bots: {e}"))?;
             instance.bots = Some(bots);

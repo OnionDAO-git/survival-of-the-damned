@@ -27,6 +27,7 @@ const MAX_GUNSHOTS: usize = 16;
 /// Remote shots are audible up to this distance (scaled per weapon).
 const SHOT_RANGE: f32 = 150.0;
 const ZONE_EDGE_BAND: f32 = 15.0;
+const ZONE_WIND_GAIN: f32 = 0.03;
 
 pub struct AudioPlugin;
 
@@ -192,9 +193,18 @@ fn track_gesture(mut gesture: ResMut<UserGesture>, mouse: Res<ButtonInput<MouseB
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn music_event(name: &str) {
+    if let Some(window) = web_sys::window() && let Ok(event) = web_sys::Event::new(name) {
+        let _ = window.dispatch_event(&event);
+    }
+}
+
 fn toggle_mute(keys: Res<ButtonInput<KeyCode>>, mut master: ResMut<MasterVolume>, mut sinks: Query<(&mut AudioSink, &SfxVoice), Without<ZoneDrone>>) {
     if keys.just_pressed(KeyCode::KeyM) {
         master.muted = !master.muted;
+        #[cfg(target_arch = "wasm32")]
+        music_event(if master.muted { "sotd-audio-muted" } else { "sotd-audio-unmuted" });
         info!("audio: {}", if master.muted { "muted" } else { "unmuted" });
     }
     if master.is_changed() {
@@ -234,6 +244,10 @@ fn on_shot(
     };
     if volume < 0.02 {
         return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if volume >= 0.35 {
+        music_event("sotd-combat");
     }
     let now = time.elapsed_secs();
     voices.0.retain(|v| v.ends > now);
@@ -444,7 +458,7 @@ fn match_phase_sounds(
     *prev_in_progress = Some(in_progress);
 }
 
-/// Storm drone volume tracks distance to the zone edge; whoosh when shrinking starts.
+/// Wind fades in near the zone edge; a chime plays when shrinking starts.
 fn zone_sounds(
     mut commands: Commands,
     lib: Res<SfxLibrary>,
@@ -461,13 +475,14 @@ fn zone_sounds(
     let zone = zone.single().ok();
     let Some(zone) = zone else {
         *prev_shrinking = None;
+        *level = 0.0;
         for (e, ..) in &drone {
             commands.entity(e).try_despawn();
         }
         return;
     };
     if *prev_shrinking == Some(false) && zone.shrinking {
-        play(&mut commands, &lib, &master, Sfx::ZoneWhoosh, 0.8, 0.0, 1.0);
+        play(&mut commands, &lib, &master, Sfx::ZoneChime, 0.15, 0.0, 1.0);
     }
     *prev_shrinking = Some(zone.shrinking);
 
@@ -478,13 +493,7 @@ fn zone_sounds(
     };
     let target = listener.map_or(0.0, |p| {
         let outside = Vec2::new(p.x, p.z).distance(zone.center) - zone.radius;
-        if outside >= 0.0 {
-            1.0
-        } else if outside > -ZONE_EDGE_BAND {
-            0.25 + 0.6 * (1.0 + outside / ZONE_EDGE_BAND)
-        } else {
-            0.06
-        }
+        (1.0 + outside / ZONE_EDGE_BAND).clamp(0.0, 1.0)
     });
     *level += (target - *level) * (1.0 - (-time.delta_secs() / 0.6).exp());
 
@@ -498,8 +507,8 @@ fn zone_sounds(
                 Name::new("zone_drone"),
                 ZoneDrone,
                 AudioPlayer(lib.handle(Sfx::ZoneDrone, 0.0)),
-                PlaybackSettings::LOOP.with_volume(Volume::Linear(*level * 0.7 * master.gain())),
-                SfxVoice { base: 0.7 },
+                PlaybackSettings::LOOP.with_volume(Volume::Linear(*level * ZONE_WIND_GAIN * master.gain())),
+                SfxVoice { base: ZONE_WIND_GAIN },
             ));
         }
         Err(_) => {}

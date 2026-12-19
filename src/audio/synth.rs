@@ -29,7 +29,7 @@ pub enum Sfx {
     Jump,
     Land,
     ZoneDrone,
-    ZoneWhoosh,
+    ZoneChime,
     MatchHorn,
     DeathSting,
     VictorySting,
@@ -54,7 +54,7 @@ impl Sfx {
         Sfx::Jump,
         Sfx::Land,
         Sfx::ZoneDrone,
-        Sfx::ZoneWhoosh,
+        Sfx::ZoneChime,
         Sfx::MatchHorn,
         Sfx::DeathSting,
         Sfx::VictorySting,
@@ -93,7 +93,7 @@ impl Sfx {
             Sfx::Jump => "jump",
             Sfx::Land => "land",
             Sfx::ZoneDrone => "zone_drone",
-            Sfx::ZoneWhoosh => "zone_whoosh",
+            Sfx::ZoneChime => "zone_chime",
             Sfx::MatchHorn => "match_horn",
             Sfx::DeathSting => "death_sting",
             Sfx::VictorySting => "victory_sting",
@@ -192,22 +192,11 @@ impl Sfx {
                 normalize(b, 0.65)
             }
             Sfx::ZoneDrone => zone_drone(r),
-            Sfx::ZoneWhoosh => {
-                let len = 1.7;
-                let mut b = buf(len);
-                let (mut lp, mut lp2, mut ph) = (0.0f32, 0.0f32, 0.0f32);
-                for (i, s) in b.iter_mut().enumerate() {
-                    let t = i as f32 / SR;
-                    let u = t / len;
-                    let cutoff = 200.0 + 2800.0 * (PI * u.powf(0.7)).sin().powi(2);
-                    let a = one_pole(cutoff);
-                    lp += a * (noise(r) - lp);
-                    lp2 += a * (lp - lp2);
-                    let env = (PI * u).sin().powf(1.2);
-                    ph += TAU * (300.0 - 180.0 * u) / SR;
-                    *s += env * (lp2 * 3.0 + 0.2 * ph.sin());
-                }
-                normalize(b, 0.7)
+            Sfx::ZoneChime => {
+                let mut b = buf(0.9);
+                tone(&mut b, 0.0, 0.9, 523.25, &[1.0, 0.045], 0.045, 0.17);
+                tone(&mut b, 0.12, 0.78, 392.0, &[0.65, 0.035], 0.055, 0.16);
+                normalize(b, 0.28)
             }
             Sfx::MatchHorn => {
                 let mut b = buf(1.7);
@@ -400,7 +389,7 @@ fn gunshot(r: &mut SplitMix64, g: &Gun) -> Vec<f32> {
     normalize(b, g.peak)
 }
 
-/// Seamless 6 s storm loop: low rumbling noise with a slow LFO and beating sub tones.
+/// Seamless 6 s loop: low filtered wind.
 fn zone_drone(r: &mut SplitMix64) -> Vec<f32> {
     let len = 6.0;
     let n = idx(len);
@@ -427,14 +416,9 @@ fn zone_drone(r: &mut SplitMix64) -> Vec<f32> {
         } else {
             (low[i], mid[i])
         };
-        let t = i as f32 / SR;
-        // LFO periods divide 6 s exactly so the loop is seamless.
-        let lfo = 0.65 + 0.35 * (TAU * t / 2.0).sin();
-        let gust = 0.5 + 0.5 * (TAU * t / 3.0 + 1.0).sin();
-        let sub = (TAU * 55.0 * t).sin() + (TAU * 55.5 * t).sin() * 0.8 + (TAU * 82.5 * t).sin() * 0.3;
-        *s = lo * 5.0 * lfo + mi * 2.5 * gust + sub * 0.12;
+        *s = mi + 0.15 * lo;
     }
-    normalize(b, 0.6)
+    normalize(b, 0.32)
 }
 
 pub fn peak_rms(b: &[f32]) -> (f32, f32) {
