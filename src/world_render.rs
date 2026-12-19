@@ -45,6 +45,8 @@ impl Plugin for WorldRenderPlugin {
                     actors::update_parachutes,
                     actors::animate_survivors,
                     actors::animate_legs.after(actors::animate_survivors),
+                    actors::update_squad_downed_markers,
+                    actors::update_downed_materials,
                     actors::update_held_weapons,
                     actors::animate_loot,
                     tracers::update_fx,

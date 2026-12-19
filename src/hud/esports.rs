@@ -349,11 +349,21 @@ fn update_squad(
     members.sort_by_key(|(id, _, _, _, _)| *id);
     for (row, mut text, mut color) in &mut rows {
         let line = members.get(row.0).map(|(_, name, hp, state, me)| {
-            let marker = if *state == PlayerState::Alive || *state == PlayerState::Dropping { format!("{hp:.0}") } else { "×".into() };
+            let marker = match state {
+                PlayerState::Alive | PlayerState::Dropping => format!("{hp:.0}"),
+                PlayerState::Downed => "DOWN".into(),
+                _ => "×".into(),
+            };
             format!("{}{}  {}", if *me { "› " } else { "" }, name, marker)
         });
         set_text(&mut text, line.unwrap_or_default());
-        color.0 = if members.get(row.0).is_some_and(|(_, _, hp, state, _)| *hp <= 0.0 || *state == PlayerState::Dead) { RED } else { WHITE };
+        color.0 = if members.get(row.0).is_some_and(|(_, _, _, state, _)| *state == PlayerState::Downed) {
+            AMBER
+        } else if members.get(row.0).is_some_and(|(_, _, hp, state, _)| *hp <= 0.0 || *state == PlayerState::Dead) {
+            RED
+        } else {
+            WHITE
+        };
     }
 }
 

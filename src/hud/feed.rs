@@ -1,9 +1,9 @@
 //! Kill feed (top-right): last 5 entries, each fading out after a few seconds.
 
 use bevy::prelude::*;
-use sotd_shared::protocol::{KillCause, KillFeed};
+use sotd_shared::protocol::{KillCause, KillFeed, KillFeedKind};
 
-use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, WHITE, ZONE, font, layer};
+use super::{ACCENT, DIM, HudCtx, HudSet, PANEL, PANEL_EDGE, RED, WHITE, ZONE, font, layer};
 use crate::common::ClientConfig;
 
 const MAX_ENTRIES: usize = 5;
@@ -63,21 +63,38 @@ fn on_kill_feed(
     let name_color = |n: &str| if is_me(n) { ACCENT } else { WHITE };
 
     let mut parts: Vec<(String, Color)> = Vec::new();
-    match ev.cause {
-        KillCause::Weapon(w) => {
-            if let Some(killer) = &ev.killer {
-                parts.push((killer.clone(), name_color(killer)));
+    if matches!(&ev.kind, KillFeedKind::Downed) {
+        if let Some(killer) = &ev.killer {
+            parts.push((killer.clone(), name_color(killer)));
+        }
+        match ev.cause {
+            KillCause::Weapon(w) => parts.push((format!("[{}]", w.name()), DIM)),
+            KillCause::Zone => parts.push(("[ZONE]".into(), ZONE)),
+            KillCause::Left | KillCause::BleedOut => {}
+        }
+        parts.push((ev.victim.clone(), name_color(&ev.victim)));
+        parts.push(("was downed".into(), RED));
+    } else {
+        match ev.cause {
+            KillCause::Weapon(w) => {
+                if let Some(killer) = &ev.killer {
+                    parts.push((killer.clone(), name_color(killer)));
+                }
+                parts.push((format!("[{}]", w.name()), DIM));
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
             }
-            parts.push((format!("[{}]", w.name()), DIM));
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-        }
-        KillCause::Zone => {
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("was consumed by the Shattering".into(), ZONE));
-        }
-        KillCause::Left => {
-            parts.push((ev.victim.clone(), name_color(&ev.victim)));
-            parts.push(("left".into(), DIM));
+            KillCause::Zone => {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push(("was consumed by the Shattering".into(), ZONE));
+            }
+            KillCause::Left => {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push(("left".into(), DIM));
+            }
+            KillCause::BleedOut => {
+                parts.push((ev.victim.clone(), name_color(&ev.victim)));
+                parts.push(("bled out".into(), RED));
+            }
         }
     }
 
