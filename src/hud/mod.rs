@@ -11,11 +11,13 @@
 mod broadcast;
 mod crosshair;
 mod demo;
+mod draft;
 mod esports;
 mod feed;
 mod lobby;
 mod minimap;
 mod overlays;
+mod series;
 mod status;
 
 use bevy::prelude::*;
@@ -131,6 +133,8 @@ impl Plugin for HudPlugin {
         crosshair::build(app);
         status::build(app);
         esports::build(app);
+        draft::build(app);
+        series::build(app);
         feed::build(app);
         minimap::build(app);
         overlays::build(app);
