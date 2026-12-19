@@ -220,7 +220,7 @@ fn on_fire(
                 if let Ok(mut info) = info.single_mut() {
                     info.alive = info.alive.saturating_sub(1);
                 }
-                commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon) });
+                commands.trigger(KillFeed { killer: Some(config.name.clone()), victim: player.name.clone(), cause: KillCause::Weapon(weapon), kind: KillFeedKind::Elimination });
             }
         }
     }

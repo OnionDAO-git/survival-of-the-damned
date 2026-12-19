@@ -555,6 +555,14 @@ export function createPlayableHud(containerEl, onTogglePlay, onSelectZone) {
   root.appendChild(dock);
   root.appendChild(playbar);
   host.appendChild(root);
+  // The esports button can wrap onto a second header row. Keep the play
+  // controls below the actual header rather than over its click targets.
+  const topbar = document.querySelector('.topbar');
+  if (topbar) {
+    const placeDock = () => { dock.style.top = `${Math.ceil(topbar.getBoundingClientRect().bottom) + 10}px`; };
+    placeDock();
+    new ResizeObserver(placeDock).observe(topbar);
+  }
 
   // Interactive radar state
   let hoveredZoneId = null;

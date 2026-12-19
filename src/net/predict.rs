@@ -9,7 +9,7 @@ use sotd_shared::{
     consts::{PICKUP_RANGE, TICK_DT},
     map::WorldMap,
     movement::{MoveState, PlayerInput},
-    protocol::{LootItem, NetTransform, Player, PlayerState},
+    protocol::{LootItem, NetTransform, Player, PlayerChannel, PlayerChannelKind, PlayerState},
 };
 
 use super::{NetSystems, input::LocalControls, sim};
@@ -60,7 +60,7 @@ fn send_and_predict(
     view: Res<LocalView>,
     map: Option<Res<WorldMap>>,
     mut pred: ResMut<Prediction>,
-    mut local: Query<(Entity, &PlayerState, &mut NetTransform), With<LocalPlayer>>,
+    mut local: Query<(Entity, &PlayerState, &mut NetTransform, Option<&PlayerChannel>), With<LocalPlayer>>,
 ) {
     let online = !config.offline;
     if online && *status != ConnStatus::Connected {
@@ -74,12 +74,13 @@ fn send_and_predict(
         pitch: view.pitch,
         sprint: controls.sprint,
         jump: controls.jump,
+        interact: controls.interact,
     };
     if online {
         commands.client_trigger(input);
     }
 
-    let Ok((entity, &state, mut net)) = local.single_mut() else {
+    let Ok((entity, &state, mut net, channel)) = local.single_mut() else {
         pred.entity = None;
         return;
     };
@@ -92,7 +93,7 @@ fn send_and_predict(
         pred.visual_offset = Vec3::ZERO;
     }
     match state {
-        PlayerState::Alive | PlayerState::Lobby | PlayerState::Dropping => {
+        PlayerState::Alive | PlayerState::Lobby | PlayerState::Dropping | PlayerState::Downed => {
             pred.prev_pos = pred.state.pos;
             let Some(map) = map.as_deref() else {
                 // No map yet: can't predict, follow the server.
@@ -101,7 +102,7 @@ fn send_and_predict(
                 pred.history.clear();
                 return;
             };
-            sim::step(&mut pred.state, &input, state, TICK_DT, map);
+            sim::step(&mut pred.state, &input, state, channel.is_some_and(|c| c.kind == PlayerChannelKind::Medkit), TICK_DT, map);
             if online {
                 if pred.history.len() >= HISTORY_CAP {
                     pred.history.pop_front();
@@ -134,12 +135,12 @@ fn reconcile(
     map: Option<Res<WorldMap>>,
     mut pred: ResMut<Prediction>,
     mut stats: ResMut<ReconcileStats>,
-    local: Query<(Entity, Ref<NetTransform>, &PlayerState), With<LocalPlayer>>,
+    local: Query<(Entity, Ref<NetTransform>, &PlayerState, Option<&PlayerChannel>), With<LocalPlayer>>,
 ) {
     if config.offline {
         return;
     }
-    let Ok((entity, net, &state)) = local.single() else { return };
+    let Ok((entity, net, &state, channel)) = local.single() else { return };
     let Some(map) = map.as_deref() else { return };
     if !net.is_changed() || pred.entity != Some(entity) || matches!(state, PlayerState::Dead | PlayerState::Spectating) {
         return;
@@ -149,7 +150,7 @@ fn reconcile(
     let ack = net.ack_seq;
     pred.history.retain(|i| i.seq > ack);
     for input in &pred.history {
-        sim::step(&mut replay, input, state, TICK_DT, map);
+        sim::step(&mut replay, input, state, channel.is_some_and(|c| c.kind == PlayerChannelKind::Medkit), TICK_DT, map);
     }
     pred.state = replay;
     let error = before - replay.pos;

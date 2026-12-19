@@ -10,7 +10,10 @@
 //!                 sending inputs; intended for broadcast/spectator validation. Watch-only
 //!                 players never enter the Lobby state server-side, so they do not count
 //!                 toward `min_players`.
+//!   `--difficulty easy|medium|hard|mixed`  combat profile (default medium). `mixed`
+//!                 resolves per bot index: idx % 3 -> easy, medium, hard.
 
+mod difficulty;
 mod ws_client;
 
 use std::{net::SocketAddr, time::SystemTime};
@@ -32,12 +35,17 @@ use sotd_shared::{
     rng::SplitMix64,
     weapons::WeaponKind,
 };
+use difficulty::{Difficulty, Engagement};
 use ws_client::NativeWsClientSocket;
+
+const REVIVE_SEARCH_RANGE: f32 = 25.0;
+const REVIVE_THREAT_RANGE: f32 = 20.0;
+const REVIVE_INTERACTION_RANGE: f32 = PICKUP_RANGE * 0.8;
 
 fn main() {
     let mut count = 1usize;
     let mut server = "ws://127.0.0.1:5001".to_string();
-    let mut cfg = BotCfg { squads: 0, spectate: false, debug: std::env::var("SOTD_BOT_DEBUG").as_deref() == Ok("1") };
+    let mut cfg = BotCfg { squads: 0, spectate: false, debug: std::env::var("SOTD_BOT_DEBUG").as_deref() == Ok("1"), difficulty: Difficulty::Medium };
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -57,6 +65,17 @@ fn main() {
             "--spectate" => {
                 cfg.spectate = true;
                 i += 1;
+            }
+            "--difficulty" => {
+                let parsed = args.get(i + 1).filter(|v| !v.starts_with("--")).and_then(|v| Difficulty::parse(v));
+                match parsed {
+                    Some(d) => cfg.difficulty = d,
+                    None => {
+                        eprintln!("sotd-bot: --difficulty requires one of easy|medium|hard|mixed");
+                        std::process::exit(2);
+                    }
+                }
+                i += 2;
             }
             _ => i += 1,
         }
@@ -118,15 +137,35 @@ fn run_bot(server_url: &str, idx: usize, cfg: BotCfg) {
         obj_role: 0,
         squad_logged: false,
         obj_progress_log: 0.0,
+        esports_snap_log: 0.0,
+        stuck_ref_pos: Vec2::ZERO,
+        stuck_ref_time: 0.0,
+        stuck_until: 0.0,
+        stuck_sign: 1.0,
+        engagement: Engagement::default(),
     })
     .insert_resource(BotNetSetup { server_url: server_url.to_string(), client_id, runtime })
     .insert_resource(cfg)
     .add_systems(Startup, connect)
+    .add_systems(FixedUpdate, pick_draft_gate)
     .add_systems(FixedUpdate, bot_tick);
     if std::env::var_os("SOTD_BOT_TLS_PROXY").is_some() || std::env::var("SOTD_PRIVATE").as_deref() == Ok("1") {
         app.add_systems(Update, exit_private_worker);
     }
     app.run();
+}
+
+fn pick_draft_gate(board: Query<&sotd_shared::draft_series::DraftBoard>, bot: Res<BotState>,
+    mut commands: Commands, mut sent: Local<Option<u64>>) {
+    let Ok(b) = board.single() else { return };
+    let Some(squad) = b.current() else { return };
+    if *sent == Some(b.round) || b.captains[squad as usize] != Some(bot.client_id) { return; }
+    // Stable across network timing and random client ids.
+    let preferred = (b.round.wrapping_mul(7) + squad as u64 * 11) as u8 % 16;
+    if let Some(gate) = (0..16).map(|i| (preferred+i)%16).find(|&g| b.free(g)) {
+        commands.client_trigger(sotd_shared::draft_series::PickGate { round: b.round, gate });
+        *sent = Some(b.round);
+    }
 }
 
 // The parent server owns the other end of the socket. Renet reports its closure
@@ -164,6 +203,8 @@ struct BotCfg {
     spectate: bool,
     /// `SOTD_BOT_DEBUG=1`: print squad/objective role transitions for e2e verification.
     debug: bool,
+    /// Combat difficulty profile (`--difficulty`); `Mixed` is resolved per bot index.
+    difficulty: Difficulty,
 }
 
 #[derive(Resource)]
@@ -188,6 +229,18 @@ struct BotState {
     squad_logged: bool,
     /// Debug aid: clock time of the last periodic objective progress line.
     obj_progress_log: f32,
+    /// Debug aid: clock time of the last periodic esports snapshot heartbeat line.
+    esports_snap_log: f32,
+    /// Stuck recovery: position/time reference for the detection window. While the bot is
+    /// trying to move but covers < 1m in a window, an evasive heading is held until
+    /// `stuck_until`, steering steadily to `stuck_sign`'s side so repeated traps slide the
+    /// bot along the wall in one consistent direction instead of ping-ponging.
+    stuck_ref_pos: Vec2,
+    stuck_ref_time: f32,
+    stuck_until: f32,
+    stuck_sign: f32,
+    /// Aim/engagement state driven by the difficulty profile.
+    engagement: Engagement,
 }
 
 fn connect(mut commands: Commands, setup: Res<BotNetSetup>, channels: Res<RepliconChannels>) {
@@ -263,7 +316,9 @@ fn bot_tick(world: &mut World) {
         world.resource_mut::<BotState>().name_sent = true;
         let idx = world.resource::<BotState>().idx;
         let name = if spectate { format!("Spectator {:02}", idx + 1) } else { format!("Bot {:02}", idx + 1) };
-        world.commands().client_trigger(JoinLobby { name, is_bot: true, watch_only: spectate });
+        let room_claim = std::env::var("SOTD_BOT_ROOM_CLAIMS").ok()
+            .and_then(|s| s.split(',').nth(idx).and_then(sotd_shared::room_claim::RoomClaim::parse));
+        world.commands().client_trigger(JoinLobby { name, is_bot: true, watch_only: spectate, caster: None, room_claim });
     }
 
     // Spectators only need to stay connected: no inputs, no commands.
@@ -277,6 +332,20 @@ fn bot_tick(world: &mut World) {
         let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
         q.iter(world)
             .filter(|(p, _, s, _)| p.client_id != my_id && matches!(**s, PlayerState::Alive | PlayerState::Dropping))
+            .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
+            .collect()
+    };
+    let living_squadmates: Vec<(u64, Option<u8>, Vec3)> = {
+        let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
+        q.iter(world)
+            .filter(|(p, _, s, _)| p.client_id != my_id && **s == PlayerState::Alive)
+            .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
+            .collect()
+    };
+    let downed: Vec<(u64, Option<u8>, Vec3)> = {
+        let mut q: QueryState<(&Player, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
+        q.iter(world)
+            .filter(|(p, _, s, _)| p.client_id != my_id && **s == PlayerState::Downed)
             .map(|(p, n, _, squad)| (p.client_id, valid_squad(squad), n.pos))
             .collect()
     };
@@ -296,6 +365,33 @@ fn bot_tick(world: &mut World) {
     // Competitive snapshots. Cheap no-ops in standard modes: the server only spawns these
     // entities in esports matches, and the queries are empty.
     let squads_enabled = squad_cap > 0;
+    let revive_target = if state == PlayerState::Alive && squads_enabled {
+        my_squad.and_then(|mine| {
+            downed
+                .iter()
+                .filter(|(_, squad, _)| *squad == Some(mine))
+                .filter_map(|&(client_id, _, target_pos)| {
+                    let distance = pos.distance(target_pos);
+                    if distance > REVIVE_SEARCH_RANGE {
+                        return None;
+                    }
+                    let threatened = others.iter().any(|(_, enemy_squad, enemy_pos)| {
+                        hostile(squads_enabled, my_squad, *enemy_squad)
+                            && (enemy_pos.distance(pos) <= REVIVE_THREAT_RANGE
+                                || enemy_pos.distance(target_pos) <= REVIVE_THREAT_RANGE)
+                    });
+                    (!threatened).then_some((distance, client_id, target_pos))
+                })
+                .min_by(|a, b| {
+                    a.0.partial_cmp(&b.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.1.cmp(&b.1))
+                })
+                .map(|(_, client_id, target_pos)| (client_id, target_pos))
+        })
+    } else {
+        None
+    };
     let relays_unlocked = squads_enabled && {
         let mut q: QueryState<&EsportsInfo> = world.query();
         q.iter(world).next().map(|e| e.relays_unlocked).unwrap_or(false)
@@ -322,7 +418,39 @@ fn bot_tick(world: &mut World) {
             .collect()
     };
 
+    // Debug aid (SOTD_BOT_DEBUG=1): periodic esports heartbeat independent of player state,
+    // so e2e diagnosis can distinguish "relays never unlocked" / "cores never replicated"
+    // / "bot dead or in lobby" without any server-side logging.
+    if squads_enabled && world.resource::<BotCfg>().debug {
+        let mut bs = world.resource_mut::<BotState>();
+        if bs.clock - bs.esports_snap_log >= 10.0 {
+            bs.esports_snap_log = bs.clock;
+            let core_states: String = cores
+                .iter()
+                .map(|c| format!("{}:{:?}", c.id, c.state))
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "[bot {:02} t={:.0}s] esports snap: unlocked={} state={:?} squad={:?} others={} ports={} cores=[{}]",
+                bs.idx + 1,
+                bs.clock,
+                relays_unlocked,
+                state,
+                my_squad,
+                others.len(),
+                ports.len(),
+                core_states,
+            );
+        }
+    }
+
     let now = world.resource::<BotState>().clock;
+    // Own death (or any non-Alive transition) drops all aim state: a respawned bot
+    // reacts fresh instead of inheriting a stale reaction clock or error.
+    if state != PlayerState::Alive {
+        world.resource_mut::<BotState>().engagement = Engagement::default();
+    }
+    let profile = world.resource::<BotCfg>().difficulty.resolve(world.resource::<BotState>().idx).profile();
     let map_ptr = world.resource::<WorldMap>() as *const WorldMap;
     let map: &WorldMap = unsafe { &*map_ptr };
 
@@ -336,6 +464,7 @@ fn bot_tick(world: &mut World) {
     let mut want_pickup = false;
     let mut want_medkit = false;
     let mut jump = false;
+    let mut interact = false;
 
     let xz = Vec2::new(pos.x, pos.z);
 
@@ -370,6 +499,38 @@ fn bot_tick(world: &mut World) {
             }
             move_dir = Vec2::new(0.0, 1.0);
         }
+        PlayerState::Downed => {
+            if squads_enabled
+                && let Some(mine) = my_squad
+                && let Some((_, _, target_pos)) = living_squadmates
+                    .iter()
+                    .filter(|(_, squad, _)| *squad == Some(mine))
+                    .min_by(|a, b| {
+                        pos.distance(a.2)
+                            .partial_cmp(&pos.distance(b.2))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a.0.cmp(&b.0))
+                    })
+            {
+                let target_xz = Vec2::new(target_pos.x, target_pos.z);
+                if pos.distance(*target_pos) > REVIVE_INTERACTION_RANGE {
+                    new_yaw = yaw_toward(xz, target_xz);
+                    move_dir = Vec2::Y;
+
+                    let eye = pos + Vec3::Y * EYE_HEIGHT;
+                    let fwd = Vec3::new(-new_yaw.sin(), 0.0, -new_yaw.cos());
+                    if raycast_world(map, eye, fwd, 3.0).is_some() {
+                        let left = new_yaw + 0.8;
+                        let lfwd = Vec3::new(-left.sin(), 0.0, -left.cos());
+                        new_yaw = if raycast_world(map, eye, lfwd, 3.0).is_none() {
+                            left
+                        } else {
+                            new_yaw - 1.6
+                        };
+                    }
+                }
+            }
+        }
         PlayerState::Alive => {
             // Acquire nearest visible enemy within 60m. Squadmates are excluded before any
             // distance or visibility check: a bot must never even aim at (let alone fire on)
@@ -382,7 +543,7 @@ fn bot_tick(world: &mut World) {
                     continue;
                 }
                 let d = opos.distance(pos);
-                if d > 60.0 {
+                if d > profile.range {
                     continue;
                 }
                 candidates.push((d, cid, opos));
@@ -390,15 +551,24 @@ fn bot_tick(world: &mut World) {
             candidates.sort_by(|a, b| {
                 a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1))
             });
-            let mut target: Option<(Vec3, f32)> = None;
-            for &(d, _, opos) in &candidates {
+            let mut target: Option<(u64, Vec3, f32)> = None;
+            for &(d, cid, opos) in &candidates {
                 let chest = opos + Vec3::Y * 1.2;
                 let dir = (chest - eye).normalize_or_zero();
                 if raycast_world(map, eye, dir, d).is_none() {
-                    target = Some((chest, d));
+                    target = Some((cid, chest, d));
                     break;
                 }
             }
+
+            // Difficulty layer: track the engaged target. Any change (switch or loss)
+            // restarts the reaction clock and resamples the signed yaw error.
+            let aim_error = {
+                let mut bs = world.resource_mut::<BotState>();
+                let BotState { engagement, rng, .. } = &mut *bs;
+                engagement.track(target.map(|(cid, _, _)| cid), now, profile.error, rng);
+                engagement.error
+            };
 
             // Relay roles wait for unlock; power pads can be contested as soon as they appear.
             let pad_objective = power_pad_objective(my_id, pos, &power_pads);
@@ -455,8 +625,20 @@ fn bot_tick(world: &mut World) {
             }
 
             let pad_contest = matches!(objective, Some(Objective::PowerPad(_)));
-            if let Some((aim, dist)) = target.filter(|(_, dist)| should_engage_target(pad_contest, *dist)) {
-                let dir = (aim - eye).normalize_or_zero();
+            if let Some((_, ally_pos)) = revive_target {
+                let ally_xz = Vec2::new(ally_pos.x, ally_pos.z);
+                new_yaw = yaw_toward(xz, ally_xz);
+                new_pitch = 0.0;
+                if pos.distance(ally_pos) <= REVIVE_INTERACTION_RANGE {
+                    interact = true;
+                } else {
+                    move_dir = Vec2::Y;
+                    sprint = pos.distance(ally_pos) > 10.0;
+                }
+            } else if let Some((_, aim, dist)) = target.filter(|(_, _, dist)| should_engage_target(pad_contest, *dist)) {
+                // The same errored direction drives both where the bot looks and where the
+                // shot actually goes: aim error is a single per-shot perturbation.
+                let dir = Quat::from_rotation_y(aim_error) * (aim - eye).normalize_or_zero();
                 new_yaw = dir_yaw(dir);
                 new_pitch = dir.y.asin();
                 // Shoot if we can.
@@ -466,9 +648,17 @@ fn bot_tick(world: &mut World) {
                     let mag = loadout.mags[slot];
                     if mag == 0 && !loadout.reloading {
                         want_reload = true;
-                    } else if mag > 0 && !loadout.reloading && now - world.resource::<BotState>().last_fire >= stats.fire_interval * 1.3 && dist <= stats.range {
+                    } else if mag > 0
+                        && !loadout.reloading
+                        && now - world.resource::<BotState>().last_fire >= stats.fire_interval * profile.cadence
+                        && dist <= stats.range
+                        && world.resource::<BotState>().engagement.ready(now, profile.reaction)
+                    {
                         fire_cmd = Some(Fire { origin: eye, dir });
-                        world.resource_mut::<BotState>().last_fire = now;
+                        let mut bs = world.resource_mut::<BotState>();
+                        bs.last_fire = now;
+                        let BotState { engagement, rng, .. } = &mut *bs;
+                        engagement.resample(profile.error, rng);
                     }
                 }
                 // Strafe sideways while engaging.
@@ -513,7 +703,8 @@ fn bot_tick(world: &mut World) {
                     }
                 }
                 let (target_xz, goal_sprint, hold) = goal.unwrap_or((zone_center, true, 0.0));
-                new_yaw = yaw_toward(xz, target_xz);
+                let nav_xz = river_navigate(xz, target_xz);
+                new_yaw = yaw_toward(xz, nav_xz);
                 new_pitch = 0.0;
                 if hold > 0.0 && xz.distance(target_xz) <= hold {
                     move_dir = Vec2::ZERO;
@@ -521,6 +712,35 @@ fn bot_tick(world: &mut World) {
                 } else {
                     move_dir = Vec2::new(0.0, 1.0);
                     sprint = goal_sprint;
+                }
+
+                // Stuck recovery. River banks (invisible to the probe raycast) and obstacle
+                // corners can wedge the probe-and-steer heuristic in a perfect equilibrium:
+                // the input is exactly cancelled by collision push-out and the bot freezes
+                // in place forever. Detect windows with clear intent to move but no progress
+                // and hold an evasive heading for a moment, steering consistently to one
+                // side so repeated traps slide along the wall in one direction rather than
+                // ping-ponging. Inert unless the bot is already making zero progress, so
+                // healthy movement is unchanged in every mode.
+                if move_dir.length_squared() > 0.0 {
+                    let mut bs = world.resource_mut::<BotState>();
+                    let clock = bs.clock;
+                    if clock - bs.stuck_ref_time >= 1.2 {
+                        if xz.distance(bs.stuck_ref_pos) < 1.0 && clock >= bs.stuck_until {
+                            bs.stuck_until = clock + 0.9;
+                            // Mostly keep one consistent slide direction; flip occasionally
+                            // so a long pocket that only opens the other way is escapable.
+                            if bs.rng.chance(0.25) {
+                                bs.stuck_sign = -bs.stuck_sign;
+                            }
+                        }
+                        bs.stuck_ref_pos = xz;
+                        bs.stuck_ref_time = clock;
+                    }
+                    if clock < bs.stuck_until {
+                        new_yaw = yaw_toward(xz, target_xz) + bs.stuck_sign * 1.4;
+                        sprint = true;
+                    }
                 }
             }
 
@@ -543,7 +763,7 @@ fn bot_tick(world: &mut World) {
             // Pickup. Besides loot, objective runners prods cores and carriers prod ports:
             // extraction/deposit channels are keyed off the interact event. Never fires for
             // objectives in standard modes (objective is always None there).
-            if now - world.resource::<BotState>().last_pickup_try > 0.5 {
+            if revive_target.is_none() && now - world.resource::<BotState>().last_pickup_try > 0.5 {
                 let near_objective = matches!(objective, Some(Objective::Core(t) | Objective::Port(t) | Objective::PowerPad(t)) if xz.distance(t) < PICKUP_RANGE * 1.5);
                 if near_objective || loot.iter().any(|l| l.distance(pos) < PICKUP_RANGE * 0.9) {
                     want_pickup = true;
@@ -551,7 +771,11 @@ fn bot_tick(world: &mut World) {
                 }
             }
             // Medkit.
-            if hp < 55.0 && loadout.medkits > 0 && now - world.resource::<BotState>().last_medkit_try > 4.5 {
+            if revive_target.is_none()
+                && hp < 55.0
+                && loadout.medkits > 0
+                && now - world.resource::<BotState>().last_medkit_try > 4.5
+            {
                 want_medkit = true;
                 world.resource_mut::<BotState>().last_medkit_try = now;
             }
@@ -566,23 +790,25 @@ fn bot_tick(world: &mut World) {
         bs.seq = bs.seq.wrapping_add(1);
         bs.seq
     };
-    let input = PlayerInput { seq, move_dir, yaw: new_yaw, pitch: new_pitch, sprint, jump };
+    let input = PlayerInput { seq, move_dir, yaw: new_yaw, pitch: new_pitch, sprint, jump, interact };
     let connected = world.resource::<RenetClient>().is_connected();
     if !connected {
         return;
     }
     world.commands().client_trigger(input);
-    if let Some(fire) = fire_cmd {
-        world.commands().client_trigger(fire);
-    }
-    if want_reload {
-        world.commands().client_trigger(Reload);
-    }
-    if want_pickup {
-        world.commands().client_trigger(Pickup);
-    }
-    if want_medkit {
-        world.commands().client_trigger(UseMedkit);
+    if state == PlayerState::Alive {
+        if let Some(fire) = fire_cmd {
+            world.commands().client_trigger(fire);
+        }
+        if want_reload {
+            world.commands().client_trigger(Reload);
+        }
+        if want_pickup {
+            world.commands().client_trigger(Pickup);
+        }
+        if want_medkit {
+            world.commands().client_trigger(UseMedkit);
+        }
     }
     // Switch to slot 0 by default; if it is empty but slot 1 has a weapon, switch.
     if matches!(state, PlayerState::Alive) && loadout.slots[0].is_none() && loadout.slots[1].is_some() && loadout.active != 1 {
@@ -591,6 +817,44 @@ fn bot_tick(world: &mut World) {
         world.commands().client_trigger(SwitchWeapon(0));
     }
     let _ = WeaponKind::Pistol; // silence unused in some cfgs
+}
+
+
+/// True when the straight segment from->to crosses the river annulus anywhere outside the
+/// cardinal bridge strips. Sampled densely; endpoints inside the annulus on a bridge are legal.
+fn river_blocked(from: Vec2, to: Vec2) -> bool {
+    const SAMPLES: usize = 48;
+    let margin = BRIDGE_HALF_WIDTH - 1.0;
+    for i in 1..SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let p = from.lerp(to, t);
+        let r = p.length();
+        if r > RIVER_INNER && r < RIVER_OUTER && p.x.abs() > margin && p.y.abs() > margin {
+            return true;
+        }
+    }
+    false
+}
+
+/// Steer toward `to`, routing through the cheapest cardinal bridge when the straight line is
+/// blocked by the river. Re-evaluated every tick: once the bot is mid-crossing on a bridge
+/// strip the direct segment tests clear again and it resumes straight-line movement.
+fn river_navigate(from: Vec2, to: Vec2) -> Vec2 {
+    if !river_blocked(from, to) {
+        return to;
+    }
+    let mid = (RIVER_INNER + RIVER_OUTER) * 0.5;
+    let bridges = [Vec2::new(mid, 0.0), Vec2::new(-mid, 0.0), Vec2::new(0.0, mid), Vec2::new(0.0, -mid)];
+    let mut best = bridges[0];
+    let mut best_cost = f32::MAX;
+    for b in bridges {
+        let cost = from.distance(b) + b.distance(to);
+        if cost < best_cost {
+            best_cost = cost;
+            best = b;
+        }
+    }
+    best
 }
 
 fn yaw_toward(from: Vec2, to: Vec2) -> f32 {

@@ -1,0 +1,23 @@
+Licensed threejsassets.com pack: Desert Kingdom Complete (desert-kingdom)
+Source axes retained: Y up, +Z forward. Dimensions are full XYZ bounds in metres.
+One primitive per GLB, Draco-compressed for repository storage, with baked world
+transforms, normals and vertex colors.
+
+Alias              Bundle path                               X       Y       Z     Forward / alignment
+south-1.glb        glb/individual/mudbrick_house.glb         4.628   3.480   4.643  +Z
+south-2.glb        glb/individual/granary_tower.glb          3.363   4.643   3.708  +Z
+south-3.glb        glb/individual/hypostyle_temple.glb       9.305   5.396   9.784  +Z
+south-4.glb        glb/individual/nomad_tent.glb             4.297   1.943   3.450  +Z
+south-5.glb        glb/prebuilds/bazaar_row.glb             16.012   3.084  11.177  Z aisle; stalls face inward (+X/-X)
+south-6.glb        glb/prebuilds/oasis_camp.glb             16.298   6.676  13.724  +Z; tent angled 0.2 rad toward +X
+south-7.glb        glb/prebuilds/temple_court.glb           12.806   7.180  19.370  +Z
+south-8.glb        glb/prebuilds/tomb_entrance.glb          12.006   6.740  12.308  +Z
+south-9.glb        glb/prebuilds/felucca_landing.glb         8.172   3.881  12.000  +Z; boat aligned roughly along Z
+south-road.glb     glb/individual/road_sand_straight.glb     4.000   0.267   4.000  +/-Z travel; square tile, kerbs parallel to Z
+south-barrier.glb  glb/individual/hieroglyph_stela.glb       1.958   2.925   1.664  +Z; solid stone slab, no dedicated barrier in pack
+south-utility.glb  glb/individual/stone_well.glb             2.184   2.171   1.872  +Z
+south-stall.glb    glb/individual/bazaar_stall.glb           3.086   2.892   3.245  +Z
+
+Prebuilds: 5/5, including the waterfront landing (a dock scene, not a building).
+All base and decor mesh nodes retained: 11, 8, 9, 11, 7 respectively for south-5 through south-9.
+Empty attachment slots omitted. South-1 through south-4 are standalone structures.

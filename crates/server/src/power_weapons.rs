@@ -429,7 +429,6 @@ fn explode_rocket(
             world.resource_mut::<DamageLedger>().record(
                 victim,
                 DamageRecord {
-                    attacker: rocket.shooter,
                     attacker_client_id: rocket.shooter_client_id,
                     attacker_squad,
                     amount: effective,

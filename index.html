@@ -38,6 +38,8 @@
 <link rel="stylesheet" href="assets/rooms.css">
 <script defer src="assets/guide.js"></script>
 <script defer src="assets/rooms.js"></script>
+<script defer src="assets/caster.js"></script>
+<script type="module" src="assets/soundtrack.js"></script>
 <style>
 html, body {
     margin: 0;
@@ -107,9 +109,14 @@ canvas {
             </div>
             <div class="actions">
                 <button id="quick" class="primary">Quick Play <span>»</span></button>
+                <button id="esports">Host Crownfall Circuit <span>Esports</span></button>
                 <button id="create">Create Lobby <span>+</span></button>
                 <form id="join-form" class="strip">
                     <input id="code" maxlength="6" aria-label="Lobby code" placeholder="6-char code" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                    <select id="join-role" aria-label="Room role">
+                        <option value="play">Play</option>
+                        <option value="watch">Request caster</option>
+                    </select>
                     <button id="join">Join</button>
                 </form>
                 <div class="strip secondary">
@@ -125,6 +132,7 @@ canvas {
                     <h2 id="room-code"></h2>
                     <button id="copy-code">Copy code</button>
                     <button id="copy-link">Copy link</button>
+                    <button id="invite-caster" hidden>Invite caster</button>
                 </div>
                 <input id="manual-copy" aria-label="Select to copy" readonly hidden>
             </header>
@@ -135,6 +143,13 @@ canvas {
             <div class="rules">
                 <small id="role"></small>
                 <fieldset id="settings" aria-label="Host controls">
+                    <div id="seat-controls" hidden>
+                        <label for="seat-member">Assign roster member</label>
+                        <select id="seat-member"></select>
+                        <select id="seat-position" aria-label="Team position or caster desk"></select>
+                        <button id="assign-seat">Assign / swap</button>
+                        <button id="dismiss-seat">Dismiss caster / request</button>
+                    </div>
                     <div class="strip" id="modes">
                         <button data-mode="classic">Classic</button>
                         <button data-mode="blitz">Blitz</button>
@@ -155,6 +170,15 @@ canvas {
                         <button id="remove" aria-label="Remove bot">−</button>
                         <button id="add" aria-label="Add bot">+</button>
                         <button id="fill">Fill to target</button>
+                    </div>
+                    <div class="strip">
+                        <label for="difficulty">Bot difficulty</label>
+                        <select id="difficulty">
+                            <option value="easy">Easy</option>
+                            <option value="medium" selected>Medium</option>
+                            <option value="hard">Hard</option>
+                            <option value="mixed">Mixed</option>
+                        </select>
                     </div>
                 </fieldset>
                 <div id="countdown" role="status"></div>

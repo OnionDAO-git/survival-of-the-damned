@@ -8,6 +8,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 #[cfg(not(target_arch = "wasm32"))]
 use sotd_shared::protocol::DEFAULT_PORT;
 use sotd_shared::protocol::LootKind;
+use sotd_shared::room_claim::RoomClaim;
 
 /// Startup configuration.
 /// Web: URL query `?server=ws://host:5001&name=Bob&offline=1&character=<id>&spectate=1&broadcast=1`.
@@ -18,6 +19,7 @@ pub struct ClientConfig {
     pub server_url: String,
     pub menu: bool,
     pub private_match: bool,
+    pub room_claim: Option<RoomClaim>,
     pub name: String,
     /// renet2 netcode client id; matches `Player::client_id` of our own entity.
     pub client_id: u64,
@@ -66,15 +68,15 @@ impl ClientConfig {
             let requested_menu = js_sys::Reflect::get(&window, &"__sotdMenu".into())
                 .ok().and_then(|v| v.as_bool()).unwrap_or(explicit_menu || default_root);
             let mut menu = requested_menu && !preview && !private_match;
-            let server_url = if let Some(code) = match_code.filter(|_| private_match) {
+            let (server_url, room_claim) = if let Some(code) = match_code.filter(|_| private_match) {
                 private_server(&window, &code).unwrap_or_else(|| {
                     // Navigation is asynchronous. Keep networking disabled even if it fails.
                     menu = true;
                     return_to_menu();
-                    String::new()
+                    (String::new(), None)
                 })
             } else {
-                query("server").unwrap_or_else(|| format!("{scheme}://{host}/ws"))
+                (query("server").unwrap_or_else(|| format!("{scheme}://{host}/ws")), None)
             };
             let broadcast = !menu && query("broadcast").is_some_and(|v| v != "0");
             let spectate = broadcast || (!menu && query("spectate").map_or(preview, |v| v != "0"));
@@ -96,6 +98,7 @@ impl ClientConfig {
                 server_url,
                 menu,
                 private_match,
+                room_claim,
                 name: query("name").filter(|n| !n.is_empty()).unwrap_or(default_name),
                 client_id,
                 offline: !menu && !private_match && query("offline").is_some_and(|v| v != "0"),
@@ -113,6 +116,7 @@ impl ClientConfig {
                 server_url: env("SOTD_SERVER").unwrap_or_else(|| format!("ws://127.0.0.1:{DEFAULT_PORT}")),
                 menu: false,
                 private_match: false,
+                room_claim: None,
                 name: env("SOTD_NAME").unwrap_or(default_name),
                 client_id,
                 offline: env("SOTD_OFFLINE").is_some_and(|v| v != "0"),
@@ -124,7 +128,7 @@ impl ClientConfig {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn private_server(window: &web_sys::Window, code: &str) -> Option<String> {
+fn private_server(window: &web_sys::Window, code: &str) -> Option<(String, Option<RoomClaim>)> {
     use js_sys::Reflect;
     if code.is_empty() {
         return None;
@@ -133,13 +137,15 @@ fn private_server(window: &web_sys::Window, code: &str) -> Option<String> {
     let raw = Reflect::get(&storage, &format!("sotd.match.{code}").into()).ok()?.as_string()?;
     let record = js_sys::JSON::parse(&raw).ok()?;
     let server = Reflect::get(&record, &"server".into()).ok()?.as_string()?;
+    let claim = Reflect::get(&record, &"claim".into()).ok()?.as_string()
+        .and_then(|s| RoomClaim::parse(&s));
     let url = url::Url::parse(&server).ok()?;
     let ticket = url.path().strip_prefix("/ws/play/")?;
     ((url.scheme() == "wss" || (url.scheme() == "ws" && window.location().protocol().ok()? == "http:"))
         && url.has_host() && url.username().is_empty() && url.password().is_none()
         && url.query().is_none() && url.fragment().is_none()
         && !ticket.is_empty() && ticket.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
-        .then(|| url.to_string())
+        .then(|| (url.to_string(), claim))
 }
 
 pub(crate) fn return_to_menu() {
@@ -205,11 +211,13 @@ pub struct LocalView {
     pub cursor_locked: bool,
     /// +1 = camera over right shoulder, -1 = left.
     pub shoulder: f32,
+    /// True when toggled into 1st-person camera view (V key).
+    pub first_person: bool,
 }
 
 impl Default for LocalView {
     fn default() -> Self {
-        Self { yaw: 0.0, pitch: -0.15, aiming: false, cursor_locked: false, shoulder: 1.0 }
+        Self { yaw: 0.0, pitch: -0.15, aiming: false, cursor_locked: false, shoulder: 1.0, first_person: false }
     }
 }
 

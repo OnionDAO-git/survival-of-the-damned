@@ -83,35 +83,54 @@
         const host = room.host === room.you;
         $('settings').disabled = !host || !!pending || room.starting;
         $('start').hidden = !host;
-        $('start').disabled = $('settings').disabled;
+        $('start').disabled = $('settings').disabled || !room.competitors;
         $('leave').disabled = !!pending || room.starting;
         $('lower').disabled = room.target <= 1;
         $('raise').disabled = room.target >= capacity();
         $('remove').disabled = !botCount();
-        $('add').disabled = room.players.length >= capacity();
+        $('add').disabled = room.competitors >= capacity();
         target.max = capacity();
-        $('fill').disabled = room.players.length >= room.target;
+        $('fill').disabled = room.competitors >= room.target;
     }
 
     function render() {
         controls();
         const bots = botCount();
         $('room-code').textContent = room.code;
-        $('counts').textContent = `${room.players.length} / ${capacity()}   ·   Humans ${room.players.length - bots}   ·   Bots ${bots}`;
-        $('players').replaceChildren(...room.players.map((p, i) => {
+        const circuit = room.mode === 'esports';
+        const host = room.host === room.you;
+        const desks = room.players.filter(p => p.role === 'caster').length;
+        $('invite-caster').hidden = $('seat-controls').hidden = !circuit || !host;
+        $('counts').textContent = `${room.competitors} / ${capacity()}   ·   Humans ${room.competitors - bots}   ·   Bots ${bots}` +
+            (circuit ? `   ·   Caster desks ${desks} / 4` : '');
+        const positions = circuit ? Array.from({length: 52}, (_,slot) =>
+            room.players.find(p => p.slot === slot) || {slot, name:'Open'}) : room.players;
+        if (circuit) positions.push(...room.players.filter(p => p.role === 'requested'));
+        $('players').replaceChildren(...positions.map((p, i) => {
             const row = document.createElement('li');
             row.classList.toggle('bot', p.bot);
             const number = document.createElement('span');
-            number.textContent = String(i + 1).padStart(2, '0');
+            number.textContent = circuit ? positionLabel(p.slot) : String(i + 1).padStart(2, '0');
             const name = document.createElement('bdi');
             name.textContent = p.name;
             const tags = document.createElement('strong');
-            tags.textContent = [p.id === room.you && 'YOU', p.id === room.host && 'HOST', p.bot ? 'BOT' : 'HUMAN']
+            tags.textContent = [p.id === room.you && 'YOU', p.id === room.host && 'HOST', p.bot ? 'BOT' : p.role === 'caster' ? 'CASTER' : p.id && 'HUMAN']
                 .filter(Boolean).join(' · ');
             row.append(number, name, tags);
             return row;
         }));
-        $('role').textContent = room.host === room.you ? 'Host controls' : 'Match rules · Host controls only';
+        if (circuit && host) {
+            const picker = $('seat-member'), prev = picker.value;
+            picker.replaceChildren(...room.players.map(p => new Option(`${p.name} · ${positionLabel(p.slot)}`, p.id)));
+            if (room.players.some(p => p.id === prev)) picker.value = prev;
+            syncSeat();
+        }
+        const self = room.players.find(p => p.id === room.you);
+        const role = host ? 'Host controls' : 'Match rules · Host controls only';
+        $('role').textContent = !circuit ? role : `${role} · ${self.role === 'requested' ?
+            'Caster request awaiting approval' : self.role === 'caster' ?
+            `Approved ${positionLabel(self.slot)} · You will launch in broadcast mode` : positionLabel(self.slot)}`;
+        $('start').firstChild.textContent = circuit && self.role === 'caster' ? 'Start & cast ' : 'Start Now ';
         for (const button of $('modes').children) {
             button.setAttribute('aria-pressed', button.dataset.mode === room.mode);
         }
@@ -119,6 +138,7 @@
         if (document.activeElement !== target || target.disabled || $('settings').disabled) target.value = room.target;
         $('auto').checked = room.auto;
         $('bots').textContent = `Bots · ${bots}`;
+        $('difficulty').value = room.difficulty;
         $('countdown').textContent = room.starting ? 'Launching match…' :
             room.countdown != null ? `Starting in ${Math.ceil(room.countdown)}s` :
             room.host === room.you ? 'Ready to start · Solo allowed' : 'Waiting for host';
@@ -134,26 +154,28 @@
         notice(message, error);
     }
 
-    function play({ticket, code, mode}) {
+    function play({ticket, code, mode, claim, watch, casterAuth}) {
         if (!room || room.code !== code || !ticket || !Object.hasOwn(modes, mode)) {
             return reset('Invalid match details. Match not joined.');
         }
         try {
             const endpoint = `${server()}/play/${encodeURIComponent(ticket)}`;
-            sessionStorage.setItem(`sotd.match.${code}`, JSON.stringify({server: endpoint}));
+            if (mode === 'esports' && !/^[a-f0-9]{32}$/.test(claim)) return reset('Missing seat reservation.');
+            sessionStorage.setItem(`sotd.match.${code}`, JSON.stringify({server: endpoint, claim}));
         } catch {
             return reset('Cannot open match. Allow session storage and try again.');
         }
         clearTimeout(timeout);
         socket.close();
         socket = null;
-        location.replace(page({play: 1, spectate: 0, match: code, mode, ...identity}, false));
+        location.replace(page({play: 1, spectate: watch ? 1 : 0, ...(watch && {broadcast:1}),
+            ...(casterAuth && {caster:1}), match: code, mode, ...identity}, false));
     }
 
     // A countdown tick or another player's arrival may precede our command's response.
     function acknowledged() {
         switch (pending?.type) {
-            case 'settings': return ['mode', 'target', 'auto'].every(key => pending[key] === room[key]);
+            case 'settings': return ['mode', 'target', 'auto', 'difficulty'].every(key => pending[key] === room[key]);
             case 'bots': return pending.count === botCount();
             case 'start': return room.starting;
             case 'leave': return false;
@@ -163,6 +185,7 @@
 
     function receive(data) {
         if (data.type === 'play') return play(data);
+        if (data.type === 'closed') return reset('Room closed or caster request dismissed.');
         if (data.type === 'left') return reset('Left lobby.', false);
         if (data.type === 'error') {
             if (!room) return reset(data.message);
@@ -218,10 +241,12 @@
         }
     }
 
-    $('create').onclick = () => {
+    function createLobby(mode, target) {
         identity = player();
-        send({type: 'create', name: identity.name, mode: 'classic', target: 8, auto: false});
-    };
+        send({type: 'create', name: identity.name, mode, target, auto: false});
+    }
+    $('create').onclick = () => createLobby('classic', 8);
+    $('esports').onclick = () => createLobby('esports', 48);
     $('join-form').onsubmit = event => {
         event.preventDefault();
         const code = $('code').value.trim().toUpperCase();
@@ -231,12 +256,12 @@
             return;
         }
         identity = player();
-        send({type: 'join', name: identity.name, code});
+        send({type: 'join', name: identity.name, code, watch: $('join-role').value === 'watch'});
     };
     function settings(update) {
         if (Object.keys(update).every(key => update[key] === room[key])) return;
-        const {mode, target, auto} = room;
-        send({type: 'settings', mode, target, auto, ...update});
+        const {mode, target, auto, difficulty} = room;
+        send({type: 'settings', mode, target, auto, difficulty, ...update});
     }
     for (const button of $('modes').children) button.onclick = () => {
         const mode = button.dataset.mode;
@@ -253,9 +278,32 @@
         }
     };
     $('auto').onchange = () => settings({auto: $('auto').checked});
+    $('difficulty').onchange = () => settings({difficulty: $('difficulty').value});
     $('add').onclick = () => send({type: 'bots', count: botCount() + 1});
     $('remove').onclick = () => send({type: 'bots', count: botCount() - 1});
-    $('fill').onclick = () => send({type: 'bots', count: room.target - room.players.length + botCount()});
+    $('fill').onclick = () => send({type: 'bots', count: room.target - room.competitors + botCount()});
+    function positionLabel(slot) {
+        if (slot == null) return 'Pending approval';
+        return slot < 48 ? `Trio ${Math.floor(slot/3)+1} · ${slot%3+1}` : `Desk ${slot-47}`;
+    }
+    const positions = $('seat-position');
+    positions.replaceChildren(...Array.from({length:48}, (_,i) => new Option(positionLabel(i), i)), new Option('Approve caster desk','cast'));
+    function syncSeat() {
+        const p = room.players.find(p => p.id === $('seat-member').value);
+        if (!p) return;
+        positions.value = p.slot != null && p.slot < 48 ? String(p.slot) : 'cast';
+        positions.options[48].disabled = p.bot;
+        $('dismiss-seat').disabled = p.id === room.you || !['caster','requested'].includes(p.role);
+    }
+    $('seat-member').onchange = syncSeat;
+    $('assign-seat').onclick = () => {
+        const member = $('seat-member').value;
+        const p = room.players.find(p => p.id === member);
+        const slot = positions.value === 'cast' ? null : Number(positions.value);
+        if (slot == null ? p.role === 'caster' : p.slot === slot) return;
+        send({type:'assign', member, slot});
+    };
+    $('dismiss-seat').onclick = () => send({type:'dismiss', member:$('seat-member').value});
     $('start').onclick = () => send({type: 'start'});
     $('leave').onclick = () => {
         history.replaceState(null, '', page({menu: 1}));
@@ -277,6 +325,7 @@
     }
     $('copy-code').onclick = () => copy(room.code, 'Code');
     $('copy-link').onclick = () => copy(page({room: room.code}), 'Link');
+    $('invite-caster').onclick = () => copy(page({room:room.code, watch:1}), 'Caster request link');
 
     function sync() {
         const menu = !!window.__sotdMenu;
@@ -287,6 +336,7 @@
     }
     $('name').value = (params.get('name') || '').slice(0, 24);
     $('code').value = (params.get('room') || '').toUpperCase();
+    $('join-role').value = params.get('watch') === '1' ? 'watch' : 'play';
     window.addEventListener('sotd-menu-change', sync);
     document.addEventListener('pointerlockchange', sync);
     sync();

@@ -3,6 +3,10 @@ use bevy::prelude::*;
 use crate::consts::*;
 use crate::rng::SplitMix64;
 
+mod prefabs;
+mod settlements;
+pub use settlements::PrefabPlacement;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Biome {
     Loop,
@@ -64,6 +68,9 @@ pub struct WorldMap {
     pub seed: u64,
     pub obstacles: Vec<Obstacle>,
     pub landmarks: Vec<Landmark>,
+    pub prefabs: Vec<PrefabPlacement>,
+    /// Collision proxies rendered via `prefabs`, not standalone obstacles.
+    pub prefab_obstacles: std::ops::Range<usize>,
     /// Uniform `GRID_CELL` XZ grid of obstacle indices. Layout is private to the sim.
     pub(crate) grid: ObstacleGrid,
 }
@@ -222,7 +229,7 @@ pub fn det_sin_cos(angle: f32) -> (f32, f32) {
 /// Half-width of the kept-clear avenues along the axes (Loop avenues + bridge approaches).
 const AVENUE_HALF: f32 = 7.0;
 /// Outer extent of the kept-clear axis corridors.
-const AVENUE_REACH: f32 = 130.0;
+const AVENUE_REACH: f32 = 157.0;
 /// Skyscrapers must lie fully inside this radius.
 const CITY_RADIUS: f32 = 66.0;
 
@@ -257,6 +264,9 @@ impl Builder {
         let a = Vec2::new(AVENUE_HALF, AVENUE_REACH);
         let b = Vec2::new(AVENUE_REACH, AVENUE_HALF);
         if rects_overlap(mn, mx, -a, a) || rects_overlap(mn, mx, -b, b) {
+            return false;
+        }
+        if settlements::on_cross_street(mn, mx) {
             return false;
         }
         if self.keepouts.iter().any(|(c, r)| shape.footprint_distance(*c) < *r) {
@@ -351,6 +361,9 @@ impl WorldMap {
 
         // ---- Landmarks (forced composites) ----
         Self::build_landmarks(&mut b, &mut rng, &mut landmarks);
+        let start = b.obstacles.len();
+        let prefabs = settlements::build(&mut b);
+        let prefab_obstacles = start..b.obstacles.len();
 
         // ---- Loop city ----
         let lots = [(8.0f32, 19.0f32), (27.0, 38.0), (46.0, 57.0)];
@@ -416,7 +429,7 @@ impl WorldMap {
         Self::scatter(&mut b, &mut rng, Biome::Desert, 380, 5000);
         Self::scatter(&mut b, &mut rng, Biome::Wasteland, 380, 5000);
 
-        WorldMap { seed, obstacles: b.obstacles, landmarks, grid: b.grid }
+        WorldMap { seed, obstacles: b.obstacles, landmarks, prefabs, prefab_obstacles, grid: b.grid }
     }
 
     fn scatter(b: &mut Builder, rng: &mut SplitMix64, biome: Biome, target: usize, attempts: usize) {
@@ -594,7 +607,7 @@ impl WorldMap {
             let (mn, mx) = o.shape.footprint_aabb();
             grid.insert(i as u32, mn, mx);
         }
-        WorldMap { seed, obstacles, landmarks, grid }
+        WorldMap { seed, obstacles, landmarks, prefabs: Vec::new(), prefab_obstacles: 0..0, grid }
     }
 
     /// Indices of obstacles whose XZ footprint may overlap the circle (from the grid, may include

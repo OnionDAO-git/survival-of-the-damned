@@ -9,6 +9,7 @@ mod debug;
 mod geo;
 mod kit;
 mod objectives;
+mod pressure;
 mod palette;
 mod power;
 pub(crate) mod roster;
@@ -34,6 +35,7 @@ impl Plugin for WorldRenderPlugin {
                 Update,
                 (
                     rebuild_world,
+                    pressure::render_predators,
                     atmosphere::configure_camera,
                     atmosphere::update_atmosphere,
                     zone_wall::update_zone,
@@ -43,16 +45,17 @@ impl Plugin for WorldRenderPlugin {
                     objectives::animate_core_visuals,
                     objectives::animate_port_lights,
                     objectives::update_beacon_visuals,
-                    power::update_pad_visuals,
-                    power::update_projectiles,
                     actors::update_parachutes,
                     actors::animate_survivors,
                     actors::animate_legs.after(actors::animate_survivors),
+                    actors::update_squad_downed_markers,
+                    actors::update_downed_materials,
                     actors::update_held_weapons,
                     actors::animate_loot,
                     tracers::update_fx,
                 ),
             )
+            .add_systems(Update, (power::update_pad_visuals, power::update_projectiles))
             .add_observer(actors::on_player_added)
             .add_observer(actors::on_loot_added)
             .add_observer(objectives::on_core_added)

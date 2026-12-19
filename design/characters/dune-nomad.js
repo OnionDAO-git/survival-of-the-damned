@@ -94,10 +94,18 @@ export function createCharacter(THREE) {
   const legsGroup = new THREE.Group();
   group.add(legsGroup);
 
+  const hipY = 0.82;
+
   function buildDesertBootLeg(side) {
     // side: +1 = left (+X), -1 = right (-X)
     const leg = new THREE.Group();
-    leg.position.set(side * 0.175, 0, 0);
+    leg.name = side === 1 ? 'leftLeg' : 'rightLeg';
+    leg.position.set(side * 0.175, hipY, 0);
+
+    // Offset child keeps hip pivot at y = hipY while boots rest cleanly at y = 0.00
+    const legMeshGroup = new THREE.Group();
+    legMeshGroup.position.set(0, -hipY, 0);
+    leg.add(legMeshGroup);
 
     // Chunky boot sole: height 0.06, centered at y = 0.03 -> bottom rests at y = 0.00
     const sole = makeMesh(
@@ -105,7 +113,7 @@ export function createCharacter(THREE) {
       materials.bootSole,
       [0, 0.03, 0.045]
     );
-    leg.add(sole);
+    legMeshGroup.add(sole);
 
     // Foot vamp / upper leather boot
     const vamp = makeMesh(
@@ -113,7 +121,7 @@ export function createCharacter(THREE) {
       materials.leather,
       [0, 0.11, 0.035]
     );
-    leg.add(vamp);
+    legMeshGroup.add(vamp);
 
     // Slightly upturned desert toe cap
     const toeCap = makeMesh(
@@ -123,7 +131,7 @@ export function createCharacter(THREE) {
       [Math.PI * 0.42, 0, 0],
       [1.05, 1.0, 0.72]
     );
-    leg.add(toeCap);
+    legMeshGroup.add(toeCap);
 
     // Wrapped shin / boot shaft
     const shin = makeMesh(
@@ -131,7 +139,7 @@ export function createCharacter(THREE) {
       materials.leather,
       [0, 0.29, 0]
     );
-    leg.add(shin);
+    legMeshGroup.add(shin);
 
     // Crisscrossed linen-sand desert leg wraps
     for (let i = 0; i < 4; i++) {
@@ -143,7 +151,7 @@ export function createCharacter(THREE) {
         [0, wrapY, 0],
         [Math.PI / 2 + tilt, 0, side * 0.08]
       );
-      leg.add(wrap);
+      legMeshGroup.add(wrap);
     }
 
     // Boot cuff with brass buckle accent
@@ -152,14 +160,14 @@ export function createCharacter(THREE) {
       materials.vest,
       [0, 0.47, 0]
     );
-    leg.add(cuff);
+    legMeshGroup.add(cuff);
 
     const cuffStud = makeMesh(
       new THREE.BoxGeometry(0.04, 0.04, 0.03),
       materials.brass,
       [side * 0.115, 0.47, 0.06]
     );
-    leg.add(cuffStud);
+    legMeshGroup.add(cuffStud);
 
     // Baggy desert linen harem trouser thigh
     const thigh = makeMesh(
@@ -169,13 +177,15 @@ export function createCharacter(THREE) {
       [0, 0, 0],
       [1.06, 1, 1.04]
     );
-    leg.add(thigh);
+    legMeshGroup.add(thigh);
 
     return leg;
   }
 
-  legsGroup.add(buildDesertBootLeg(1));
-  legsGroup.add(buildDesertBootLeg(-1));
+  const leftLeg = buildDesertBootLeg(1);
+  const rightLeg = buildDesertBootLeg(-1);
+  legsGroup.add(leftLeg);
+  legsGroup.add(rightLeg);
 
   // =========================================================================
   // 2. UPPER BODY ROOT (breathes & sways smoothly while feet stay grounded)
@@ -204,14 +214,21 @@ export function createCharacter(THREE) {
   );
   upperBody.add(tunicHem);
 
-  // Front & back flowing tunic loincloth panels
+  // Front & back flowing tunic loincloth panels (articulated at hip edge for desert breeze flutter)
+  const frontTabardPivot = new THREE.Group();
+  frontTabardPivot.position.set(0, 0.04, 0.24);
+  upperBody.add(frontTabardPivot);
+  const frontTabardOffset = new THREE.Group();
+  frontTabardOffset.position.set(0, -0.04, -0.24);
+  frontTabardPivot.add(frontTabardOffset);
+
   const frontPanel = makeMesh(
     new THREE.BoxGeometry(0.24, 0.44, 0.05),
     materials.linen,
     [0, -0.16, 0.285],
     [-0.14, 0, 0]
   );
-  upperBody.add(frontPanel);
+  frontTabardOffset.add(frontPanel);
 
   const frontPanelTrim = makeMesh(
     new THREE.BoxGeometry(0.255, 0.055, 0.058),
@@ -219,7 +236,14 @@ export function createCharacter(THREE) {
     [0, -0.355, 0.315],
     [-0.14, 0, 0]
   );
-  upperBody.add(frontPanelTrim);
+  frontTabardOffset.add(frontPanelTrim);
+
+  const backTabardPivot = new THREE.Group();
+  backTabardPivot.position.set(0, 0.04, -0.24);
+  upperBody.add(backTabardPivot);
+  const backTabardOffset = new THREE.Group();
+  backTabardOffset.position.set(0, -0.04, 0.24);
+  backTabardPivot.add(backTabardOffset);
 
   const backPanel = makeMesh(
     new THREE.BoxGeometry(0.28, 0.46, 0.05),
@@ -227,7 +251,7 @@ export function createCharacter(THREE) {
     [0, -0.17, -0.285],
     [0.16, 0, 0]
   );
-  upperBody.add(backPanel);
+  backTabardOffset.add(backPanel);
 
   const backPanelTrim = makeMesh(
     new THREE.BoxGeometry(0.295, 0.055, 0.058),
@@ -235,7 +259,7 @@ export function createCharacter(THREE) {
     [0, -0.375, -0.32],
     [0.16, 0, 0]
   );
-  upperBody.add(backPanelTrim);
+  backTabardOffset.add(backPanelTrim);
 
   // --- Torso Group (chest, tunic, vest, shoulders, arms, head, blades) ---
   const torsoGroup = new THREE.Group();
@@ -431,8 +455,10 @@ export function createCharacter(THREE) {
     return canteen;
   }
 
-  beltGroup.add(buildCanteen(1));
-  beltGroup.add(buildCanteen(-1));
+  const leftCanteen = buildCanteen(1);
+  const rightCanteen = buildCanteen(-1);
+  beltGroup.add(leftCanteen);
+  beltGroup.add(rightCanteen);
 
   // Small desert scout pouch at front-left waist
   const pouch = makeMesh(
@@ -764,15 +790,23 @@ export function createCharacter(THREE) {
   );
   headGroup.add(keffiyehBrow);
 
-  // Draped side folds framing the face & falling to shoulders
+  // Draped side folds framing the face & falling to shoulders (pivoted for breeze flutter)
+  const sideDrapePivots = [];
   for (const side of [-1, 1]) {
+    const drapePivot = new THREE.Group();
+    drapePivot.position.set(side * 0.24, 0.38, -0.03);
+    headGroup.add(drapePivot);
+    const drapeOffset = new THREE.Group();
+    drapeOffset.position.set(-side * 0.24, -0.38, 0.03);
+    drapePivot.add(drapeOffset);
+
     const sideDrape = makeMesh(
       new THREE.BoxGeometry(0.11, 0.38, 0.26),
       materials.ochre,
       [side * 0.255, 0.21, -0.03],
       [0.08, 0, side * 0.14]
     );
-    headGroup.add(sideDrape);
+    drapeOffset.add(sideDrape);
 
     const sideTrim = makeMesh(
       new THREE.BoxGeometry(0.035, 0.37, 0.045),
@@ -780,7 +814,9 @@ export function createCharacter(THREE) {
       [side * 0.285, 0.20, 0.095],
       [0.08, 0, side * 0.14]
     );
-    headGroup.add(sideTrim);
+    drapeOffset.add(sideTrim);
+
+    sideDrapePivots.push({ pivot: drapePivot, side });
   }
 
   // Traditional twisted dark Agal headband cord + gold clasp bands
@@ -935,64 +971,124 @@ export function createCharacter(THREE) {
   });
 
   // =========================================================================
+  // Expose Articulated Limb Pivots for fluid-animator.js
+  // =========================================================================
+  torsoGroup.name = 'torso';
+  headGroup.name = 'head';
+  leftArm.name = 'leftArm';
+  rightArm.name = 'rightArm';
+
+  group.userData.limbs = {
+    torso: torsoGroup,
+    head: headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+  };
+
+  // =========================================================================
   // 8. IDLE ANIMATION LOOP: update(t)
   // =========================================================================
   function update(t) {
-    const breath = Math.sin(t * 2.1);
-    const sway = Math.sin(t * 1.35);
+    const time = typeof t === 'number' && Number.isFinite(t) ? t : 0;
 
-    // Subtle idle breathing (keeps boots planted at y = 0)
-    upperBody.position.y = 0.82 + breath * 0.018;
+    // 1. Layered organic breathing & fluid desert-scout weight shift
+    const breathPrimary = Math.sin(time * 2.05);
+    const breathDeep = Math.sin(time * 0.96 + 0.4);
+    const breath = breathPrimary * 0.74 + breathDeep * 0.26;
+    const weightShift = Math.sin(time * 0.95) * 0.78 + Math.sin(time * 1.9 + 0.5) * 0.22;
+
+    upperBody.position.y = 0.82 + breath * 0.019 - Math.abs(weightShift) * 0.004;
+    upperBody.position.x = weightShift * 0.016;
+    upperBody.rotation.z = -weightShift * 0.018;
+
     torsoGroup.scale.set(1 + breath * 0.012, 1 + breath * 0.014, 1 + breath * 0.016);
-    torsoGroup.rotation.y = sway * 0.035;
+    torsoGroup.rotation.x = 0.01 + Math.sin(time * 2.05 - 0.45) * 0.018;
+    torsoGroup.rotation.y = weightShift * 0.042;
+    torsoGroup.rotation.z = weightShift * 0.014;
 
-    // Gentle head scan / oasis scout alertness
-    headGroup.rotation.y = Math.sin(t * 0.85) * 0.09;
-    headGroup.rotation.x = Math.sin(t * 1.7 + 0.6) * 0.025;
+    // Subtle grounded leg counter-balance during idle weight shift
+    leftLeg.rotation.x = weightShift * 0.016;
+    leftLeg.rotation.z = -weightShift * 0.012;
+    rightLeg.rotation.x = -weightShift * 0.016;
+    rightLeg.rotation.z = -weightShift * 0.012;
 
-    // Subtle arm sway
-    leftArm.rotation.x = 0.08 + Math.sin(t * 1.9) * 0.065;
-    leftArm.rotation.z = 0.14 + Math.cos(t * 1.4) * 0.028;
-    rightArm.rotation.x = 0.08 - Math.sin(t * 1.9) * 0.065;
-    rightArm.rotation.z = -0.14 - Math.cos(t * 1.4) * 0.028;
+    // 2. Smooth multi-harmonic head lookout scan & subtle poise tilt
+    headGroup.rotation.y = Math.sin(time * 0.78) * 0.095 + Math.sin(time * 1.62 + 0.7) * 0.028;
+    headGroup.rotation.x = Math.sin(time * 1.65 + 0.6) * 0.024 + breath * 0.014;
+    headGroup.rotation.z = Math.sin(time * 0.64 + 1.2) * 0.024 - weightShift * 0.016;
 
-    // Billowing desert wind on trailing keffiyeh scarf tail
-    const wind1 = Math.sin(t * 3.0);
-    const wind2 = Math.sin(t * 3.0 - 0.9);
-    const wind3 = Math.sin(t * 3.0 - 1.8);
-    scarfSeg1.rotation.x = 0.12 + wind1 * 0.1;
-    scarfSeg1.rotation.z = wind1 * 0.08;
-    scarfSeg2.rotation.x = 0.14 + wind2 * 0.14;
-    scarfSeg2.rotation.z = wind2 * 0.11;
-    scarfSeg3.rotation.x = 0.16 + wind3 * 0.18;
-    scarfSeg3.rotation.z = wind3 * 0.14;
+    // 3. Fluid oasis-scout arm sway with breathing lift & counterbalance
+    const armWave = Math.sin(time * 1.75);
+    leftArm.rotation.x = 0.08 + armWave * 0.062 + breath * 0.015;
+    leftArm.rotation.z = 0.14 + Math.cos(time * 1.35) * 0.026 + breath * 0.014 - weightShift * 0.015;
+    rightArm.rotation.x = 0.08 - armWave * 0.062 + breath * 0.015;
+    rightArm.rotation.z = -0.14 - Math.cos(time * 1.35) * 0.026 - breath * 0.014 - weightShift * 0.015;
 
-    // Pulsing & slowly rotating sunstone-gold ground ring
-    const ringPulse = 1 + Math.sin(t * 2.8) * 0.04;
+    // 4. Secondary cloth & gear flutter (3-segment keffiyeh scarf, linen tabards, side drapes, canteens)
+    const gust = 0.7 + 0.3 * Math.sin(time * 0.85 + 0.4);
+    const wind1 = Math.sin(time * 3.1) * gust + Math.sin(time * 5.6 + 0.3) * 0.22;
+    const wind2 = Math.sin(time * 3.1 - 0.85) * gust + Math.sin(time * 5.6 - 0.7) * 0.28;
+    const wind3 = Math.sin(time * 3.1 - 1.7) * gust + Math.sin(time * 5.6 - 1.5) * 0.34;
+    scarfSeg1.rotation.x = 0.12 + wind1 * 0.11;
+    scarfSeg1.rotation.y = Math.cos(time * 2.1) * 0.06;
+    scarfSeg1.rotation.z = wind1 * 0.085;
+    scarfSeg2.rotation.x = 0.14 + wind2 * 0.15;
+    scarfSeg2.rotation.y = Math.cos(time * 2.1 - 0.7) * 0.09;
+    scarfSeg2.rotation.z = wind2 * 0.115;
+    scarfSeg3.rotation.x = 0.16 + wind3 * 0.19;
+    scarfSeg3.rotation.y = Math.cos(time * 2.1 - 1.4) * 0.12;
+    scarfSeg3.rotation.z = wind3 * 0.145;
+
+    // Linen front & back tabards billowing smoothly in desert breeze
+    frontTabardPivot.rotation.x = -0.02 + Math.sin(time * 2.7 - 0.4) * 0.055 * gust;
+    frontTabardPivot.rotation.z = Math.sin(time * 2.1) * 0.03 + weightShift * 0.02;
+    backTabardPivot.rotation.x = 0.04 + Math.sin(time * 2.7 - 1.1) * 0.075 * gust;
+    backTabardPivot.rotation.z = Math.cos(time * 2.1 - 0.6) * 0.035 + weightShift * 0.02;
+
+    // Keffiyeh side folds subtle flutter
+    for (let i = 0; i < sideDrapePivots.length; i++) {
+      const sd = sideDrapePivots[i];
+      sd.pivot.rotation.z = sd.side * (0.015 + Math.sin(time * 3.3 + sd.side * 0.8) * 0.035 * gust);
+      sd.pivot.rotation.x = Math.cos(time * 2.6 + sd.side * 0.5) * 0.025 * gust;
+    }
+
+    // Twin hip canteens subtle pendulum response
+    leftCanteen.rotation.z = -0.16 - weightShift * 0.045 + Math.sin(time * 2.2) * 0.018;
+    rightCanteen.rotation.z = 0.16 - weightShift * 0.045 - Math.sin(time * 2.2) * 0.018;
+
+    // 5. Smooth layered sunstone-gold rune aura pulse
+    const auraPulse = 0.5 + 0.5 * (Math.sin(time * 2.5) * 0.72 + Math.sin(time * 5.0 + 0.5) * 0.28);
+    const ringPulse = 1 + (auraPulse - 0.5) * 0.068;
+    const innerPulse = 1 - (auraPulse - 0.5) * 0.055;
     outerRing.scale.set(ringPulse, ringPulse, 0.45);
-    innerRing.scale.set(1 + Math.cos(t * 2.8) * 0.035, 1 + Math.cos(t * 2.8) * 0.035, 0.4);
-    ringGlyphs.rotation.y = t * 0.45;
-    materials.vfxRing.emissiveIntensity = 1.25 + Math.sin(t * 3.2) * 0.35;
-    materials.vfxRingInner.emissiveIntensity = 1.05 + Math.cos(t * 3.2) * 0.3;
+    innerRing.scale.set(innerPulse, innerPulse, 0.4);
+    ringGlyphs.rotation.y = time * 0.48;
+    groundRingGroup.rotation.y = -time * 0.14;
+    materials.vfxRing.emissiveIntensity = 1.15 + auraPulse * 0.55;
+    materials.vfxRingInner.emissiveIntensity = 0.95 + (1 - auraPulse) * 0.48;
+    materials.vfxMote.emissiveIntensity = 1.15 + auraPulse * 0.45;
+    materials.eyeGlow.emissiveIntensity = 0.58 + auraPulse * 0.24;
 
-    // 6 swirling golden sand-dust / mirage motes spiraling around Zara
+    // 6. 6 swirling golden sand-dust / mirage motes spiraling around Zara
     for (let i = 0; i < mirageMotes.length; i++) {
       const m = mirageMotes[i];
-      const angle = t * m.speed + m.phase;
+      const angle = time * m.speed + m.phase;
       // Ascending & cycling helical height between y = 0.16 and y = 2.02
-      const cycle = (t * 0.28 + m.heightOffset) % 1;
+      const cycle = ((time * 0.28 + m.heightOffset) % 1 + 1) % 1;
       const y = 0.16 + cycle * 1.86;
       // Taper radius slightly near top and bottom for a sand-vortex silhouette
       const radiusEnvelope = Math.sin(cycle * Math.PI) * 0.22 + 0.85;
-      const r = m.baseRadius * radiusEnvelope + Math.sin(t * 2.4 + m.phase) * 0.05;
+      const r = m.baseRadius * radiusEnvelope + Math.sin(time * 2.4 + m.phase) * 0.05;
 
       m.mesh.position.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
-      m.mesh.rotation.x = t * 2.2 + m.phase;
-      m.mesh.rotation.y = t * 2.8 - m.phase;
+      m.mesh.rotation.x = time * 2.2 + m.phase;
+      m.mesh.rotation.y = time * 2.8 - m.phase;
 
       // Smooth fade-in/out scale at bottom and top of spiral
       const pop = Math.sin(cycle * Math.PI);
-      const s = m.baseScale * (0.45 + pop * 0.75);
+      const s = Math.max(0.001, m.baseScale * (0.45 + pop * 0.75));
       m.mesh.scale.set(s, s * 1.25, s);
     }
   }

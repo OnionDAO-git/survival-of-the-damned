@@ -5,6 +5,7 @@ use std::time::Instant;
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::json;
+use crate::room_seats::{Seats, Manifest, PLAYERS};
 
 const COUNTDOWN: u64 = 5;
 const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -18,8 +19,11 @@ pub(crate) struct Rooms {
 pub struct Launch {
     pub code: String,
     pub mode: String,
+    pub difficulty: Difficulty,
     pub humans: Vec<u64>,
     pub bots: usize,
+    pub competitors: usize,
+    pub manifest: Option<Manifest>,
 }
 
 #[derive(Deserialize)]
@@ -35,7 +39,11 @@ enum Command {
         #[serde(default)]
         name: String,
         code: String,
+        #[serde(default)]
+        watch: bool,
     },
+    Assign { member: String, slot: Option<u8> },
+    Dismiss { member: String },
     Settings {
         #[serde(flatten)]
         settings: Settings,
@@ -47,17 +55,40 @@ enum Command {
     Leave,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    Easy,
+    #[default]
+    Medium,
+    Hard,
+    Mixed,
+}
+
+impl Difficulty {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Easy => "easy",
+            Self::Medium => "medium",
+            Self::Hard => "hard",
+            Self::Mixed => "mixed",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Settings {
     mode: String,
     target: usize,
+    #[serde(default)]
+    difficulty: Difficulty,
     #[serde(default)]
     auto: bool,
 }
 
 impl Settings {
     fn capacity(&self) -> usize {
-        if self.mode == "esports" { 48 } else { 32 }
+        if self.mode == "esports" { PLAYERS.into() } else { 32 }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -78,6 +109,7 @@ struct Room {
     humans: Vec<(u64, String)>,
     bots: usize,
     phase: Phase,
+    seats: Option<Seats>,
 }
 
 #[derive(Clone, Copy)]
@@ -89,12 +121,16 @@ enum Phase {
 }
 
 impl Room {
+    fn competitors(&self) -> usize {
+        self.seats.as_ref().map_or(self.humans.len() + self.bots, Seats::competitors)
+    }
+
     fn starting(&self) -> bool {
         matches!(self.phase, Phase::Requested | Phase::Launching)
     }
 
     fn eligible(&self) -> bool {
-        self.settings.auto && self.humans.len() + self.bots >= self.settings.target
+        self.settings.auto && self.competitors() >= self.settings.target
     }
 
     // Cancel even if the room falls below target and refills between ticks.
@@ -150,7 +186,13 @@ impl Rooms {
             Command::Create { name, settings } => {
                 settings.validate()?;
                 let code = self.new_code();
+                let seats = if settings.mode == "esports" {
+                    let mut seats = Seats::default();
+                    seats.add(id.to_string(), false)?;
+                    Some(seats)
+                } else { None };
                 let room = Room {
+                    seats,
                     settings,
                     humans: vec![(id, player_name(&name))],
                     bots: 0,
@@ -159,13 +201,17 @@ impl Rooms {
                 self.rooms.insert(code.clone(), room);
                 self.membership.insert(id, code);
             }
-            Command::Join { name, code } => {
+            Command::Join { name, code, watch } => {
                 let code = code.trim().to_ascii_uppercase();
                 let room = self.rooms.get_mut(&code).ok_or("Room not found")?;
                 if room.starting() {
                     return Err("Match is starting".into());
                 }
-                if room.humans.len() + room.bots >= room.settings.capacity() {
+                if let Some(seats) = &mut room.seats {
+                    seats.add(id.to_string(), watch)?;
+                } else if watch {
+                    return Err("Private casting requires an esports room".into());
+                } else if room.humans.len() + room.bots >= room.settings.capacity() {
                     return Err("Room is full".into());
                 }
                 room.humans.push((id, player_name(&name)));
@@ -174,21 +220,55 @@ impl Rooms {
             Command::Settings { settings } => {
                 let room = self.hosted(id)?;
                 settings.validate()?;
-                if room.humans.len() + room.bots > settings.capacity() {
+                if settings.mode != "esports" && room.humans.len() + room.bots > settings.capacity() {
                     return Err("Too many players for this mode".into());
+                }
+                if settings.mode == "esports" && room.seats.is_none() {
+                    let mut seats = Seats::default();
+                    for (player, _) in &room.humans { seats.add(player.to_string(), false)?; }
+                    for n in 1..=room.bots { seats.add(format!("bot-{n}"), false)?; }
+                    room.seats = Some(seats);
+                } else if settings.mode != "esports" && room.seats.is_some() {
+                    if room.competitors() != room.humans.len() + room.bots {
+                        return Err("Remove casters and watch requests before switching modes".into());
+                    }
+                    room.seats = None;
                 }
                 room.settings = settings;
                 room.check_countdown();
             }
             Command::Bots { count } => {
                 let room = self.hosted(id)?;
-                if count > room.settings.capacity().saturating_sub(room.humans.len()) {
+                if count > room.settings.capacity() - (room.competitors() - room.bots) {
                     return Err("Too many bots for this room".into());
+                }
+                if let Some(seats) = &mut room.seats {
+                    for n in count+1..=room.bots { seats.remove(&format!("bot-{n}")); }
+                    for n in room.bots+1..=count { seats.add(format!("bot-{n}"), false)?; }
                 }
                 room.bots = count;
                 room.check_countdown();
             }
-            Command::Start => self.hosted(id)?.phase = Phase::Requested,
+            Command::Assign { member, slot } => {
+                let room = self.hosted(id)?;
+                room.seats.as_mut().ok_or("Not an esports room")?.assign(&member, slot)?;
+                room.check_countdown();
+            }
+            Command::Dismiss { member } => {
+                let room = self.hosted(id)?;
+                let seats = room.seats.as_ref().ok_or("Not an esports room")?;
+                let member: u64 = member.parse().map_err(|_| "Choose a human caster or request")?;
+                if id == member || !room.humans.iter().any(|(m,_)| *m == member)
+                    || seats.slot(&member.to_string()).is_some_and(|s| s < PLAYERS) {
+                    return Err("Choose another caster or request".into());
+                }
+                self.disconnect(member);
+            }
+            Command::Start => {
+                let room = self.hosted(id)?;
+                if room.competitors() == 0 { return Err("Add at least one competitor".into()); }
+                room.phase = Phase::Requested;
+            }
             Command::Leave => self.disconnect(id),
         }
         Ok(())
@@ -200,6 +280,15 @@ impl Rooms {
         };
         let room = self.rooms.get_mut(&code).expect("membership has a room");
         room.humans.retain(|&(player, _)| player != id);
+        if let Some(seats) = &mut room.seats {
+            seats.remove(&id.to_string());
+            // A pending caster request must never inherit host authority.
+            if let Some(host) = room.humans.iter().position(|(id, _)| seats.slot(&id.to_string()).is_some()) {
+                room.humans[..=host].rotate_right(1);
+            } else {
+                for (member,_) in room.humans.drain(..) { self.membership.remove(&member); }
+            }
+        }
         if room.humans.is_empty() {
             self.rooms.remove(&code);
         } else {
@@ -218,6 +307,13 @@ impl Rooms {
         players.extend((1..=room.bots).map(
             |n| json!({"id": format!("bot-{n}"), "name": format!("Bot {n:02}"), "bot": true}),
         ));
+        if let Some(seats) = &room.seats {
+            for p in &mut players {
+                let slot = seats.slot(p["id"].as_str().unwrap());
+                p["slot"] = json!(slot);
+                p["role"] = json!(match slot { Some(s) if s < PLAYERS => "competitor", Some(_) => "caster", None => "requested" });
+            }
+        }
         let countdown = match room.phase {
             Phase::Countdown { seconds, .. } => Some(seconds),
             _ => None,
@@ -226,8 +322,9 @@ impl Rooms {
             json!({
                 "type": "room", "code": code, "host": room.humans[0].0.to_string(),
                 "you": id.to_string(), "mode": room.settings.mode, "target": room.settings.target,
+                "difficulty": room.settings.difficulty,
                 "auto": room.settings.auto, "countdown": countdown, "starting": room.starting(),
-                "players": players,
+                "players": players, "competitors": room.competitors(),
             })
             .to_string(),
         )
@@ -254,12 +351,23 @@ impl Rooms {
                 Phase::Requested | Phase::Countdown { .. } => {}
                 Phase::Waiting | Phase::Launching => continue,
             }
+            if room.competitors() == 0 { room.phase = Phase::Waiting; continue; }
             room.phase = Phase::Launching;
             launches.push(Launch {
                 code: code.clone(),
                 mode: room.settings.mode.clone(),
-                humans: room.humans.iter().map(|&(id, _)| id).collect(),
+                difficulty: room.settings.difficulty,
+                humans: room.humans.iter().map(|&(id, _)| id)
+                    .filter(|id| room.seats.as_ref().is_none_or(|s| s.slot(&id.to_string()).is_some())).collect(),
                 bots: room.bots,
+                competitors: room.competitors(),
+                manifest: room.seats.as_ref().map(|seats| seats.issue(|member| {
+                    if let Some(n) = member.strip_prefix("bot-") {
+                        return format!("Bot {:02}", n.parse::<usize>().expect("bot number"));
+                    }
+                    let id: u64 = member.parse().expect("control peer id");
+                    room.humans.iter().find(|(m,_)| *m == id).expect("reserved human").1.clone()
+                })),
             });
         }
         launches
@@ -306,6 +414,36 @@ mod tests {
 
     fn join(code: &str) -> String {
         json!({"type":"join","code":code,"name":" \n\t"}).to_string()
+    }
+
+    #[test]
+    fn omitted_difficulty_defaults_to_medium_and_invalid_values_are_rejected() {
+        let mut r = Rooms::default();
+        create(&mut r, 1);
+        assert_eq!(view(&r, 1)["difficulty"], "medium");
+        let invalid = r#"{"type":"settings","mode":"classic","target":1,"difficulty":"expert"}"#;
+        assert!(r.command(1, invalid).is_err());
+        r.command(1, START).unwrap();
+        assert_eq!(r.tick(Instant::now())[0].difficulty, Difficulty::Medium);
+    }
+
+    #[test]
+    fn only_host_can_set_difficulty_for_room_and_launch() {
+        for difficulty in ["easy", "medium", "hard", "mixed"] {
+            let mut r = Rooms::default();
+            let code = create(&mut r, 1);
+            r.command(2, &join(&code)).unwrap();
+            let settings = json!({
+                "type": "settings", "mode": "classic", "target": 3, "difficulty": difficulty
+            }).to_string();
+            assert_eq!(r.command(2, &settings).unwrap_err(), "Only the host can do that");
+            assert_eq!(view(&r, 1)["difficulty"], "medium");
+            r.command(1, &settings).unwrap();
+            r.command(1, BOT).unwrap();
+            assert_eq!(view(&r, 2)["difficulty"], difficulty);
+            r.command(1, START).unwrap();
+            assert_eq!(r.tick(Instant::now())[0].difficulty.as_str(), difficulty);
+        }
     }
 
     #[test]

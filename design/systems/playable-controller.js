@@ -21,6 +21,7 @@ export function createPlayableController(
   const BRIDGE_DECK_Y = 1.45;
 
   const MOVE_SPEED = 11.5;
+  const SPRINT_SPEED = 16.5;
   const DASH_SPEED = 30.0;
   const DASH_DURATION = 0.22;
   const DASH_COOLDOWN = 1.6;
@@ -29,6 +30,12 @@ export function createPlayableController(
   const PICKUP_RADIUS = 2.8;
 
   const CAM_OFFSET = new THREE.Vector3(18, 22, 18);
+  const AIM_CAM_OFFSET = new THREE.Vector3(14.5, 17.5, 14.5);
+  const DEFAULT_FOV = 52;
+  const FP_DEFAULT_FOV = 72;
+  const AIM_FOV = 30;
+  const FP_EYE_HEIGHT = 1.65;
+  const FP_PITCH_LIMIT = 0.65;
   const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
   const ZONE_SPAWNS = {
@@ -62,13 +69,30 @@ export function createPlayableController(
 
   let pulseCooldown = 0;
   let pulseFlash = 0;
-  let walkCycle = 0;
+
+  let isAiming = false;
+  let savedOrbitFov = camera.fov;
+  let firstPerson = false;
+  let fpPitch = 0;
+  let fpBobPhase = 0;
+  let fpBobAmp = 0;
+  let isDraggingLook = false;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
+  let pointerDragDist = 0;
+
+  const maxMag = 30;
+  let mag = maxMag;
+  let reloading = false;
+  let reloadTimer = 0;
+  const reloadDuration = 1.6;
 
   let charAnimFn = null;
   const respawnTimers = new Map();
   const keys = Object.create(null);
 
   const camLookTarget = new THREE.Vector3();
+  const currentCamOffset = CAM_OFFSET.clone();
   const desiredCamPos = new THREE.Vector3();
   const desiredLookTarget = new THREE.Vector3();
   const camForward = new THREE.Vector3();
@@ -437,7 +461,6 @@ export function createPlayableController(
     const inputVec = computeInputVector();
     if (inputVec.lengthSq() > 0.001) {
       dashDir.copy(inputVec).normalize();
-      player.yaw = Math.atan2(dashDir.x, dashDir.z);
     } else {
       dashDir.set(Math.sin(player.yaw), 0, Math.cos(player.yaw)).normalize();
     }
@@ -472,8 +495,14 @@ export function createPlayableController(
     updateSpawnPickups(0, PICKUP_RADIUS + 1.2);
   }
 
+  function triggerReload() {
+    if (!enabled || reloading) return;
+    reloading = true;
+    reloadTimer = 0;
+  }
+
   // ---------------------------------------------------------
-  // 8. INPUT HANDLING (WASD, ARROWS, SPACE, E, CANVAS CLICK)
+  // 8. INPUT HANDLING (WASD, ARROWS, SHIFT, R, SPACE, E, LMB, RMB)
   // ---------------------------------------------------------
   function isEditableTarget(target) {
     if (!target) return false;
@@ -492,15 +521,21 @@ export function createPlayableController(
     moveDir.set(0, 0, 0);
     if (forward === 0 && right === 0) return moveDir;
 
-    // Align movement to the active isometric camera's horizontal basis
-    camera.getWorldDirection(camForward);
-    camForward.y = 0;
-    if (camForward.lengthSq() < 1e-4) {
-      camForward.set(-1, 0, -1).normalize();
+    if (firstPerson) {
+      // FPS movement: W/S forward/back and A/D strafe relative to player.yaw
+      camForward.set(Math.sin(player.yaw), 0, Math.cos(player.yaw)).normalize();
+      camRight.crossVectors(camForward, WORLD_UP).normalize();
     } else {
-      camForward.normalize();
+      // Align movement to the active isometric camera's horizontal basis
+      camera.getWorldDirection(camForward);
+      camForward.y = 0;
+      if (camForward.lengthSq() < 1e-4) {
+        camForward.set(-1, 0, -1).normalize();
+      } else {
+        camForward.normalize();
+      }
+      camRight.crossVectors(camForward, WORLD_UP).normalize();
     }
-    camRight.crossVectors(camForward, WORLD_UP).normalize();
 
     moveDir
       .addScaledVector(camForward, forward)
@@ -515,6 +550,11 @@ export function createPlayableController(
     if (!enabled || isEditableTarget(e.target)) return;
 
     const code = e.code;
+    if (code === 'ShiftLeft' || code === 'ShiftRight') {
+      keys[code] = true;
+      return;
+    }
+
     if (
       code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD' ||
       code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight'
@@ -527,9 +567,21 @@ export function createPlayableController(
       return;
     }
 
+    if (code === 'KeyR') {
+      e.preventDefault();
+      if (!e.repeat) triggerReload();
+      return;
+    }
+
     if (code === 'Space') {
       e.preventDefault();
       if (!e.repeat) triggerDash();
+      return;
+    }
+
+    if (code === 'KeyV') {
+      e.preventDefault();
+      if (!e.repeat) toggleFirstPerson();
       return;
     }
 
@@ -545,11 +597,44 @@ export function createPlayableController(
 
   function onBlur() {
     for (const k in keys) keys[k] = false;
+    isAiming = false;
+    isDraggingLook = false;
+  }
+
+  function applyFirstPersonLook(dx, dy) {
+    const sens = isAiming ? 0.0022 : 0.0042;
+    player.yaw -= dx * sens;
+    fpPitch = Math.max(-FP_PITCH_LIMIT, Math.min(FP_PITCH_LIMIT, fpPitch - dy * sens));
   }
 
   function onPointerDown(e) {
-    if (!enabled || e.button !== 0) return;
+    if (!enabled) return;
     if (!e.target || e.target.tagName !== 'CANVAS') return;
+
+    if (e.button === 2) {
+      e.preventDefault();
+      isAiming = true;
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    if (firstPerson) {
+      if (document.pointerLockElement === e.target) {
+        if (!reloading && mag > 0) mag = Math.max(0, mag - 1);
+        triggerAbilityPulse();
+      } else {
+        isDraggingLook = true;
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        pointerDragDist = 0;
+      }
+      return;
+    }
+
+    if (!reloading && mag > 0) {
+      mag = Math.max(0, mag - 1);
+    }
 
     const rect = e.target.getBoundingClientRect();
     ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -564,11 +649,63 @@ export function createPlayableController(
     }
   }
 
+  function onPointerMove(e) {
+    if (!enabled || !firstPerson) return;
+
+    if (document.pointerLockElement && document.pointerLockElement.tagName === 'CANVAS') {
+      applyFirstPersonLook(e.movementX || 0, e.movementY || 0);
+      return;
+    }
+
+    if (isDraggingLook) {
+      const dx = e.clientX - lastPointerX;
+      const dy = e.clientY - lastPointerY;
+      lastPointerX = e.clientX;
+      lastPointerY = e.clientY;
+      pointerDragDist += Math.hypot(dx, dy);
+      applyFirstPersonLook(dx, dy);
+    }
+  }
+
+  function onPointerUp(e) {
+    if (e.button === 2) {
+      isAiming = false;
+      return;
+    }
+    if (e.button === 0 && isDraggingLook) {
+      isDraggingLook = false;
+      if (enabled && firstPerson && pointerDragDist < 6) {
+        if (!reloading && mag > 0) mag = Math.max(0, mag - 1);
+        triggerAbilityPulse();
+      }
+    }
+  }
+
+  function onDblClick(e) {
+    if (!enabled || !firstPerson) return;
+    if (!e.target || e.target.tagName !== 'CANVAS') return;
+    if (!document.pointerLockElement && typeof e.target.requestPointerLock === 'function') {
+      try {
+        e.target.requestPointerLock();
+      } catch (_) {}
+    }
+  }
+
+  function onContextMenu(e) {
+    if (enabled && e.target && e.target.tagName === 'CANVAS') {
+      e.preventDefault();
+    }
+  }
+
   // Capture phase so Arrow keys drive movement instead of storyboard while Play Mode is active
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('blur', onBlur);
   window.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('dblclick', onDblClick);
+  window.addEventListener('contextmenu', onContextMenu);
 
   // ---------------------------------------------------------
   // 9. PUBLIC API
@@ -579,6 +716,22 @@ export function createPlayableController(
   }
 
   function snapCameraToPlayer() {
+    if (firstPerson) {
+      const eyeY = player.y + FP_EYE_HEIGHT;
+      const cosPitch = Math.cos(fpPitch);
+      camera.position.set(player.x, eyeY, player.z);
+      camLookTarget.set(
+        player.x + Math.sin(player.yaw) * cosPitch * 10,
+        eyeY + Math.sin(fpPitch) * 10,
+        player.z + Math.cos(player.yaw) * cosPitch * 10
+      );
+      camera.lookAt(camLookTarget);
+      if (controls && controls.target) {
+        controls.target.copy(camLookTarget);
+      }
+      return;
+    }
+
     camLookTarget.set(player.x, player.y + 1.2, player.z);
     camera.position.set(
       player.x + CAM_OFFSET.x,
@@ -589,6 +742,39 @@ export function createPlayableController(
     if (controls && controls.target) {
       controls.target.copy(camLookTarget);
     }
+  }
+
+  function exitPointerLockSafe() {
+    if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+      try {
+        document.exitPointerLock();
+      } catch (_) {}
+    }
+  }
+
+  function setFirstPerson(bool) {
+    const next = Boolean(bool);
+    if (next === firstPerson) return firstPerson;
+    firstPerson = next;
+    isDraggingLook = false;
+    fpBobAmp = 0;
+
+    if (firstPerson) {
+      fpPitch = 0;
+      charHolder.visible = false;
+    } else {
+      charHolder.visible = true;
+      exitPointerLockSafe();
+    }
+
+    if (enabled) {
+      snapCameraToPlayer();
+    }
+    return firstPerson;
+  }
+
+  function toggleFirstPerson() {
+    return setFirstPerson(!firstPerson);
   }
 
   function teleportToZone(zoneId) {
@@ -616,16 +802,36 @@ export function createPlayableController(
     playerRoot.visible = enabled;
 
     if (enabled) {
+      savedOrbitFov = camera.fov;
+      isAiming = false;
+      isDraggingLook = false;
+      charHolder.visible = !firstPerson;
+      currentCamOffset.copy(CAM_OFFSET);
       player.y = computePlayerY(player.x, player.z);
       syncPlayerTransform();
       if (controls) {
         controls.enabled = false;
       }
-      camLookTarget.set(player.x, player.y + 1.2, player.z);
+      if (firstPerson) {
+        snapCameraToPlayer();
+      } else {
+        camLookTarget.set(player.x, player.y + 1.2, player.z);
+      }
       emitRunePulse(player.x, player.y + 0.15, player.z, accentColor, 3.8);
     } else {
       for (const k in keys) keys[k] = false;
       dashTimer = 0;
+      isAiming = false;
+      isDraggingLook = false;
+      reloading = false;
+      reloadTimer = 0;
+      charHolder.visible = true;
+      exitPointerLockSafe();
+      currentCamOffset.copy(CAM_OFFSET);
+      if (camera.fov !== savedOrbitFov) {
+        camera.fov = savedOrbitFov;
+        camera.updateProjectionMatrix();
+      }
       if (controls) {
         if (controls.target) {
           controls.target.set(player.x, player.y + 1.2, player.z);
@@ -646,10 +852,17 @@ export function createPlayableController(
     return {
       x: player.x,
       z: player.z,
+      yaw: player.yaw,
       zone: detectZone(player.x, player.z),
       weapon: equippedWeapon,
       dashReady: dashCooldown <= 0,
-      enabled
+      enabled,
+      firstPerson,
+      isAiming,
+      reloading,
+      reloadProgress: reloading ? Math.min(1, reloadTimer / reloadDuration) : 0,
+      mag,
+      maxMag
     };
   }
 
@@ -670,11 +883,35 @@ export function createPlayableController(
 
     if (!enabled) return;
 
-    // Movement & Kinetic Dash
+    // Shortest-angle exponential damping helper for organic character turning
+    function dampYaw(current, target, rate) {
+      let diff = (target - current) % (Math.PI * 2);
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      else if (diff < -Math.PI) diff += Math.PI * 2;
+      return current + diff * (1 - Math.exp(-rate * stepDt));
+    }
+
+    // Reload timer ticks smoothly even while running, sprinting, or aiming
+    if (reloading) {
+      reloadTimer += stepDt;
+      if (reloadTimer >= reloadDuration) {
+        reloading = false;
+        reloadTimer = 0;
+        mag = maxMag;
+        pulseFlash = Math.max(pulseFlash, 0.55);
+      }
+    }
+
+    // Movement & Kinetic Dash (full WASD + Shift sprint allowed while aiming or reloading)
     let isMoving = false;
+    let isSprinting = false;
     if (dashTimer > 0) {
       dashTimer = Math.max(0, dashTimer - stepDt);
       movePlayerBy(dashDir.x * DASH_SPEED * stepDt, dashDir.z * DASH_SPEED * stepDt);
+      if (!firstPerson) {
+        const dashYaw = Math.atan2(dashDir.x, dashDir.z);
+        player.yaw = dampYaw(player.yaw, dashYaw, 18);
+      }
       player.speed = DASH_SPEED;
       isMoving = true;
 
@@ -686,14 +923,14 @@ export function createPlayableController(
     } else {
       const inputVec = computeInputVector();
       if (inputVec.lengthSq() > 0.001) {
-        movePlayerBy(inputVec.x * MOVE_SPEED * stepDt, inputVec.z * MOVE_SPEED * stepDt);
-        const targetYaw = Math.atan2(inputVec.x, inputVec.z);
-        // Smooth shortest-arc yaw turn
-        let diff = targetYaw - player.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        player.yaw += diff * Math.min(1, stepDt * 14);
-        player.speed = MOVE_SPEED;
+        isSprinting = Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
+        const activeSpeed = isSprinting ? SPRINT_SPEED : MOVE_SPEED;
+        movePlayerBy(inputVec.x * activeSpeed * stepDt, inputVec.z * activeSpeed * stepDt);
+        if (!firstPerson) {
+          const targetYaw = Math.atan2(inputVec.x, inputVec.z);
+          player.yaw = dampYaw(player.yaw, targetYaw, 10.5);
+        }
+        player.speed = activeSpeed;
         isMoving = true;
       } else {
         player.speed = 0;
@@ -704,15 +941,7 @@ export function createPlayableController(
     player.y = computePlayerY(player.x, player.z);
     syncPlayerTransform();
 
-    // Subtle walk bob, dash lean, and optional character factory animation
-    if (isMoving) {
-      walkCycle += stepDt * (dashTimer > 0 ? 18 : 11);
-      charHolder.position.y = Math.abs(Math.sin(walkCycle)) * (dashTimer > 0 ? 0.2 : 0.14);
-      charHolder.rotation.x = dashTimer > 0 ? 0.24 : 0.06;
-    } else {
-      charHolder.position.y = Math.sin(time * 2.4) * 0.03;
-      charHolder.rotation.x *= Math.max(0, 1 - stepDt * 10);
-    }
+    // Procedural bounce, lean, and limb motion are owned by fluid-animator.js
 
     if (charAnimFn) {
       try {
@@ -731,11 +960,54 @@ export function createPlayableController(
     innerRingMat.opacity = 0.28 + pulseFlash * 0.45;
     playerLight.intensity = 6 + pulseFlash * 10 + (dashTimer > 0 ? 6 : 0);
 
-    // Smooth isometric follow camera (+18, +22, +18)
+    // Smooth scoped FOV zoom (1st-person: 72 -> 30, 3rd-person: 52 -> 30)
+    const baseFov = firstPerson ? FP_DEFAULT_FOV : DEFAULT_FOV;
+    const targetFov = isAiming ? AIM_FOV : baseFov;
+    if (Math.abs(camera.fov - targetFov) > 0.01) {
+      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-10.5 * stepDt));
+      camera.updateProjectionMatrix();
+    }
+
+    if (firstPerson) {
+      const targetBobAmp = isMoving
+        ? (isAiming ? 0.018 : (isSprinting ? 0.075 : 0.048))
+        : 0;
+      fpBobAmp += (targetBobAmp - fpBobAmp) * (1 - Math.exp(-10 * stepDt));
+      if (isMoving) {
+        const bobRate = dashTimer > 0 ? 15.0 : (isSprinting ? 12.5 : 9.2);
+        fpBobPhase += stepDt * bobRate;
+      }
+
+      const bobY = Math.sin(fpBobPhase) * fpBobAmp;
+      const bobSway = Math.cos(fpBobPhase * 0.5) * fpBobAmp * 0.45;
+      const rightX = -Math.cos(player.yaw);
+      const rightZ = Math.sin(player.yaw);
+
+      const eyeX = player.x + rightX * bobSway;
+      const eyeY = player.y + FP_EYE_HEIGHT + bobY;
+      const eyeZ = player.z + rightZ * bobSway;
+
+      const cosPitch = Math.cos(fpPitch);
+      camera.position.set(eyeX, eyeY, eyeZ);
+      camLookTarget.set(
+        eyeX + Math.sin(player.yaw) * cosPitch * 10,
+        eyeY + Math.sin(fpPitch) * 10,
+        eyeZ + Math.cos(player.yaw) * cosPitch * 10
+      );
+      camera.lookAt(camLookTarget);
+      if (controls && controls.target) {
+        controls.target.copy(camLookTarget);
+      }
+      return;
+    }
+
+    const targetCamOffset = isAiming ? AIM_CAM_OFFSET : CAM_OFFSET;
+    currentCamOffset.lerp(targetCamOffset, 1 - Math.exp(-9.0 * stepDt));
+
     desiredCamPos.set(
-      player.x + CAM_OFFSET.x,
-      player.y + CAM_OFFSET.y,
-      player.z + CAM_OFFSET.z
+      player.x + currentCamOffset.x,
+      player.y + currentCamOffset.y,
+      player.z + currentCamOffset.z
     );
     desiredLookTarget.set(player.x, player.y + 1.2, player.z);
 
@@ -755,6 +1027,8 @@ export function createPlayableController(
   return {
     setEnabled,
     isEnabled,
+    setFirstPerson,
+    toggleFirstPerson,
     setCharacter,
     teleportToZone,
     getState,

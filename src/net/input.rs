@@ -20,6 +20,7 @@ use crate::common::{BroadcastCamera, BroadcastCameraMode, ClientConfig, LocalPla
 
 const MOUSE_SENSITIVITY: f32 = 0.0025;
 const AIM_SENSITIVITY_MULT: f32 = 0.5;
+const SNIPER_SCOPE_SENSITIVITY_MULT: f32 = 0.32;
 const PITCH_MIN: f32 = -1.2;
 const PITCH_MAX: f32 = 1.1;
 const FREE_PITCH_LIMIT: f32 = 1.45;
@@ -41,6 +42,7 @@ pub(super) struct LocalControls {
     pub(super) move_dir: Vec2,
     pub(super) sprint: bool,
     pub(super) jump: bool,
+    pub(super) interact: bool,
     /// Seconds until the active weapon may fire again (local gate).
     fire_cooldown: f32,
     /// Pending Geiger follow-ups, tied to the slot that started the burst.
@@ -146,6 +148,7 @@ fn look_and_move(
     config: Res<ClientConfig>,
     mut controls: ResMut<LocalControls>,
     mut view: ResMut<LocalView>,
+    local: Query<Option<&Loadout>, With<LocalPlayer>>,
 ) {
     if config.broadcast || controls.guide_open || (!view.cursor_locked && !autoplay.enabled) {
         controls.move_dir = Vec2::ZERO;
@@ -165,13 +168,23 @@ fn look_and_move(
         return;
     }
     view.aiming = mouse.pressed(MouseButton::Right);
-    let sens = MOUSE_SENSITIVITY * if view.aiming { AIM_SENSITIVITY_MULT } else { 1.0 };
+    let active_weapon = local.single().ok().flatten().and_then(Loadout::active_weapon);
+    let sens_mult = if view.aiming {
+        match active_weapon {
+            Some(WeaponKind::Sniper) => SNIPER_SCOPE_SENSITIVITY_MULT,
+            _ => AIM_SENSITIVITY_MULT,
+        }
+    } else {
+        1.0
+    };
+    let sens = MOUSE_SENSITIVITY * sens_mult;
     let delta = motion.delta;
     view.yaw = (view.yaw - delta.x * sens).rem_euclid(std::f32::consts::TAU);
     view.pitch = (view.pitch - delta.y * sens).clamp(PITCH_MIN, PITCH_MAX);
 
     let axis = |pos: KeyCode, neg: KeyCode| keys.pressed(pos) as i32 as f32 - keys.pressed(neg) as i32 as f32;
     controls.move_dir = Vec2::new(axis(KeyCode::KeyD, KeyCode::KeyA), axis(KeyCode::KeyW, KeyCode::KeyS)).normalize_or_zero();
+    // Sprint stays active while aiming or reloading so players can reload and scope on the move.
     controls.sprint = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     controls.jump = keys.pressed(KeyCode::Space);
 }
@@ -193,6 +206,7 @@ fn actions(
     camera: Query<&GlobalTransform, With<MainCamera>>,
     esports_info: Query<(), With<EsportsInfo>>,
 ) {
+    controls.interact = keys.pressed(KeyCode::KeyE) && !config.broadcast;
     controls.fire_cooldown = (controls.fire_cooldown - time.delta_secs()).max(-1.0);
     if controls.guide_open || config.broadcast {
         controls.burst_remaining = 0;
@@ -221,11 +235,14 @@ fn actions(
     if keys.just_pressed(KeyCode::KeyQ) {
         view.shoulder = -view.shoulder;
     }
+    if keys.just_pressed(KeyCode::KeyV) {
+        view.first_person = !view.first_person;
+    }
 
     if matches!(state, PlayerState::Dead | PlayerState::Spectating) {
         if mouse.just_pressed(MouseButton::Left) {
             let mut alive: Vec<Entity> =
-                players.iter().filter(|(e, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping)).map(|(e, _)| e).collect();
+                players.iter().filter(|(e, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)).map(|(e, _)| e).collect();
             alive.sort();
             if !alive.is_empty() {
                 let next = match spectate.0.and_then(|cur| alive.iter().position(|e| *e == cur)) {
@@ -398,7 +415,7 @@ fn broadcast_controls(
     // client_id/name ordering instead. Dropping players are still match-alive.
     let mut alive: Vec<(Entity, u64, &str)> = players
         .iter()
-        .filter(|(_, _, state)| matches!(state, PlayerState::Alive | PlayerState::Dropping))
+        .filter(|(_, _, state)| matches!(state, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed))
         .map(|(entity, player, _)| (entity, player.client_id, player.name.as_str()))
         .collect();
     alive.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
@@ -432,11 +449,11 @@ fn maintain_spectate(
     players: Query<(Entity, &Player, &PlayerState), With<Player>>,
 ) {
     if config.broadcast {
-        let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping)));
+        let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)));
         if !valid {
             let mut alive: Vec<(Entity, u64, &str)> = players
                 .iter()
-                .filter(|(_, _, state)| matches!(*state, PlayerState::Alive | PlayerState::Dropping))
+                .filter(|(_, _, state)| matches!(*state, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed))
                 .map(|(entity, player, _)| (entity, player.client_id, player.name.as_str()))
                 .collect();
             alive.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
@@ -455,9 +472,9 @@ fn maintain_spectate(
         }
         return;
     };
-    let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping)));
+    let valid = spectate.0.is_some_and(|e| players.get(e).is_ok_and(|(_, _, s)| matches!(*s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)));
     if !valid {
-        let next = players.iter().filter(|(e, _, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping)).map(|(e, _, _)| e).min();
+        let next = players.iter().filter(|(e, _, s)| *e != local_entity && matches!(**s, PlayerState::Alive | PlayerState::Dropping | PlayerState::Downed)).map(|(e, _, _)| e).min();
         if spectate.0 != next {
             spectate.0 = next;
         }

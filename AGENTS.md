@@ -85,7 +85,12 @@ Server env (`crates/server/src/main.rs`):
 - `SOTD_PORT` (5001) — the Docker image maps Railway's `$PORT` onto it.
 - `SOTD_MIN_PLAYERS` (2) — players needed to start the lobby countdown.
 - `SOTD_LOBBY_COUNTDOWN` (20 s), `SOTD_ZONE_SPEED` (1.0 multiplier), `SOTD_SEED` (random) — map seed.
+- `SOTD_CASTER_TOKEN` (unset = open practice feed) — esports watch-only credential.
+  See [competitive visibility and private caster entry](design/COMPETITIVE_VISIBILITY.md) for format, setup, and relay limitations.
 - `RUST_LOG` — standard Bevy/tracing filter.
+- `SOTD_MATCH_AUDIT_DIR` — optional persistent directory for per-match esports JSONL records.
+  See the [Crownfall endgame and audit rules](design/CROWNFALL_ENDGAME.md) for the 12:20
+  regulation clock, contested-only overtime, 13:20 hard cap, and placement tiebreaks.
 
 Client, web (URL query, `src/common.rs`): `?server=ws://host:5001` (game server URL),
 `?name=Bob` (player name), `?offline=1` (local sandbox, no networking).

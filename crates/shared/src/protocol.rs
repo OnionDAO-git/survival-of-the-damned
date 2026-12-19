@@ -2,7 +2,8 @@
 //! [`ProtocolPlugin`]. Add after `RepliconPlugins` on server, client and bots.
 //!
 //! Sending: client `commands.client_trigger(Fire { .. })`; server
-//! `commands.server_trigger(ToClients { targets: SendTargets::All, message: ShotFired { .. } })`.
+//! `commands.server_trigger(ToClients { targets: SendTargets::All, message: KillFeed { .. } })`.
+//! Precisely positioned effects such as competitive `ShotFired` need per-recipient routing.
 //! Receiving: server observers `On<FromClient<E>>`; client observers `On<E>`.
 
 use bevy::prelude::*;
@@ -13,7 +14,7 @@ use crate::movement::PlayerInput;
 use crate::power::{PowerPadState, PowerWeaponKind};
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0003;
+pub const PROTOCOL_ID: u64 = 0x507D_0006;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -49,8 +50,31 @@ pub enum PlayerState {
     Lobby,
     Dropping,
     Alive,
+    Downed,
     Dead,
     Spectating,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Downed {
+    pub hp: f32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Deref, DerefMut)]
+pub struct RevivesUsed(pub u8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlayerChannelKind {
+    Revive,
+    Medkit,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerChannel {
+    pub kind: PlayerChannelKind,
+    pub progress: f32,
+    pub total: f32,
+    pub target_client_id: Option<u64>,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -109,6 +133,8 @@ pub enum MatchPhase {
     Lobby { countdown: Option<f32>, min_players: u8 },
     InProgress,
     Ended { winner: Option<String>, restart_in: f32 },
+    Drafting,
+    Intermission { winner: Option<String>, restart_in: f32 },
 }
 
 /// Singleton entity.
@@ -220,6 +246,8 @@ pub struct JoinLobby {
     pub name: String,
     pub is_bot: bool,
     pub watch_only: bool,
+    pub caster: Option<crate::caster::CasterCredential>,
+    pub room_claim: Option<crate::room_claim::RoomClaim>,
 }
 
 /// Camera ray. Server resolves the aim point and fires from the muzzle toward it.
@@ -262,7 +290,16 @@ pub struct HitMarker {
 pub enum KillCause {
     Weapon(WeaponKind),
     Zone,
+    BleedOut,
     Left,
+    Predator,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KillFeedKind {
+    #[default]
+    Elimination,
+    Downed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +322,7 @@ pub struct KillFeed {
     pub killer: Option<String>,
     pub victim: String,
     pub cause: KillCause,
+    pub kind: KillFeedKind,
 }
 
 #[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
@@ -310,14 +348,25 @@ pub struct EsportsMatchResult {
     pub objective_points: f32,
 }
 
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EndgameStarted;
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
     fn build(&self, app: &mut App) {
+        use crate::draft_series::{DraftBoard, GatePicked, PickGate, SeriesTable};
+        app.replicate::<DraftBoard>()
+            .replicate::<SeriesTable>()
+            .add_client_event::<PickGate>(Channel::Ordered)
+            .add_server_event::<GatePicked>(Channel::Ordered);
         app.replicate::<Player>()
             .replicate::<NetTransform>()
             .replicate::<Health>()
             .replicate::<PlayerState>()
+            .replicate::<Downed>()
+            .replicate::<RevivesUsed>()
+            .replicate::<PlayerChannel>()
             .replicate::<Loadout>()
             .replicate::<Kills>()
             .replicate::<Shield>()
@@ -343,6 +392,13 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<KillFeed>(Channel::Ordered)
             .add_server_event::<MatchResult>(Channel::Ordered)
             .add_server_event::<EsportsEvent>(Channel::Ordered)
+            .replicate::<crate::pressure::Eclipse>()
+            .replicate::<crate::pressure::ContactClock>()
+            .replicate::<crate::pressure::Predator>()
+            .add_server_event::<crate::pressure::ScentStatus>(Channel::Ordered)
+            .add_server_event::<crate::pressure::ExposurePing>(Channel::Ordered)
+            .add_server_event::<crate::pressure::NoiseBatch>(Channel::Unreliable)
+            .add_server_event::<EndgameStarted>(Channel::Ordered)
             .add_server_event::<EsportsMatchResult>(Channel::Ordered);
     }
 }

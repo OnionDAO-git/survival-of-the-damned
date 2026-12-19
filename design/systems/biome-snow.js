@@ -555,8 +555,20 @@ export function buildSnowBiome(THREE, scene, terrainHeight) {
   // ---------------------------------------------------------------------------
   const tmpPos = new THREE.Vector3();
   const tmpTan = new THREE.Vector3();
+  const tmpTanPrev = new THREE.Vector3();
+  const tmpTanNext = new THREE.Vector3();
 
-  function positionOnShelf(root, curve, u) {
+  function wrapAngle(a) {
+    let r = (a + Math.PI) % (Math.PI * 2);
+    if (r < 0) r += Math.PI * 2;
+    return r - Math.PI;
+  }
+
+  function wrapUnit(u) {
+    return ((u % 1) + 1) % 1;
+  }
+
+  function positionOnShelf(root, curve, u, maxBank, bankGain) {
     curve.getPointAt(u, tmpPos);
     curve.getTangentAt(u, tmpTan);
 
@@ -576,55 +588,115 @@ export function buildSnowBiome(THREE, scene, terrainHeight) {
     const hBack = terrainHeight(cx - fx * 0.7, cz - fz * 0.7);
     const slope = Math.atan2(hFront - hBack, 1.4);
     root.rotation.x = Math.max(-0.28, Math.min(0.28, -slope * 0.65));
+
+    // Smooth curvature-based banking into turns (averaged over two lookahead spans)
+    const du1 = 0.015;
+    const du2 = 0.032;
+    curve.getTangentAt(wrapUnit(u - du1), tmpTanPrev);
+    curve.getTangentAt(wrapUnit(u + du1), tmpTanNext);
+    const rate1 = wrapAngle(
+      Math.atan2(tmpTanNext.x, tmpTanNext.z) - Math.atan2(tmpTanPrev.x, tmpTanPrev.z)
+    ) / (2 * du1);
+
+    curve.getTangentAt(wrapUnit(u - du2), tmpTanPrev);
+    curve.getTangentAt(wrapUnit(u + du2), tmpTanNext);
+    const rate2 = wrapAngle(
+      Math.atan2(tmpTanNext.x, tmpTanNext.z) - Math.atan2(tmpTanPrev.x, tmpTanPrev.z)
+    ) / (2 * du2);
+
+    const turnRate = rate1 * 0.55 + rate2 * 0.45;
+    const bank = -Math.tanh(turnRate * bankGain) * maxBank;
+    root.rotation.z = bank;
+    return { turnRate, bank };
   }
 
   function update(t) {
     // 1. Patrol & animate Polar Bears (lumbering diagonal quadruped gait)
     for (let i = 0; i < polarBears.length; i++) {
       const b = polarBears[i];
-      const u = ((t * b.speed + b.phase) % 1 + 1) % 1;
-      positionOnShelf(b.rig.root, b.curve, u);
+      // Organic ponderous cadence modulation
+      const w1 = 0.44 + i * 0.07;
+      const w2 = 1.02 + i * 0.11;
+      const p1 = b.phase * Math.PI * 2;
+      const p2 = b.phase * Math.PI * 4 + 0.9;
+      const a1 = 0.15;
+      const a2 = 0.07;
+      const speedMod = 1 + a1 * Math.cos(w1 * t + p1) + a2 * Math.cos(w2 * t + p2);
+      const warpedT =
+        t +
+        (a1 / w1) * Math.sin(w1 * t + p1) +
+        (a2 / w2) * Math.sin(w2 * t + p2);
 
-      const walk = t * b.strideFreq + i * 2.1;
-      const swingA = Math.sin(walk) * 0.44;
-      const swingB = Math.sin(walk + Math.PI) * 0.44;
+      const u = wrapUnit(warpedT * b.speed + b.phase);
+      const { turnRate, bank } = positionOnShelf(b.rig.root, b.curve, u, 0.12, 0.08);
+      const turnLook = Math.tanh(turnRate * 0.08) * 0.2;
+
+      const walk = warpedT * b.strideFreq + i * 2.1;
+      const strideAmp = 0.92 + (speedMod - 1) * 0.4;
+      const swingA = Math.sin(walk) * 0.44 * strideAmp;
+      const swingB = Math.sin(walk + Math.PI) * 0.44 * strideAmp;
 
       b.rig.legs.fl.rotation.x = swingA;
       b.rig.legs.br.rotation.x = swingA * 0.92;
       b.rig.legs.fr.rotation.x = swingB;
       b.rig.legs.bl.rotation.x = swingB * 0.92;
 
-      // Heavy lumbering shoulder roll & subtle vertical bob
-      b.rig.body.position.y = 1.05 + Math.abs(Math.sin(walk)) * 0.08;
+      // Heavy lumbering shoulder roll, body pitch & lateral sway
+      b.rig.body.position.y = 1.05 + Math.abs(Math.sin(walk)) * 0.08 * strideAmp;
+      b.rig.body.rotation.x = Math.sin(walk * 2 - 0.5) * 0.035 + (speedMod - 1) * 0.05;
+      b.rig.body.rotation.y = Math.sin(walk) * 0.045 + turnLook * 0.18;
       b.rig.body.rotation.z = Math.sin(walk) * 0.075;
-      b.rig.headGroup.rotation.y = Math.sin(walk * 0.5) * 0.16;
-      b.rig.headGroup.rotation.x = 0.06 + Math.sin(walk * 2) * 0.04;
+
+      // Heavy head sway, gentle sniffing/breathing pitch & look-ahead into turns
+      b.rig.headGroup.rotation.y = turnLook * 0.8 + Math.sin(walk * 0.5) * 0.15;
+      b.rig.headGroup.rotation.x = 0.06 + Math.sin(walk * 2) * 0.04 + Math.sin(t * 0.85 + i * 1.9) * 0.045;
+      b.rig.headGroup.rotation.z = -bank * 0.4 + Math.sin(walk * 0.5 + 0.7) * 0.055;
     }
 
     // 2. Patrol & animate Yetis (heavy stomping biped gait)
     for (let i = 0; i < yetis.length; i++) {
       const y = yetis[i];
-      const u = ((t * y.speed + y.phase) % 1 + 1) % 1;
-      positionOnShelf(y.rig.root, y.curve, u);
+      // Hulking rhythmic stride modulation
+      const w1 = 0.5 + i * 0.08;
+      const w2 = 1.16 + i * 0.12;
+      const p1 = y.phase * Math.PI * 2 + 0.4;
+      const p2 = y.phase * Math.PI * 3.5 + 1.3;
+      const a1 = 0.16;
+      const a2 = 0.08;
+      const speedMod = 1 + a1 * Math.cos(w1 * t + p1) + a2 * Math.cos(w2 * t + p2);
+      const warpedT =
+        t +
+        (a1 / w1) * Math.sin(w1 * t + p1) +
+        (a2 / w2) * Math.sin(w2 * t + p2);
 
-      const step = t * y.strideFreq + i * 1.7;
+      const u = wrapUnit(warpedT * y.speed + y.phase);
+      const { turnRate, bank } = positionOnShelf(y.rig.root, y.curve, u, 0.14, 0.08);
+      const turnLook = Math.tanh(turnRate * 0.08) * 0.22;
+
+      const step = warpedT * y.strideFreq + i * 1.7;
       const s = Math.sin(step);
+      const strideAmp = 0.92 + (speedMod - 1) * 0.42;
       const stompLift = Math.pow(Math.abs(s), 0.75);
 
       // Opposite arm-leg swing with hulking forward reach
-      y.rig.leftLeg.rotation.x = s * 0.52;
-      y.rig.rightLeg.rotation.x = -s * 0.52;
-      y.rig.leftArm.rotation.x = -s * 0.62 - 0.18;
-      y.rig.rightArm.rotation.x = s * 0.62 - 0.18;
+      y.rig.leftLeg.rotation.x = s * 0.52 * strideAmp;
+      y.rig.rightLeg.rotation.x = -s * 0.52 * strideAmp;
+      y.rig.leftArm.rotation.x = -s * 0.62 * strideAmp - 0.18;
+      y.rig.rightArm.rotation.x = s * 0.62 * strideAmp - 0.18;
       y.rig.leftArm.rotation.z = 0.08 + Math.abs(s) * 0.08;
       y.rig.rightArm.rotation.z = -0.08 - Math.abs(s) * 0.08;
 
-      // Heavy stomping bounce & broad shoulder sway
-      y.rig.pelvis.position.y = 1.38 + stompLift * 0.14;
+      // Heavy stomping bounce, hip shift, torso pitch & broad shoulder sway
+      y.rig.pelvis.position.y = 1.38 + stompLift * 0.14 * strideAmp;
+      y.rig.pelvis.rotation.z = s * 0.04;
       y.rig.torso.rotation.z = s * 0.11;
-      y.rig.torso.rotation.y = -s * 0.12;
-      y.rig.torso.rotation.x = 0.14 + Math.abs(s) * 0.06;
-      y.rig.headGroup.rotation.y = s * 0.14;
+      y.rig.torso.rotation.y = -s * 0.12 + turnLook * 0.2;
+      y.rig.torso.rotation.x = 0.14 + Math.abs(s) * 0.065 + (speedMod - 1) * 0.08;
+
+      // Hulking head pitch, sway & look-ahead into turns
+      y.rig.headGroup.rotation.y = turnLook * 0.75 + s * 0.14 + Math.sin(t * 0.9 + i * 2.2) * 0.08;
+      y.rig.headGroup.rotation.x = -0.04 + Math.sin(step * 2 - 0.5) * 0.055 + Math.sin(t * 1.1 + i) * 0.04;
+      y.rig.headGroup.rotation.z = -bank * 0.35 - s * 0.055;
     }
 
     // Subtle icy glint on Yeti eyes & crystalline spires
