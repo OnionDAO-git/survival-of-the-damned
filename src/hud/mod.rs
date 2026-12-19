@@ -16,6 +16,7 @@ mod feed;
 mod lobby;
 mod minimap;
 mod overlays;
+mod pressure;
 mod status;
 
 use bevy::prelude::*;
@@ -133,6 +134,7 @@ impl Plugin for HudPlugin {
         esports::build(app);
         feed::build(app);
         minimap::build(app);
+        pressure::build(app);
         overlays::build(app);
         if app.world().get_resource::<ClientConfig>().is_some_and(|config| config.broadcast) {
             app.init_resource::<BroadcastRoster>().add_systems(

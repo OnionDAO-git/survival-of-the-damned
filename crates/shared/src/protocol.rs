@@ -10,9 +10,10 @@ use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::movement::PlayerInput;
+use crate::pressure::{EclipsePhase, ExposureLevel};
 use crate::weapons::WeaponKind;
 
-pub const PROTOCOL_ID: u64 = 0x507D_0003;
+pub const PROTOCOL_ID: u64 = 0x507D_0004;
 pub const DEFAULT_PORT: u16 = 5001;
 
 // ---------- Replicated components ----------
@@ -177,6 +178,8 @@ pub struct EsportsInfo {
     pub squad_alive: Vec<u8>,
     /// 16 entries: final squad placements once eliminated, zero while alive.
     pub squad_placements: Vec<u8>,
+    pub squad_exposure: Vec<ExposureLevel>,
+    pub eclipse_phase: EclipsePhase,
 }
 
 /// Singleton entity. Mirrors `zone::ZoneState`.
@@ -289,6 +292,34 @@ pub struct EsportsMatchResult {
     pub objective_points: f32,
 }
 
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ScentWarning {
+    pub squad: u8,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SquadExposurePing {
+    pub squad: u8,
+    pub level: ExposureLevel,
+    pub pos: Vec2,
+    pub uncertainty_radius: f32,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct NoisePing {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub at: f32,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EclipseChanged {
+    pub phase: EclipsePhase,
+}
+
+#[derive(Event, Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct EndgameStarted;
+
 pub struct ProtocolPlugin;
 
 impl Plugin for ProtocolPlugin {
@@ -320,6 +351,11 @@ impl Plugin for ProtocolPlugin {
             .add_server_event::<KillFeed>(Channel::Ordered)
             .add_server_event::<MatchResult>(Channel::Ordered)
             .add_server_event::<EsportsEvent>(Channel::Ordered)
-            .add_server_event::<EsportsMatchResult>(Channel::Ordered);
+            .add_server_event::<EsportsMatchResult>(Channel::Ordered)
+            .add_server_event::<ScentWarning>(Channel::Ordered)
+            .add_server_event::<SquadExposurePing>(Channel::Unreliable)
+            .add_server_event::<NoisePing>(Channel::Unreliable)
+            .add_server_event::<EclipseChanged>(Channel::Ordered)
+            .add_server_event::<EndgameStarted>(Channel::Ordered);
     }
 }

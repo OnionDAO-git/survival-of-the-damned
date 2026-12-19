@@ -6,6 +6,7 @@ pub mod consts;
 pub mod esports;
 pub mod map;
 pub mod movement;
+pub mod pressure;
 pub mod protocol;
 pub mod rng;
 pub mod weapons;

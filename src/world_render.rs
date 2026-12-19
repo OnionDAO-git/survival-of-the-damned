@@ -4,6 +4,7 @@
 mod actors;
 mod atmosphere;
 mod build;
+mod eclipse;
 #[cfg(not(target_arch = "wasm32"))]
 mod debug;
 mod geo;
@@ -59,6 +60,7 @@ impl Plugin for WorldRenderPlugin {
             .add_observer(objectives::on_esports_added)
             .add_observer(objectives::on_esports_removed)
             .add_observer(tracers::on_shot);
+        eclipse::build(app);
         #[cfg(not(target_arch = "wasm32"))]
         debug::plugin(app);
     }

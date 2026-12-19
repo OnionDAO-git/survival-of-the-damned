@@ -5,6 +5,7 @@ mod gateway;
 mod control;
 mod instances;
 mod esports_mode;
+mod pressure;
 
 use std::{
     collections::HashMap,
@@ -21,6 +22,7 @@ use bevy_replicon_renet2::{
     renet2::{ConnectionConfig, RenetServer},
 };
 use esports_mode::{CarryingCore, ChannelKind, DamageLedger, DamageRecord, EsportsRuntime, ZoneModel};
+use pressure::PressureRuntime;
 use sotd_shared::{
     combat::{raycast_player, raycast_world, shot_hits},
     esports,
@@ -70,6 +72,7 @@ fn main() {
     .insert_resource(TokioRt(rt))
     .insert_resource(MatchState::default())
     .insert_resource(EsportsRuntime::default())
+    .insert_resource(PressureRuntime::default())
     .insert_resource(DamageLedger::default())
     .insert_resource(JoinCounter::default())
     .insert_resource(InputInbox::default())
@@ -373,6 +376,7 @@ fn tick_sim(world: &mut World) {
     finish_reloads(world);
     tick_zone(world);
     tick_esports(world);
+    pressure::tick_pressure(world);
 }
 
 fn apply_inputs(world: &mut World) {
@@ -972,6 +976,8 @@ fn spawn_esports_entities(world: &mut World, arena: esports::FinalArena, center:
         squad_scores: vec![0.0; esports::SQUAD_COUNT],
         squad_alive: vec![0; esports::SQUAD_COUNT],
         squad_placements: vec![0; esports::SQUAD_COUNT],
+        squad_exposure: vec![sotd_shared::pressure::ExposureLevel::Hidden; esports::SQUAD_COUNT],
+        eclipse_phase: sotd_shared::pressure::EclipsePhase::Clear,
     });
 
     let homes = [
@@ -1254,6 +1260,11 @@ fn player_snapshots(world: &mut World) -> Vec<PlayerSnap> {
 }
 
 fn trigger_esports(world: &mut World, kind: EsportsEventKind, squad: Option<u8>, relay: Option<u8>) {
+    if matches!(kind, EsportsEventKind::RelayExtracted | EsportsEventKind::RelayDeposited | EsportsEventKind::RelayStolen | EsportsEventKind::BeaconClaimed)
+        && let Some(squad) = squad
+    {
+        pressure::record_objective(world, squad);
+    }
     info!("esports event: {kind:?} squad={squad:?} relay={relay:?}");
     world.commands().server_trigger(ToClients {
         targets: SendTargets::All,
@@ -1811,6 +1822,7 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
             sim.last_shot = now;
         }
     }
+    pressure::record_shot(world, shooter_pos, weapon, shooter_squad, client_entity);
 
     let stats = world.resource::<ServerCfg>().mode.weapon_stats(weapon);
     let dir_n = fire.dir.normalize_or_zero();
@@ -1898,6 +1910,8 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
             }
         }
         if esports_mode && effective_damage > 0.0 {
+            let victim_squad = world.entity(*e).get::<Squad>().map(|s| s.0);
+            pressure::record_damage(world, shooter_squad, victim_squad, effective_damage);
             world.resource_mut::<DamageLedger>().record(
                 *e,
                 DamageRecord {
