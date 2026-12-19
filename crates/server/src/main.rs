@@ -117,6 +117,12 @@ enum GameMode {
     Esports,
 }
 
+const ESPORTS_OBSERVER_SEATS: usize = 4;
+
+fn esports_seat_available(watch_only: bool, competitors: usize, watchers: usize) -> bool {
+    if watch_only { watchers < ESPORTS_OBSERVER_SEATS } else { competitors < esports::ESPORTS_PLAYERS }
+}
+
 impl GameMode {
     fn parse(value: &str) -> Self {
         match value {
@@ -141,6 +147,10 @@ impl GameMode {
 
     fn esports(self) -> bool {
         self == Self::Esports
+    }
+
+    fn connection_cap(self) -> usize {
+        if self.esports() { esports::ESPORTS_PLAYERS + ESPORTS_OBSERVER_SEATS } else { MAX_CLIENTS }
     }
 
     fn weapon_stats(self, weapon: WeaponKind) -> sotd_shared::weapons::WeaponStats {
@@ -206,6 +216,75 @@ mod mode_tests {
 #[derive(Resource, Default)]
 struct JoinCounter(usize);
 
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn only_esports_adds_transport_seats() {
+        for mode in [GameMode::Classic, GameMode::Blitz, GameMode::Snipers] {
+            assert_eq!(mode.connection_cap(), 48);
+        }
+        assert_eq!(GameMode::Esports.connection_cap(), 52);
+    }
+
+    fn join(world: &mut World, client: Entity, watch_only: bool) {
+        world.trigger(FromClient {
+            client_id: ClientId::Client(client),
+            message: JoinLobby { name: "entrant".into(), is_bot: false, watch_only },
+        });
+        world.flush();
+    }
+
+    fn try_seat(world: &mut World, watch_only: bool, expect_admitted: bool) -> Entity {
+        let client = world.spawn_empty().id();
+        let entity = world.spawn((
+            Sim::pending(client), Watcher, PlayerState::Spectating,
+            Player { client_id: client.to_bits(), name: "pending".into(), is_bot: false },
+        )).id();
+        join(world, client, watch_only);
+        let sim = world.get::<Sim>(entity).unwrap();
+        assert_eq!(sim.joined, expect_admitted);
+        assert_eq!(sim.join_index.is_some(), expect_admitted && !watch_only);
+        assert_eq!(world.get::<Watcher>(entity).is_some(), watch_only || !expect_admitted);
+        let requests: Vec<_> = world.resource_mut::<Messages<DisconnectRequest>>()
+            .drain().map(|r| r.client).collect();
+        if expect_admitted {
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(requests, [client]);
+            // The transport may not have processed the disconnect before another join arrives.
+            join(world, client, !watch_only);
+            assert!(!world.get::<Sim>(entity).unwrap().joined);
+        }
+        entity
+    }
+
+    #[test]
+    fn esports_role_limits_and_refills_in_either_join_order() {
+        for watchers_first in [false, true] {
+            let mut world = World::new();
+            world.insert_resource(ServerCfg {
+                port: 0, min_players: 2, lobby_countdown: 0.0, zone_speed: 1.0,
+                relay_unlock_at: 0.0, seed: 0, mode: GameMode::Esports, private: false,
+            });
+            world.init_resource::<JoinCounter>();
+            world.init_resource::<Messages<DisconnectRequest>>();
+            world.add_observer(on_join);
+            for watch_only in [watchers_first, !watchers_first] {
+                let first = try_seat(&mut world, watch_only, true);
+                for _ in 1..if watch_only { 4 } else { 48 } {
+                    try_seat(&mut world, watch_only, true);
+                }
+                try_seat(&mut world, watch_only, false);
+                world.despawn(first);
+                try_seat(&mut world, watch_only, true);
+            }
+            assert_eq!(world.query::<&Sim>().iter(&world).filter(|sim| sim.joined).count(), 52);
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct SimClock {
     now: f32,
@@ -239,6 +318,7 @@ struct Watcher;
 struct Sim {
     client_entity: Entity,
     joined: bool,
+    join_refused: bool,
     join_index: Option<usize>,
     /// True only for players who were in the lobby when the current match started. This keeps
     /// mid-match joiners (who already know their future squad) out of scoring and placement.
@@ -247,6 +327,15 @@ struct Sim {
     reload_end: Option<f32>,
     medkit_ready_at: f32,
     last_damage_at: f32,
+}
+
+impl Sim {
+    fn pending(client_entity: Entity) -> Self {
+        Self {
+            client_entity, joined: false, join_refused: false, join_index: None, in_match: false,
+            last_shot: -10.0, reload_end: None, medkit_ready_at: 0.0, last_damage_at: -1000.0,
+        }
+    }
 }
 
 type PlayerQ = (
@@ -266,7 +355,8 @@ fn setup(mut commands: Commands, cfg: Res<ServerCfg>, rt: Res<TokioRt>, channels
     let current_time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
     // Only the gateway listens externally; all gameplay sockets are internal.
     let public_addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), cfg.port);
-    let mut ws_config = WebSocketServerConfig::new(public_addr, MAX_CLIENTS);
+    let max_clients = cfg.mode.connection_cap();
+    let mut ws_config = WebSocketServerConfig::new(public_addr, max_clients);
     // Behind a TLS-terminating proxy (caddy in dev, platform edge in prod) clients connect with
     // wss:// and the wasm netcode client encrypts packets; without this the server can't decode them.
     if std::env::var("SOTD_TLS_PROXY").ok().as_deref() == Some("1") {
@@ -277,7 +367,7 @@ fn setup(mut commands: Commands, cfg: Res<ServerCfg>, rt: Res<TokioRt>, channels
     let server_config = ServerSetupConfig {
         current_time,
         max_token_lifetime: 60,
-        max_clients: MAX_CLIENTS,
+        max_clients,
         protocol_id: PROTOCOL_ID,
         authentication: ServerAuthentication::Unsecure,
         socket_addresses: vec![vec![public_addr]],
@@ -325,7 +415,7 @@ fn connect_clients(
             Loadout::default(),
             Kills(0),
             Watcher,
-            Sim { client_entity, joined: false, join_index: None, in_match: false, last_shot: -10.0, reload_end: None, medkit_ready_at: 0.0, last_damage_at: -1000.0 },
+            Sim::pending(client_entity),
         ));
     }
 }
@@ -1824,10 +1914,20 @@ fn on_join(
     let lobby_open = matches!(match_info.single().map(|m| &m.phase), Ok(MatchPhase::Lobby { .. }));
     // The public squad hint at join time is based on the currently joined non-watcher roster.
     // Match start re-enumerates the same deterministic order and compacts holes left by leavers.
-    let joined_nonwatchers = players.iter().filter(|(_, sim, _, _)| sim.joined && sim.join_index.is_some()).count();
+    let (competitors, watchers) = players.iter()
+        .filter(|(_, sim, _, _)| sim.joined)
+        .map(|(_, sim, _, _)| sim.join_index.is_some())
+        .fold((0, 0), |(c, w), competitor| if competitor { (c + 1, w) } else { (c, w + 1) });
     for (entity, mut sim, mut player, mut state) in &mut players {
-        if sim.client_entity != client_entity || sim.joined {
+        if sim.client_entity != client_entity || sim.joined || sim.join_refused {
             continue;
+        }
+        if cfg.mode.esports() && !esports_seat_available(trigger.message.watch_only, competitors, watchers) {
+            let role = if trigger.message.watch_only { "observer" } else { "competitor" };
+            info!("refusing client {}: esports {role} seats full", player.client_id);
+            sim.join_refused = true; // Ignore additional join requests until transport disconnects.
+            commands.write_message(DisconnectRequest { client: client_entity });
+            return;
         }
         sim.joined = true;
         let name: String = trigger.message.name.chars()
@@ -1847,7 +1947,7 @@ fn on_join(
             join_counter.0 = join_counter.0.saturating_add(1);
         }
         if cfg.mode.esports() {
-            let squad = esports::squad_for_join_index(joined_nonwatchers);
+            let squad = esports::squad_for_join_index(competitors);
             commands.entity(entity).insert((Squad(squad), Shield(ESPORTS_START_SHIELD), PlayerScore::default()));
         }
         commands.entity(entity).remove::<Watcher>();
