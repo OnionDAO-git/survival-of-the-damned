@@ -5,6 +5,7 @@ fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Survival of the Damned".to_string(),
+                fit_canvas_to_parent: true,
                 ..default()
             }),
             ..default()
