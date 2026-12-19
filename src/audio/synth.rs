@@ -67,6 +67,9 @@ impl Sfx {
             WeaponKind::Rifle => Sfx::ShotRifle,
             WeaponKind::Shotgun => Sfx::ShotShotgun,
             WeaponKind::Sniper => Sfx::ShotSniper,
+            WeaponKind::HeavyShotgun => Sfx::ShotShotgun,
+            WeaponKind::RailSniper => Sfx::ShotSniper,
+            WeaponKind::RocketLauncher => Sfx::ShotRifle,
         }
     }
 

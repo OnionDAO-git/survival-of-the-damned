@@ -16,6 +16,7 @@ mod feed;
 mod lobby;
 mod minimap;
 mod overlays;
+mod power;
 mod status;
 
 use bevy::prelude::*;
@@ -131,6 +132,7 @@ impl Plugin for HudPlugin {
         crosshair::build(app);
         status::build(app);
         esports::build(app);
+        power::build(app);
         feed::build(app);
         minimap::build(app);
         overlays::build(app);

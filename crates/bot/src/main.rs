@@ -27,6 +27,7 @@ use sotd_shared::{
     consts::*,
     map::WorldMap,
     movement::PlayerInput,
+    power::PowerPadState,
     protocol::*,
     rng::SplitMix64,
     weapons::WeaponKind,
@@ -181,7 +182,7 @@ struct BotState {
     clock: f32,
     drop_target: Option<Vec2>,
     name_sent: bool,
-    /// Last logged objective role (debug aid): 0 none, 1 core, 2 port, 3 escort.
+    /// Last logged objective role (debug aid): 0 none, 1 core, 2 port, 3 escort, 4 power pad.
     obj_role: u8,
     /// Debug aid: squad assignment was printed once.
     squad_logged: bool,
@@ -313,6 +314,13 @@ fn bot_tick(world: &mut World) {
     } else {
         Vec::new()
     };
+    let power_pads: Vec<(u8, Vec3)> = {
+        let mut q: QueryState<&PowerPad> = world.query();
+        q.iter(world)
+            .filter(|pad| matches!(pad.state, PowerPadState::Announced | PowerPadState::Available))
+            .map(|pad| (pad.id, pad.pos))
+            .collect()
+    };
 
     let now = world.resource::<BotState>().clock;
     let map_ptr = world.resource::<WorldMap>() as *const WorldMap;
@@ -392,15 +400,14 @@ fn bot_tick(world: &mut World) {
                 }
             }
 
-            // Relay/objective layer. Only produces a goal once relays have unlocked in a
-            // squad-rules match; `None` everywhere in classic/blitz/snipers. Combat movement
-            // takes precedence while a hostile target is acquired, but the pickup logic below
-            // uses this either way.
-            let objective = if relays_unlocked {
+            // Relay roles wait for unlock; power pads can be contested as soon as they appear.
+            let pad_objective = power_pad_objective(my_id, pos, &power_pads);
+            let relay_objective = if relays_unlocked {
                 squad_objective(my_id, my_squad, pos, &others, &cores, &ports)
             } else {
                 None
             };
+            let objective = prioritize_power_pad(pad_objective, relay_objective);
 
             // Debug aid (SOTD_BOT_DEBUG=1): objective role transitions, so e2e runs can prove
             // the runner/carrier/escort layer activated without any server-side logging.
@@ -410,6 +417,7 @@ fn bot_tick(world: &mut World) {
                     Some(Objective::Core(_)) => 1,
                     Some(Objective::Port(_)) => 2,
                     Some(Objective::Escort(_)) => 3,
+                    Some(Objective::PowerPad(_)) => 4,
                 };
                 let mut bs = world.resource_mut::<BotState>();
                 if bs.obj_role != role {
@@ -428,7 +436,7 @@ fn bot_tick(world: &mut World) {
                 // vs. zone/objective oscillation in e2e diagnosis.
                 if let Some(obj) = objective {
                     let obj_target = match obj {
-                        Objective::Core(t) | Objective::Port(t) | Objective::Escort(t) => t,
+                        Objective::Core(t) | Objective::Port(t) | Objective::Escort(t) | Objective::PowerPad(t) => t,
                     };
                     if bs.clock - bs.obj_progress_log > 5.0 {
                         bs.obj_progress_log = bs.clock;
@@ -446,7 +454,8 @@ fn bot_tick(world: &mut World) {
                 }
             }
 
-            if let Some((aim, dist)) = target {
+            let pad_contest = matches!(objective, Some(Objective::PowerPad(_)));
+            if let Some((aim, dist)) = target.filter(|(_, dist)| should_engage_target(pad_contest, *dist)) {
                 let dir = (aim - eye).normalize_or_zero();
                 new_yaw = dir_yaw(dir);
                 new_pitch = dir.y.asin();
@@ -477,7 +486,9 @@ fn bot_tick(world: &mut World) {
                 // extraction/deposit channels are not disturbed and escorts loiter instead
                 // of body-blocking the carrier.
                 let mut goal: Option<(Vec2, bool, f32)> = None;
-                if xz.distance(zone_center) > zone_radius * 0.85 {
+                if xz.distance(zone_center) > zone_radius * 0.85
+                    && !matches!(objective, Some(Objective::PowerPad(_)))
+                {
                     // Survival first: outside the zone everything else waits.
                     goal = Some((zone_center, true, 0.0));
                 } else if let Some(obj) = objective {
@@ -485,6 +496,11 @@ fn bot_tick(world: &mut World) {
                         Objective::Core(t) | Objective::Port(t) => {
                             let d = xz.distance(t);
                             (t, d > 14.0, 1.8)
+                        }
+                        Objective::PowerPad(t) => {
+                            let target = power_pad_route_target(xz, t);
+                            let hold = if target == t { 1.8 } else { 0.0 };
+                            (target, xz.distance(target) > 14.0, hold)
                         }
                         Objective::Escort(t) => {
                             let d = xz.distance(t);
@@ -528,7 +544,7 @@ fn bot_tick(world: &mut World) {
             // extraction/deposit channels are keyed off the interact event. Never fires for
             // objectives in standard modes (objective is always None there).
             if now - world.resource::<BotState>().last_pickup_try > 0.5 {
-                let near_objective = matches!(objective, Some(Objective::Core(t) | Objective::Port(t)) if xz.distance(t) < PICKUP_RANGE * 1.5);
+                let near_objective = matches!(objective, Some(Objective::Core(t) | Objective::Port(t) | Objective::PowerPad(t)) if xz.distance(t) < PICKUP_RANGE * 1.5);
                 if near_objective || loot.iter().any(|l| l.distance(pos) < PICKUP_RANGE * 0.9) {
                     want_pickup = true;
                     world.resource_mut::<BotState>().last_pickup_try = now;
@@ -618,7 +634,11 @@ enum Objective {
     Port(Vec2),
     /// Loiter near the squad's carrier (position of the carrier, updated per tick).
     Escort(Vec2),
+    /// Contest a nearby available power pad.
+    PowerPad(Vec2),
 }
+
+const POWER_PAD_APPROACH_RADIUS: f32 = 300.0;
 
 /// Hostility rule. With squad rules off this is the classic free-for-all: everyone is a
 /// valid target. With squad rules on, a target is hostile only when BOTH squads are known
@@ -639,6 +659,64 @@ fn hostile(squads_enabled: bool, my_squad: Option<u8>, their_squad: Option<u8>) 
 /// Deterministic ordering key: ascending distance, ties broken by ascending id.
 fn by_dist_then_id<T>(a: &(f32, u8, T), b: &(f32, u8, T)) -> std::cmp::Ordering {
     a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.1.cmp(&b.1))
+}
+
+fn should_contest_power_pad(my_id: u64, pad_id: u8) -> bool {
+    let seed = my_id ^ u64::from(pad_id).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    SplitMix64::new(seed).next_u64() % 4 != 0
+}
+
+fn power_pad_objective(my_id: u64, pos: Vec3, pads: &[(u8, Vec3)]) -> Option<Objective> {
+    let xz = Vec2::new(pos.x, pos.z);
+    let mut ranked: Vec<(f32, u8, Vec3)> = pads
+        .iter()
+        .filter(|(id, _)| should_contest_power_pad(my_id, *id))
+        .map(|&(id, p)| (xz.distance(Vec2::new(p.x, p.z)), id, p))
+        .filter(|(d, _, _)| *d <= POWER_PAD_APPROACH_RADIUS)
+        .collect();
+    ranked.sort_by(by_dist_then_id);
+    ranked.first().map(|&(_, _, p)| Objective::PowerPad(Vec2::new(p.x, p.z)))
+}
+
+fn should_engage_target(pad_contest: bool, distance: f32) -> bool {
+    !pad_contest || distance <= 6.0
+}
+
+fn power_pad_route_target(pos: Vec2, target: Vec2) -> Vec2 {
+    let outer = RIVER_OUTER + PLAYER_RADIUS + 1.0;
+    if pos.length() >= outer || target.length() <= outer {
+        return target;
+    }
+
+    let inner = RIVER_INNER - PLAYER_RADIUS - 1.0;
+    let x_sign = if target.x < 0.0 { -1.0 } else { 1.0 };
+    let z_sign = if target.y < 0.0 { -1.0 } else { 1.0 };
+    let x_inside = Vec2::new(x_sign * inner, 0.0);
+    let x_outside = Vec2::new(x_sign * outer, 0.0);
+    let z_inside = Vec2::new(0.0, z_sign * inner);
+    let z_outside = Vec2::new(0.0, z_sign * outer);
+    let x_cost = pos.distance(x_inside) + x_inside.distance(x_outside) + x_outside.distance(target);
+    let z_cost = pos.distance(z_inside) + z_inside.distance(z_outside) + z_outside.distance(target);
+    let (inside, outside) = if x_cost <= z_cost {
+        (x_inside, x_outside)
+    } else {
+        (z_inside, z_outside)
+    };
+
+    let aligned = if inside.x == 0.0 {
+        pos.x.abs() <= BRIDGE_HALF_WIDTH - PLAYER_RADIUS
+    } else {
+        pos.y.abs() <= BRIDGE_HALF_WIDTH - PLAYER_RADIUS
+    };
+    if !aligned && pos.distance(inside) > 3.0 {
+        inside
+    } else {
+        outside
+    }
+}
+
+fn prioritize_power_pad(pad: Option<Objective>, relay: Option<Objective>) -> Option<Objective> {
+    pad.or(relay)
 }
 
 /// Pick this bot's squad objective for the tick, or `None` to fall back to loot/zone
@@ -774,5 +852,76 @@ mod tests {
         c.home_pos = Vec3::new(200.0, 0.0, 0.0);
         let obj = squad_objective(1, Some(0), Vec3::ZERO, &[], &[c], &[]);
         assert!(matches!(obj, Some(Objective::Core(t)) if (t.x - 200.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn power_pad_contest_choice_is_deterministic_and_varied() {
+        assert_eq!(should_contest_power_pad(42, 3), should_contest_power_pad(42, 3));
+        let outcomes: Vec<bool> = (0..64).map(|id| should_contest_power_pad(id, 3)).collect();
+        assert!(outcomes.iter().any(|v| *v));
+        assert!(outcomes.iter().any(|v| !*v));
+    }
+
+    #[test]
+    fn pad_contestants_only_interrupt_movement_for_close_threats() {
+        assert!(!should_engage_target(true, 20.0));
+        assert!(should_engage_target(true, 5.0));
+        assert!(should_engage_target(false, 60.0));
+    }
+
+    #[test]
+    fn nearby_selected_power_pad_becomes_objective() {
+        let id = (0..1024).find(|&id| should_contest_power_pad(id, 3)).expect("a contesting id");
+        let pads = [(3u8, Vec3::new(30.0, 0.0, 0.0))];
+        let obj = power_pad_objective(id, Vec3::ZERO, &pads);
+        assert!(matches!(obj, Some(Objective::PowerPad(t)) if (t.x - 30.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn power_pads_outside_approach_radius_or_not_selected_are_ignored() {
+        let id = (0..1024).find(|&id| should_contest_power_pad(id, 3)).expect("a contesting id");
+        let outside = [(3u8, Vec3::new(POWER_PAD_APPROACH_RADIUS + 1.0, 0.0, 0.0))];
+        assert!(power_pad_objective(id, Vec3::ZERO, &outside).is_none());
+
+        let id = (0..1024).find(|&id| !should_contest_power_pad(id, 3)).expect("a non-contesting id");
+        let inside = [(3u8, Vec3::new(20.0, 0.0, 0.0))];
+        assert!(power_pad_objective(id, Vec3::ZERO, &inside).is_none());
+    }
+
+    #[test]
+    fn nearest_selected_power_pad_wins() {
+        let id = (0..4096)
+            .find(|&id| should_contest_power_pad(id, 4) && should_contest_power_pad(id, 5))
+            .expect("an id contesting both pads");
+        let pads = [(4u8, Vec3::new(35.0, 0.0, 0.0)), (5u8, Vec3::new(15.0, 0.0, 0.0))];
+        let obj = power_pad_objective(id, Vec3::ZERO, &pads);
+        assert!(matches!(obj, Some(Objective::PowerPad(t)) if (t.x - 15.0).abs() < 1e-3));
+    }
+
+    #[test]
+    fn power_pad_outranks_relay_objectives() {
+        let pad = Some(Objective::PowerPad(Vec2::new(10.0, 0.0)));
+        let core = Some(Objective::Core(Vec2::new(20.0, 0.0)));
+        let port = Some(Objective::Port(Vec2::new(30.0, 0.0)));
+        assert!(matches!(prioritize_power_pad(pad, core), Some(Objective::PowerPad(_))));
+        assert!(matches!(prioritize_power_pad(pad, port), Some(Objective::PowerPad(_))));
+        assert!(matches!(prioritize_power_pad(None, core), Some(Objective::Core(_))));
+    }
+
+    #[test]
+    fn power_pad_route_crosses_via_the_nearest_bridge() {
+        let target = Vec2::new(-179.0, 45.0);
+        let inner = power_pad_route_target(Vec2::new(-68.0, 17.0), target);
+        assert!(inner.x < 0.0 && inner.y.abs() < 1e-3);
+
+        let outside = power_pad_route_target(Vec2::new(-71.0, 0.0), target);
+        assert!(outside.x < -RIVER_OUTER && outside.y.abs() < 1e-3);
+
+        let north = power_pad_route_target(Vec2::new(0.0, 75.0), target);
+        assert!(north.y > RIVER_OUTER && north.x.abs() < 1e-3);
+
+        let outside = power_pad_route_target(inner, target);
+        assert!(outside.x < -RIVER_OUTER && outside.y.abs() < 1e-3);
+        assert_eq!(power_pad_route_target(outside, target), target);
     }
 }

@@ -10,6 +10,7 @@ use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::movement::PlayerInput;
+use crate::power::{PowerPadState, PowerWeaponKind};
 use crate::weapons::WeaponKind;
 
 pub const PROTOCOL_ID: u64 = 0x507D_0003;
@@ -156,6 +157,24 @@ pub struct RelayPort {
     pub pos: Vec3,
 }
 
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Replicated)]
+pub struct PowerPad {
+    pub id: u8,
+    pub kind: PowerWeaponKind,
+    pub state: PowerPadState,
+    pub pos: Vec3,
+    pub next_spawn_at: f32,
+    pub time_remaining: f32,
+}
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Replicated)]
+pub struct PowerProjectile {
+    pub pos: Vec3,
+    pub velocity: Vec3,
+}
+
 /// Singleton competitive scoreboard/status. The entity exists only in esports matches, so every
 /// competitive UI element can use its presence as the standard-mode invariant.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,6 +276,8 @@ pub enum EsportsEventKind {
     BeaconActive,
     BeaconClaimed,
     ChampionCrown,
+    PowerWeaponAnnounced,
+    PowerWeaponAvailable,
 }
 
 #[derive(Event, Clone, Debug, Serialize, Deserialize)]
@@ -305,6 +326,8 @@ impl Plugin for ProtocolPlugin {
             .replicate::<LootItem>()
             .replicate::<RelayCore>()
             .replicate::<RelayPort>()
+            .replicate::<PowerPad>()
+            .replicate::<PowerProjectile>()
             .replicate::<EsportsInfo>()
             .replicate::<MatchInfo>()
             .replicate::<ZoneInfo>()

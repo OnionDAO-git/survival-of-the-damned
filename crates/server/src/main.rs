@@ -5,6 +5,7 @@ mod gateway;
 mod control;
 mod instances;
 mod esports_mode;
+mod power_weapons;
 
 use std::{
     collections::HashMap,
@@ -662,8 +663,14 @@ fn handle_death(world: &mut World, victim: Entity, cause: KillCause, killer: Opt
             drops.push(LootKind::Medkit);
         }
         drop(e);
+        let esports = world.resource::<ServerCfg>().mode.esports();
+        let match_time = world.resource::<EsportsRuntime>().match_time;
         for kind in drops {
-            world.spawn(LootItem { kind, pos });
+            if esports {
+                power_weapons::spawn_drop(world, kind, pos, match_time);
+            } else {
+                world.spawn(LootItem { kind, pos });
+            }
         }
     }
 
@@ -1085,6 +1092,9 @@ fn start_match(world: &mut World) {
     spawn_loot(world);
     if let (Some(arena), Some(center)) = (final_arena, final_center) {
         spawn_esports_entities(world, arena, center);
+    }
+    if mode.esports() {
+        power_weapons::spawn_pads(world);
     }
 
     // Reset and drop players.
@@ -1695,6 +1705,7 @@ fn tick_esports(world: &mut World) {
         info.match_time = match_time;
         info.relays_unlocked = relays_unlocked;
     }
+    power_weapons::tick(world, match_time);
 }
 
 // ---------- client events ----------
@@ -1814,9 +1825,20 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
 
     let stats = world.resource::<ServerCfg>().mode.weapon_stats(weapon);
     let dir_n = fire.dir.normalize_or_zero();
+    let esports_mode = world.resource::<ServerCfg>().mode.esports();
+    if esports_mode && weapon == WeaponKind::RocketLauncher {
+        power_weapons::launch_rocket(
+            world,
+            shooter,
+            shooter_net_id,
+            shooter_squad,
+            shooter_pos + Vec3::Y * MUZZLE_HEIGHT,
+            dir_n,
+        );
+        return;
+    }
 
     // Snapshot other players for raycasts.
-    let esports_mode = world.resource::<ServerCfg>().mode.esports();
     let targets: Vec<(Entity, Vec3)> = {
         let mut q: QueryState<(Entity, &NetTransform, &PlayerState, Option<&Squad>)> = world.query();
         q.iter(world)
@@ -1844,14 +1866,30 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
 
         let mut pellet_hits: Vec<(Entity, bool, f32)> = Vec::new();
         let mut tracers: Vec<Vec3> = Vec::new();
-        for _ in 0..stats.pellets {
-            let dir = if stats.spread > 0.0 { jitter_dir(&mut rng.0, base_dir, stats.spread) } else { base_dir };
+        for pellet in 0..stats.pellets {
+            let dir = if esports_mode && weapon == WeaponKind::HeavyShotgun {
+                power_weapons::heavy_pellet_dir(base_dir, stats.spread, pellet as usize)
+            } else if stats.spread > 0.0 {
+                jitter_dir(&mut rng.0, base_dir, stats.spread)
+            } else {
+                base_dir
+            };
             let limit = raycast_world(map, muzzle, dir, stats.range).map(|h| h.dist).unwrap_or(stats.range);
             let hits = shot_hits(weapon, muzzle, dir, limit, targets.iter().copied());
             let end = hits[1].or(hits[0]).map_or(limit, |(_, d, _)| d);
             tracers.push(muzzle + dir * end);
-            for (e, _, head) in hits.into_iter().flatten() {
-                pellet_hits.push((e, head, stats.damage * if head { HEADSHOT_MULT } else { 1.0 }));
+            for (e, distance, head) in hits.into_iter().flatten() {
+                let falloff = if esports_mode && weapon == WeaponKind::HeavyShotgun {
+                    power_weapons::heavy_damage_scale(distance)
+                } else {
+                    1.0
+                };
+                let headshot = if head && weapon != WeaponKind::HeavyShotgun {
+                    weapon.headshot_multiplier()
+                } else {
+                    1.0
+                };
+                pellet_hits.push((e, head, stats.damage * headshot * falloff));
             }
         }
         (aim_point, muzzle, tracers, pellet_hits)
@@ -1961,6 +1999,9 @@ fn on_reload(trigger: On<FromClient<Reload>>, cfg: Res<ServerCfg>, mut players: 
         }
         let Some(weapon) = loadout.active_weapon() else { continue };
         let slot = loadout.active as usize;
+        if matches!(weapon, WeaponKind::RailSniper | WeaponKind::RocketLauncher) {
+            continue;
+        }
         if !loadout.reloading && loadout.mags[slot] < cfg.mode.weapon_stats(weapon).mag && loadout.reserve > 0 {
             loadout.reloading = true;
         }
@@ -1976,7 +2017,8 @@ fn on_pickup(
     relays: Query<&RelayCore>,
     ports: Query<&RelayPort>,
     mut players: Query<(Entity, &Sim, &NetTransform, &PlayerState, &mut Loadout, Option<&Squad>, Option<&CarryingCore>)>,
-    loot: Query<(Entity, &LootItem)>,
+    mut pads: Query<&mut PowerPad>,
+    loot: Query<(Entity, &LootItem, Option<&power_weapons::PowerPickup>)>,
 ) {
     let ClientId::Client(client_entity) = trigger.client_id else { return };
     for (entity, sim, net, state, mut loadout, squad, carrying) in &mut players {
@@ -2035,14 +2077,21 @@ fn on_pickup(
             }
         }
         let _ = clock;
-        let mut best: Option<(Entity, LootItem, f32)> = None;
-        for (e, item) in &loot {
+        let mut best: Option<(Entity, LootItem, Option<power_weapons::PowerPickup>, f32)> = None;
+        for (e, item, power_pickup) in &loot {
             let d = item.pos.distance(net.pos);
-            if d <= PICKUP_RANGE && best.as_ref().map(|(_, _, bd)| d < *bd).unwrap_or(true) {
-                best = Some((e, *item, d));
+            if d <= PICKUP_RANGE && best.as_ref().map(|(_, _, _, bd)| d < *bd).unwrap_or(true) {
+                best = Some((e, *item, power_pickup.copied(), d));
             }
         }
-        let Some((loot_e, item, _)) = best else { return };
+        let Some((loot_e, item, power_pickup, _)) = best else { return };
+        if cfg.mode.esports()
+            && let Some(power_pickup) = power_pickup
+            && let Some(mut pad) = pads.iter_mut().find(|pad| pad.id == power_pickup.pad_id)
+        {
+            power_weapons::begin_cooldown(&mut pad, runtime.match_time);
+            info!("power weapon picked up: {}", pad.kind.name());
+        }
         match item.kind {
             LootKind::Weapon(w, mag) => {
                 let empty = (0..2).find(|s| loadout.slots[*s].is_none());
@@ -2052,7 +2101,12 @@ fn on_pickup(
                 } else {
                     let slot = loadout.active as usize;
                     if let Some(old) = loadout.slots[slot] {
-                        commands.spawn(LootItem { kind: LootKind::Weapon(old, loadout.mags[slot]), pos: net.pos });
+                        let old_item = LootKind::Weapon(old, loadout.mags[slot]);
+                        if cfg.mode.esports() {
+                            power_weapons::mark_drop(&mut commands, old_item, net.pos, runtime.match_time);
+                        } else {
+                            commands.spawn(LootItem { kind: old_item, pos: net.pos });
+                        }
                     }
                     loadout.slots[slot] = Some(w);
                     loadout.mags[slot] = mag;

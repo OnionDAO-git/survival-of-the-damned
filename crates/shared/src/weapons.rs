@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::power::PowerWeaponKind;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WeaponKind {
     Pistol,
@@ -7,6 +9,9 @@ pub enum WeaponKind {
     Rifle,
     Shotgun,
     Sniper,
+    HeavyShotgun,
+    RailSniper,
+    RocketLauncher,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +41,9 @@ impl WeaponKind {
             Self::Rifle => WeaponStats { damage: 22.0, fire_interval: 0.12, mag: 30, reload: 2.2, spread: 0.015, pellets: 1, range: 150.0, auto: false },
             Self::Shotgun => WeaponStats { damage: 10.0, fire_interval: 0.9, mag: 6, reload: 2.6, spread: 0.09, pellets: 8, range: 30.0, auto: false },
             Self::Sniper => WeaponStats { damage: 90.0, fire_interval: 1.4, mag: 5, reload: 3.0, spread: 0.0, pellets: 1, range: 300.0, auto: false },
+            Self::HeavyShotgun => WeaponStats { damage: 9.0, fire_interval: 0.95, mag: 6, reload: 2.6, spread: 0.085, pellets: 9, range: 30.0, auto: false },
+            Self::RailSniper => WeaponStats { damage: 110.0, fire_interval: 1.8, mag: 3, reload: 3.0, spread: 0.0, pellets: 1, range: 300.0, auto: false },
+            Self::RocketLauncher => WeaponStats { damage: 130.0, fire_interval: 1.8, mag: 4, reload: 3.0, spread: 0.0, pellets: 1, range: 160.0, auto: false },
         }
     }
 
@@ -47,6 +55,9 @@ impl WeaponKind {
             Self::Rifle => WeaponStats { damage: 16.0, fire_interval: 0.13, mag: 30, reload: 2.1, spread: 0.014, pellets: 1, range: 150.0, auto: false },
             Self::Shotgun => WeaponStats { damage: 8.0, fire_interval: 0.95, mag: 6, reload: 2.6, spread: 0.085, pellets: 8, range: 30.0, auto: false },
             Self::Sniper => WeaponStats { damage: 95.0, fire_interval: 1.5, mag: 5, reload: 3.0, spread: 0.0, pellets: 1, range: 300.0, auto: false },
+            Self::HeavyShotgun => WeaponStats { damage: 9.0, fire_interval: 0.95, mag: 6, reload: 2.6, spread: 0.085, pellets: 9, range: 30.0, auto: false },
+            Self::RailSniper => WeaponStats { damage: 110.0, fire_interval: 1.8, mag: 3, reload: 3.0, spread: 0.0, pellets: 1, range: 300.0, auto: false },
+            Self::RocketLauncher => WeaponStats { damage: 130.0, fire_interval: 1.8, mag: 4, reload: 3.0, spread: 0.0, pellets: 1, range: 160.0, auto: false },
         }
     }
 
@@ -61,6 +72,29 @@ impl WeaponKind {
             Self::Rifle => "Geiger Carbine",
             Self::Shotgun => "Bridgehead Trench Gun",
             Self::Sniper => "Slugger '703' Pipe Rifle",
+            Self::HeavyShotgun => "Heavy Shotgun",
+            Self::RailSniper => "Rail Sniper",
+            Self::RocketLauncher => "Rocket Launcher",
+        }
+    }
+
+    pub const fn headshot_multiplier(self) -> f32 {
+        match self {
+            Self::RailSniper => 1.6,
+            _ => crate::consts::HEADSHOT_MULT,
+        }
+    }
+
+    pub const fn is_power_weapon(self) -> bool {
+        matches!(self, Self::HeavyShotgun | Self::RailSniper | Self::RocketLauncher)
+    }
+
+    pub const fn power_kind(self) -> Option<PowerWeaponKind> {
+        match self {
+            Self::HeavyShotgun => Some(PowerWeaponKind::HeavyShotgun),
+            Self::RailSniper => Some(PowerWeaponKind::RailSniper),
+            Self::RocketLauncher => Some(PowerWeaponKind::RocketLauncher),
+            _ => None,
         }
     }
 }

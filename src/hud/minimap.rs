@@ -7,7 +7,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sotd_shared::consts::{LOOP_RADIUS, MAP_HALF, MAX_CLIENTS, RIVER_INNER, RIVER_OUTER};
 use sotd_shared::esports::RELAY_COUNT;
 use sotd_shared::map::{Biome, biome_at, in_river};
-use sotd_shared::protocol::{EsportsInfo, RelayCore, RelayCoreState, RelayPort};
+use sotd_shared::power::PowerPadState;
+use sotd_shared::protocol::{EsportsInfo, PowerPad, RelayCore, RelayCoreState, RelayPort};
 
 use super::{
     ACCENT, AMBER, BroadcastRoster, DIM, HudCtx, HudSet, PANEL_EDGE, RED, WHITE, ZONE, broadcast_alive, label, layer, player_color,
@@ -21,7 +22,8 @@ const SIZE: f32 = 200.0;
 const TEX: u32 = 128;
 
 pub(super) fn build(app: &mut App) {
-    app.add_systems(Startup, spawn).add_systems(Update, update.in_set(HudSet::Update));
+    app.add_systems(Startup, spawn)
+        .add_systems(Update, (update, update_power_markers).in_set(HudSet::Update));
 }
 
 #[derive(Component)]
@@ -41,10 +43,35 @@ struct PortMarker(usize);
 #[derive(Component)]
 struct BeaconMarker;
 #[derive(Component)]
+struct PowerMarker(u8);
+#[derive(Component)]
 struct BiomeLabel;
 
 fn world_to_map(p: Vec2) -> Vec2 {
     (p + Vec2::splat(MAP_HALF)) / (2.0 * MAP_HALF) * SIZE
+}
+
+fn update_power_markers(
+    ctx: Res<HudCtx>,
+    roster: Option<Res<BroadcastRoster>>,
+    pads: Query<&PowerPad>,
+    mut markers: Query<(&PowerMarker, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    let visible = ctx.esports && ctx.in_progress() && roster.is_some();
+    for (marker, mut node, mut background, mut visibility) in &mut markers {
+        let pad = visible.then(|| pads.iter().find(|pad| pad.id == marker.0)).flatten();
+        set_visible(&mut visibility, pad.is_some());
+        let Some(pad) = pad else { continue };
+        let center = world_to_map(Vec2::new(pad.pos.x, pad.pos.z));
+        node.left = px(center.x - 4.5);
+        node.top = px(center.y - 4.5);
+        background.0 = match pad.state {
+            PowerPadState::Announced => AMBER,
+            PowerPadState::Available => ACCENT,
+            PowerPadState::Waiting | PowerPadState::Cooldown => DIM,
+            PowerPadState::Exhausted => RED.with_alpha(0.55),
+        };
+    }
 }
 
 fn biome_rgb(b: Biome) -> [u8; 3] {
@@ -194,6 +221,21 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>, config: Res<
                     BorderColor::all(AMBER),
                     Visibility::Hidden,
                 ));
+                for id in 0..3 {
+                    map.spawn((
+                        PowerMarker(id),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: px(9),
+                            height: px(9),
+                            border: UiRect::all(px(1)),
+                            border_radius: BorderRadius::all(px(2)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                        Visibility::Hidden,
+                    ));
+                }
                 // Player marker: rotating container with a heading tick and a dot.
                 map.spawn((
                     PlayerMarker,

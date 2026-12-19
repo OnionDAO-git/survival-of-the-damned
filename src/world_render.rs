@@ -10,6 +10,7 @@ mod geo;
 mod kit;
 mod objectives;
 mod palette;
+mod power;
 pub(crate) mod roster;
 mod scenery;
 mod surface;
@@ -42,6 +43,8 @@ impl Plugin for WorldRenderPlugin {
                     objectives::animate_core_visuals,
                     objectives::animate_port_lights,
                     objectives::update_beacon_visuals,
+                    power::update_pad_visuals,
+                    power::update_projectiles,
                     actors::update_parachutes,
                     actors::animate_survivors,
                     actors::animate_legs.after(actors::animate_survivors),
@@ -58,6 +61,8 @@ impl Plugin for WorldRenderPlugin {
             .add_observer(objectives::on_port_removed)
             .add_observer(objectives::on_esports_added)
             .add_observer(objectives::on_esports_removed)
+            .add_observer(power::on_pad_added)
+            .add_observer(power::on_projectile_added)
             .add_observer(tracers::on_shot);
         #[cfg(not(target_arch = "wasm32"))]
         debug::plugin(app);

@@ -72,6 +72,9 @@ pub fn weapon_index(w: WeaponKind) -> usize {
         WeaponKind::Shotgun => 2,
         WeaponKind::Rifle => 3,
         WeaponKind::Sniper => 4,
+        WeaponKind::HeavyShotgun => 2,
+        WeaponKind::RailSniper => 4,
+        WeaponKind::RocketLauncher => 3,
     }
 }
 

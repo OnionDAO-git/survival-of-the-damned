@@ -263,6 +263,9 @@ fn shot_range_scale(weapon: sotd_shared::weapons::WeaponKind) -> f32 {
         Rifle => 1.1,
         Shotgun => 0.9,
         Sniper => 1.8,
+        HeavyShotgun => 0.9,
+        RailSniper => 1.8,
+        RocketLauncher => 1.1,
     }
 }
 
