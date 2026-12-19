@@ -69,14 +69,14 @@ const LOOT_DEFINITIONS = [
   // === CHICAGO LOOP (CENTER) — ONLY 2 COMMON STARTER / UTILITY SPAWNS ===
   {
     id: 'loot-loop-starter-kit',
-    name: 'Service Pistol + Med Stims',
+    name: 'Electrified Rail Baton + Meds',
     category: 'weapon',
     rarity: 'common',
     zone: 'loop',
     callout: 'Crown Plaza Esplanade',
     timerSec: 40,
     pos: [3.4, 0, 10.4],
-    role: 'Basic Loop starter kit with a reliable sidearm and emergency med stims — venture past the bridges for high-tier gear.'
+    role: 'Basic Loop melee baton and emergency med stims — venture past the bridges for snipers, heavy guns, and high-tier melee.'
   },
   {
     id: 'loot-loop-utility-pack',
@@ -114,39 +114,39 @@ const LOOT_DEFINITIONS = [
     role: 'Silent high-tension hunter bow that drops targets without provoking nearby Raptor packs.'
   },
   {
-    id: 'loot-forest-primal-vest',
-    name: 'Primal Hide Vest',
-    category: 'armor',
+    id: 'loot-forest-bone-cleaver',
+    name: 'Primal Bone Cleaver (Melee)',
+    category: 'weapon',
     rarity: 'rare',
     zone: 'forest',
     callout: 'Timber Wolf Clearing',
-    timerSec: 85,
+    timerSec: 80,
     pos: [-27.0, 0, 11.0],
-    role: 'Reinforced beast-hide chest armor reducing melee bleed and close-quarters ambush burst.'
+    role: 'Heavy curved wildlands melee cleaver with wide cleave arcs against stalking Sabretooths and Raptors.'
   },
   {
     id: 'loot-forest-adrenaline-surge',
-    name: 'Adrenaline Surge',
+    name: 'Adrenaline Surge + Flashbangs',
     category: 'consumable',
     rarity: 'epic',
     zone: 'forest',
     callout: 'Deep Canopy Hollow',
     timerSec: 95,
     pos: [-49.0, 0, -14.0],
-    role: 'Bio-stimulant relic injector granting instant sprint velocity, rapid dash recharge, and combat regen.'
+    role: 'Bio-stimulant injector plus concussive Flashbangs for instant sprint speed and pack disengages.'
   },
 
   // === SNOW / WHITEOUT (NORTH) — 4 OUTER SPAWNS ===
   {
     id: 'loot-snow-rail-sniper',
-    name: 'Rail Sniper',
+    name: 'Rail Sniper Rifle',
     category: 'weapon',
     rarity: 'legendary',
     zone: 'snow',
     callout: 'Arctic Radome Overlook',
     timerSec: 135,
     pos: [-5.5, 0, -40.5],
-    role: 'Electromagnetic railgun controlling the longest sightlines on the map from exposed glacial high ground.'
+    role: 'Electromagnetic rail sniper controlling the longest sightlines on the map from exposed glacial high ground.'
   },
   {
     id: 'loot-snow-cryo-carbine',
@@ -171,61 +171,61 @@ const LOOT_DEFINITIONS = [
     role: 'Thermal-insulated energy barrier absorbing heavy burst damage and pausing whiteout hypothermia.'
   },
   {
-    id: 'loot-snow-cryo-grenades',
-    name: 'Cryo Grenades',
-    category: 'throwable',
+    id: 'loot-snow-ice-axe',
+    name: 'Frost Ice Axe (Melee)',
+    category: 'weapon',
     rarity: 'rare',
     zone: 'snow',
     callout: 'West Ice-Shelf Outpost',
     timerSec: 70,
     pos: [-16.5, 0, -31.5],
-    role: 'Flash-freeze canisters locking down bridge exits and shattering armored pursuers.'
+    role: 'Fast-swinging alpine melee axe that shatters shields and staggers Polar Bears and Yetis up close.'
   },
 
   // === SUNSCORCH DESERT (SOUTH) — 4 OUTER SPAWNS ===
   {
-    id: 'loot-desert-solar-smg',
-    name: 'Solar SMG',
+    id: 'loot-desert-longshot-sniper',
+    name: 'Anti-Materiel Longshot Sniper',
     category: 'weapon',
-    rarity: 'rare',
-    zone: 'desert',
-    callout: 'Sphinx Shadow Basin',
-    timerSec: 80,
-    pos: [-11.5, 0, 38.0],
-    role: 'Superheated rapid-fire SMG firing blinding solar tracers that strip overshields in dune skirmishes.'
-  },
-  {
-    id: 'loot-desert-seismic-thumpers',
-    name: 'Seismic Thumpers',
-    category: 'throwable',
     rarity: 'legendary',
     zone: 'desert',
     callout: 'Great Pyramid Apex',
     timerSec: 130,
     pos: [6.5, 0, 48.0],
-    role: 'Deployable acoustic lures that bait and weaponize the Desert Sandworm against rival squads.'
+    role: 'Heavy-caliber bolt sniper punching clean through armored targets across the southern dune sea.'
   },
   {
-    id: 'loot-desert-incendiary-thermite',
-    name: 'Incendiary Thermite',
+    id: 'loot-desert-scimitar',
+    name: 'Desert Scimitar Katana (Melee)',
+    category: 'weapon',
+    rarity: 'epic',
+    zone: 'desert',
+    callout: 'Sphinx Shadow Basin',
+    timerSec: 85,
+    pos: [-11.5, 0, 38.0],
+    role: 'Razor-fast Sand Ninja melee blade with lunging dash-slash momentum.'
+  },
+  {
+    id: 'loot-desert-molotovs',
+    name: 'Molotov Fire-Wall Pack',
     category: 'throwable',
     rarity: 'epic',
     zone: 'desert',
     callout: 'Sunscorch Oasis Palms',
     timerSec: 90,
     pos: [16.5, 0, 31.5],
-    role: 'Area-denial molten charges burning through entrenched cover and fortified oasis lanes.'
+    role: 'Directional Molotovs that shatter into a blazing trail/wall of fire sealing off oasis lanes.'
   },
   {
-    id: 'loot-desert-emp-shock',
-    name: 'EMP Shock',
+    id: 'loot-desert-flashbangs',
+    name: 'Flashbang Tactical Satchel',
     category: 'throwable',
     rarity: 'rare',
     zone: 'desert',
     callout: 'Caravan Ruin Shade',
     timerSec: 75,
     pos: [-4.0, 0, 27.5],
-    role: 'Electromagnetic pulse grenades that disable energy shields, radome traps, and tactical electronics.'
+    role: 'High-intensity concussive Flashbangs blinding Sand Ninjas and rival squads.'
   },
 
   // === RADIOACTIVE WASTELAND (EAST) — 4 OUTER SPAWNS ===
@@ -252,26 +252,26 @@ const LOOT_DEFINITIONS = [
     role: 'Overcharged plasma repeater built to melt mutant hordes and armored pushers inside tight bunker corridors.'
   },
   {
-    id: 'loot-wasteland-acid-flamer',
-    name: 'Acid Flamer',
+    id: 'loot-wasteland-rad-sledge',
+    name: 'Rad-Sledgehammer (Melee)',
     category: 'weapon',
     rarity: 'epic',
     zone: 'wasteland',
     callout: 'Collapsed Office Ruin',
-    timerSec: 110,
+    timerSec: 100,
     pos: [31.5, 0, -13.0],
-    role: 'Pressurized corrosive projector dissolving armor plating and denying flank routes with toxic pools.'
+    role: 'Crushing irradiated heavy melee hammer that launches Zombies and Ghouls with massive knockback.'
   },
   {
     id: 'loot-wasteland-rad-scrubber',
-    name: 'Rad-Scrubber Suit',
+    name: 'Rad-Scrubber Suit + Molotovs',
     category: 'armor',
     rarity: 'epic',
     zone: 'wasteland',
     callout: 'Fallout Perimeter Sluice',
     timerSec: 100,
     pos: [49.5, 0, 6.0],
-    role: 'Sealed hazmat exosuit granting radiation immunity and blast mitigation for sustained crater control.'
+    role: 'Sealed hazmat exosuit bundled with directional Molotovs for sustained eastern crater control.'
   }
 ];
 

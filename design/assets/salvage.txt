@@ -1,0 +1,9 @@
+Source: Three.js Assets, licensed Wasteland pack (slug: wasteland)
+https://threejsassets.com/packs/wasteland
+
+Local file          Asset slug              Original file in glb/individual/
+salvage-sedan.glb   wrecked-car             wrecked_car.glb
+salvage-truck.glb   rusted-pickup           rusted_pickup.glb
+salvage-ruin.glb    ruined-house-shell      ruined_house_shell.glb
+salvage-rock.glb    wasteland-boulder       wasteland_boulder.glb
+salvage-crate.glb   wasteland-supply-crate  wasteland_supply_crate.glb

@@ -1,0 +1,6 @@
+Licensed threejsassets.com models (alias -> pack slug / asset slug)
+frontier-lab.glb   -> arctic-station / quonset-hut
+frontier-ice.glb   -> arctic-station / ice-growler
+frontier-cargo.glb -> arctic-station / arctic-supply-crate
+frontier-wall.glb  -> desert-kingdom / tomb-mural-panel
+frontier-palm.glb  -> desert-kingdom / doum-palm

@@ -20,7 +20,7 @@ export function createThrowablesSystem(
       colorHex: 0xf97316,
       radius: 7.5,
       damage: 65,
-      knockback: 10,
+      knockback: 12,
       slowDuration: 0,
       slowFactor: 1.0,
       stunDuration: 0,
@@ -31,58 +31,40 @@ export function createThrowablesSystem(
       description: 'High-explosive fragmentation blast'
     },
     {
-      id: 'cryo',
-      name: 'Cryo Freeze Grenade',
-      shortName: 'CRYO',
-      color: '#38bdf8',
-      colorHex: 0x38bdf8,
-      radius: 8.0,
-      damage: 35,
-      knockback: 4,
-      slowDuration: 3.0,
-      slowFactor: 0.35,
-      stunDuration: 0,
+      id: 'flashbang',
+      name: 'Flashbang',
+      shortName: 'FLASH',
+      color: '#e0f2fe',
+      colorHex: 0xe0f2fe,
+      radius: 9.5,
+      damage: 15,
+      knockback: 8,
+      slowDuration: 3.5,
+      slowFactor: 0.2,
+      stunDuration: 3.5,
       burnDuration: 0,
       burnDps: 0,
-      startingAmmo: 3,
-      maxAmmo: 6,
-      description: 'Flash-freezes area and slows mobs for 3s'
+      startingAmmo: 4,
+      maxAmmo: 8,
+      description: 'Concussive white-out flash that blinds & stuns nearby mobs'
     },
     {
-      id: 'thermite',
-      name: 'Incendiary Thermite',
-      shortName: 'THERMITE',
+      id: 'molotov',
+      name: 'Molotov Cocktail',
+      shortName: 'MOLOTOV',
       color: '#ef4444',
       colorHex: 0xef4444,
-      radius: 7.0,
-      damage: 55,
-      knockback: 6,
+      radius: 6.5,
+      damage: 45,
+      knockback: 4,
       slowDuration: 0,
       slowFactor: 1.0,
       stunDuration: 0,
-      burnDuration: 4.0,
-      burnDps: 18,
-      startingAmmo: 3,
-      maxAmmo: 6,
-      description: 'Ignites a lingering thermite burn ring'
-    },
-    {
-      id: 'emp',
-      name: 'EMP / Seismic Charge',
-      shortName: 'EMP',
-      color: '#c084fc',
-      colorHex: 0xc084fc,
-      radius: 9.0,
-      damage: 45,
-      knockback: 18,
-      slowDuration: 0,
-      slowFactor: 1.0,
-      stunDuration: 2.0,
-      burnDuration: 0,
-      burnDps: 0,
-      startingAmmo: 3,
-      maxAmmo: 6,
-      description: 'Seismic EMP pulse that stuns & launches mobs'
+      burnDuration: 5.5,
+      burnDps: 22,
+      startingAmmo: 4,
+      maxAmmo: 8,
+      description: 'Shatters into a directional trail & wall of fire along the throw path'
     }
   ];
 
@@ -499,50 +481,67 @@ export function createThrowablesSystem(
     });
   }
 
-  function spawnLingeringZone(pos, type) {
-    if (type.id !== 'thermite' && type.id !== 'cryo') return;
+  function spawnLingeringZone(pos, type, dirX = 0, dirZ = 1) {
+    if (type.id !== 'molotov') return;
 
-    const isThermite = type.id === 'thermite';
-    const duration = isThermite ? type.burnDuration : type.slowDuration;
+    const isThermite = true;
+    const duration = type.burnDuration;
     const group = new THREE.Group();
     const disposables = [];
 
+    // Directional trail / wall of 7 burning flame nodes along the throw vector
     const ringMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: 0xf97316,
       transparent: true,
-      opacity: isThermite ? 0.78 : 0.62,
+      opacity: 0.85,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
     const coreMat = new THREE.MeshBasicMaterial({
-      color: isThermite ? 0xf97316 : 0xbae6fd,
+      color: 0xef4444,
       transparent: true,
-      opacity: isThermite ? 0.28 : 0.2,
+      opacity: 0.38,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
     const runeMat = new THREE.MeshBasicMaterial({
-      color: type.colorHex,
+      color: 0xfde047,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide
     });
-    disposables.push(ringMat, coreMat, runeMat);
+    const flameGeo = new THREE.ConeGeometry(0.95, 2.5, 6);
+    disposables.push(ringMat, coreMat, runeMat, flameGeo);
 
-    const ring = new THREE.Mesh(sharedGeo.burnRing, ringMat);
-    const core = new THREE.Mesh(sharedGeo.burnCore, coreMat);
-    const rune = new THREE.Mesh(sharedGeo.hexRing, runeMat);
+    const ring = new THREE.Group();
+    const rune = new THREE.Group();
+    const segCount = 7;
+    const stepDist = 1.85;
+    for (let s = -2; s < segCount - 2; s += 1) {
+      const ox = dirX * s * stepDist;
+      const oz = dirZ * s * stepDist;
+      const gy = sampleTerrainY(pos.x + ox, pos.z + oz) - sampleTerrainY(pos.x, pos.z);
 
-    core.position.y = 0.02;
-    ring.position.y = 0.05;
-    rune.position.y = 0.07;
+      const pool = new THREE.Mesh(sharedGeo.burnCore, coreMat);
+      pool.scale.set(1.75, 1, 1.75);
+      pool.position.set(ox, gy + 0.04, oz);
+      group.add(pool);
 
-    group.add(core, ring, rune);
-    group.scale.set(type.radius, 1, type.radius);
+      const flameOuter = new THREE.Mesh(flameGeo, ringMat);
+      flameOuter.position.set(ox, gy + 1.15, oz);
+      ring.add(flameOuter);
+
+      const flameCore = new THREE.Mesh(flameGeo, runeMat);
+      flameCore.scale.set(0.55, 0.7, 0.55);
+      flameCore.position.set(ox, gy + 0.85, oz);
+      rune.add(flameCore);
+    }
+
+    group.add(ring, rune);
     group.position.set(pos.x, sampleTerrainY(pos.x, pos.z) + 0.08, pos.z);
     root.add(group);
 
@@ -664,6 +663,8 @@ export function createThrowablesSystem(
 
     const grenade = {
       type,
+      dirX,
+      dirZ,
       pos: new THREE.Vector3(startX, startY, startZ),
       vel: new THREE.Vector3(vx, vy, vz),
       spin: new THREE.Vector3(
@@ -776,7 +777,7 @@ export function createThrowablesSystem(
 
     // 3D shockwave dome + lingering elemental zone
     spawnBlastVisual(blastPos, type);
-    spawnLingeringZone(blastPos, type);
+    spawnLingeringZone(blastPos, type, g.dirX, g.dirZ);
 
     // Audio
     playExplosionAudio(type.id);

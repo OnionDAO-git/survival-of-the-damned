@@ -1,0 +1,7 @@
+Licensed ThreeJSAssets models, unchanged from glb/individual/ in each pack.
+Local file           Pack slug    Asset slug             Source file
+district-tower.glb   metropolis   twisting-supertall-01  twisting_supertall_01.glb
+district-hotel.glb   metropolis   hotel-tower-01         hotel_tower_01.glb
+district-oak.glb     nature       birch                  birch.glb
+district-pine.glb    nature       pine-sapling-staked    pine_sapling_staked.glb
+district-rock.glb    nature       moss-cushion-rock      moss_cushion_rock.glb

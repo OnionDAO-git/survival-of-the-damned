@@ -497,8 +497,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://esm.sh/three@0.170.0",
-        "three/addons/": "https://esm.sh/three@0.170.0/examples/jsm/"
+        "three": "./previews/vendor/three/build/three.module.js",
+        "three/addons/": "./previews/vendor/three/examples/jsm/"
       }
     }
   </script>
@@ -509,7 +509,7 @@
 
   <div id="loader">
     <div class="title">Loading threejsassets GLB Models…</div>
-    <div class="sub" id="loader-status">0 / 20 assets</div>
+    <div class="sub" id="loader-status">Preparing assets…</div>
   </div>
 
   <div class="topbar">
@@ -528,9 +528,12 @@
     </div>
     <div class="pill-bar">
       <button class="pill" id="toggle-tactical"><span class="swatch" style="background:#f43f5e"></span>Spawns &amp; Flanks</button>
+      <button class="pill active" id="toggle-audio">SFX: ON</button>
+      <button class="pill active" id="toggle-music">♫ CALM</button>
+      <button class="pill" id="cycle-throwable" title="G to throw · Q to cycle">FRAG (5)</button>
     </div>
     <div class="hint">
-      <strong>Drag</strong> orbit · <strong>Scroll</strong> zoom · <strong>←/→</strong> storyboard
+      <strong>Play:</strong> WASD move · <strong>Shift</strong> sprint · <strong>G</strong> throw · <strong>Q</strong> cycle grenade · <strong>E</strong> pulse
     </div>
   </div>
 
@@ -564,6 +567,13 @@
     import { buildWaterAndBridges } from './systems/water-and-bridges.js';
     import { buildAtmosphere } from './systems/sky-and-atmosphere.js';
     import { createPlayableHud } from './systems/hud-and-minimap.js';
+    import { createAudioEngine } from './systems/audio-engine.js';
+    import { createMusicEngine } from './systems/music-engine.js';
+    import { createLootSystem } from './systems/loot-system.js';
+    import { createThrowablesSystem } from './systems/throwables.js';
+    import { createPveCombatSystem } from './systems/pve-combat.js';
+    import { createFluidAnimator } from './systems/fluid-animator.js';
+    import { createEsportsLobby } from './systems/esports-lobby.js';
 
     const CHAR_FACTORIES = {
       'loop-runner': createLoopRunner,
@@ -609,7 +619,8 @@
         enemies: ['Safe Zone by Day', 'Eclipse Night Siege Waves at all 4 Bridgeheads'],
         hazard: 'Power Grid Load — activating biome relays unlocks armored "L" rail fast-travel spurs out to each frontier.',
         landmarks: ['Crown Spire Beacon', 'Elevated "L" Rail Circuit', 'Four Fortified River Bridges', 'Neon Billboard Plaza'],
-        assets: ['glass-supertall-01.glb', 'crown-tower-01.glb', 'corporate-hq-01.glb', 'giant-billboard-01.glb']
+        assets: ['glass-supertall-01.glb', 'crown-tower-01.glb', 'corporate-hq-01.glb', 'giant-billboard-01.glb',
+          'district-tower.glb', 'district-hotel.glb']
       },
       forest: {
         id: 'forest',
@@ -627,7 +638,8 @@
         ],
         hazard: 'Canopy Mist & Stampedes — heavy fog shrinks sightlines; loud gunfire attracts nearby packs.',
         landmarks: ['Sunken Doric Temple', 'Ranger Lookout Tower', 'Mossy River Crossing'],
-        assets: ['pine.glb', 'oak.glb', 'doric-temple.glb', 'lookout-tower.glb']
+        assets: ['pine.glb', 'oak.glb', 'doric-temple.glb', 'lookout-tower.glb',
+          'district-oak.glb', 'district-pine.glb', 'district-rock.glb']
       },
       snow: {
         id: 'snow',
@@ -645,7 +657,8 @@
         ],
         hazard: 'Hypothermia & Whiteout Blizzards — exposure drains warmth unless sheltered in Habitat Modules or outfitted with Thermal Gear.',
         landmarks: ['Arctic Radome Array', 'The Great Crevasse', 'Heated Habitat Module', 'Glacial Iceberg Ridge'],
-        assets: ['iceberg.glb', 'radome.glb', 'habitat-module.glb', 'crevasse.glb']
+        assets: ['iceberg.glb', 'radome.glb', 'habitat-module.glb', 'crevasse.glb',
+          'frontier-lab.glb', 'frontier-ice.glb', 'frontier-cargo.glb']
       },
       desert: {
         id: 'desert',
@@ -663,7 +676,8 @@
         ],
         hazard: 'Seismic Tremors & Heatstroke — stick to sandstone outcrops or deploy thumpers to divert Sandworms; hydrate at palm oases.',
         landmarks: ['The Great Pyramid', 'Guardian Sphinx', 'Palm Mirage Oasis'],
-        assets: ['great-pyramid.glb', 'sphinx-statue.glb', 'date-palm.glb']
+        assets: ['great-pyramid.glb', 'sphinx-statue.glb', 'date-palm.glb',
+          'frontier-wall.glb', 'frontier-palm.glb']
       },
       wasteland: {
         id: 'wasteland',
@@ -681,7 +695,8 @@
         ],
         hazard: 'Radiation Zones — Geiger count spikes near craters and radioactive puddles; requires rad-suits, scrubbers, or bunker routes.',
         landmarks: ['Ground Zero Crater', 'Collapsed Office Ruin', 'Sector-4 Fallout Bunker', 'Glowing Fallout Fissure'],
-        assets: ['crater.glb', 'collapsed-office-ruin.glb', 'bunker.glb', 'dead-tree.glb', 'radioactive-puddle.glb']
+        assets: ['crater.glb', 'collapsed-office-ruin.glb', 'bunker.glb', 'dead-tree.glb', 'radioactive-puddle.glb',
+          'salvage-sedan.glb', 'salvage-truck.glb', 'salvage-ruin.glb', 'salvage-rock.glb', 'salvage-crate.glb']
       }
     };
 
@@ -1251,21 +1266,18 @@
     scene.add(tacticalGroup);
 
     // ---------------------------------------------------------
-    // 6. LOAD ALL 20 REAL THREEJSASSETS GLB MODELS
+    // 6. LOAD WORLD MODELS
     // ---------------------------------------------------------
     const loader = new GLTFLoader();
     const loadedCache = new Map();
-    const ASSET_LIST = [
-      'glass-supertall-01.glb', 'crown-tower-01.glb', 'corporate-hq-01.glb', 'giant-billboard-01.glb',
-      'pine.glb', 'oak.glb', 'doric-temple.glb', 'lookout-tower.glb',
-      'iceberg.glb', 'radome.glb', 'habitat-module.glb', 'crevasse.glb',
-      'great-pyramid.glb', 'sphinx-statue.glb', 'date-palm.glb',
-      'crater.glb', 'collapsed-office-ruin.glb', 'bunker.glb', 'dead-tree.glb', 'radioactive-puddle.glb'
-    ];
+    const ASSET_LIST = [...new Set(Object.values(ZONES)
+      .filter(zone => zone.id !== 'overview')
+      .flatMap(zone => zone.assets))];
 
     let loadedCount = 0;
     const loaderEl = document.getElementById('loader');
     const loaderStatus = document.getElementById('loader-status');
+    loaderStatus.textContent = `0 / ${ASSET_LIST.length} assets`;
 
     function loadAsset(filename) {
       return new Promise((resolve) => {
@@ -1295,7 +1307,7 @@
       });
     }
 
-    function placeModel(filename, x, z, targetHeight, rotY = 0, yOffset = 0) {
+    function placeModel(filename, x, z, targetHeight, rotY = 0, yOffset = 0, maxSpan = Infinity) {
       const src = loadedCache.get(filename);
       if (!src) return null;
       const clone = src.clone(true);
@@ -1305,7 +1317,8 @@
       box.getSize(size);
       box.getCenter(center);
 
-      const scale = size.y > 0.001 ? targetHeight / size.y : 1;
+      const heightScale = size.y > 0.001 ? targetHeight / size.y : 1;
+      const scale = Math.min(heightScale, maxSpan / Math.max(size.x, size.z));
       const holder = new THREE.Group();
       clone.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
       clone.scale.setScalar(scale);
@@ -1320,9 +1333,9 @@
       // --- CHICAGO LOOP (Center) ---
       placeModel('crown-tower-01.glb', 0, 0, 16.5, 0);
       placeModel('glass-supertall-01.glb', -4.5, -3.5, 13.5, 0.4);
-      placeModel('glass-supertall-01.glb', 4.8, -2.5, 12.0, -0.3);
+      placeModel('district-tower.glb', 4.8, -2.5, 12.0, -0.3);
       placeModel('corporate-hq-01.glb', -5.2, 4.2, 9.2, 0.8);
-      placeModel('corporate-hq-01.glb', 5.2, 4.5, 8.8, -0.6);
+      placeModel('district-hotel.glb', 5.2, 4.5, 8.8, -0.6);
       placeModel('corporate-hq-01.glb', 0.4, 6.8, 7.6, 0.1);
       placeModel('corporate-hq-01.glb', -0.8, -7.2, 8.4, 1.5);
       placeModel('giant-billboard-01.glb', 9.2, 1.5, 4.6, -1.2);
@@ -1332,40 +1345,57 @@
       placeModel('doric-temple.glb', -42, 6, 7.5, 0.35);
       placeModel('lookout-tower.glb', -31, -8, 8.8, -0.5);
       const forestTrees = [
-        ['pine.glb', -27, -2, 6.0], ['pine.glb', -33, 4, 6.8], ['pine.glb', -39, -6, 6.2],
-        ['pine.glb', -46, -11, 7.2], ['pine.glb', -49, 2, 6.4], ['pine.glb', -36, 14, 6.0],
-        ['pine.glb', -29, 12, 5.5], ['pine.glb', -44, 15, 6.6], ['pine.glb', -52, -4, 7.0],
-        ['oak.glb', -30, 5, 5.4], ['oak.glb', -37, -13, 5.8], ['oak.glb', -45, -2, 5.6],
-        ['oak.glb', -34, -1, 5.0], ['oak.glb', -26, -10, 5.2], ['oak.glb', -40, 12, 5.8]
+        ['pine.glb', -27, -2, 6.0], ['district-pine.glb', -33, 4, 6.8], ['pine.glb', -39, -6, 6.2],
+        ['district-pine.glb', -46, -11, 7.2], ['pine.glb', -49, 2, 6.4], ['district-pine.glb', -36, 14, 6.0],
+        ['pine.glb', -29, 12, 5.5], ['pine.glb', -44, 15, 6.6], ['district-pine.glb', -52, -4, 7.0],
+        ['district-oak.glb', -30, 5, 5.4], ['oak.glb', -37, -13, 5.8], ['district-oak.glb', -45, -2, 5.6],
+        ['oak.glb', -34, -1, 5.0], ['district-oak.glb', -26, -10, 5.2], ['oak.glb', -40, 12, 5.8]
       ];
       forestTrees.forEach(([f, x, z, h], i) => placeModel(f, x, z, h, i * 1.1));
+      // Two low outcrops flank the climb from the west bridge to the lookout.
+      placeModel('district-rock.glb', -24.6, -6.4, 1.4, 0.3, -0.15, 2.3);
+      placeModel('district-rock.glb', -25.9, -6.9, 0.8, 1.7, -0.1, 1.2);
+      placeModel('district-rock.glb', -30.4, -2.1, 1.1, -0.9, -0.1, 1.8);
+      placeModel('district-rock.glb', -31.5, -1.7, 0.6, 0.4, -0.08, 1.1);
 
       // --- SNOW / WHITEOUT (North) ---
       placeModel('radome.glb', -4, -38, 7.8, 0.2);
       placeModel('habitat-module.glb', 6, -34, 4.8, -0.4);
-      placeModel('habitat-module.glb', -11, -32, 4.4, 0.6);
+      placeModel('frontier-lab.glb', -11, -32, 4.4, 0.6, -0.1, 5.2);
+      placeModel('frontier-cargo.glb', -11, -28.1, 1.3, 0.15, -0.08, 2.1);
+      placeModel('frontier-cargo.glb', -7.4, -30.6, 1.1, 0.6, -0.08, 1.8);
       placeModel('crevasse.glb', 0, -45, 2.2, 0.15, -0.5);
       placeModel('crevasse.glb', 11, -43, 2.0, -0.35, -0.5);
       const bergs = [
         [-18, -46, 9.5], [16, -48, 10.5], [-6, -54, 11.0],
         [8, -53, 9.0], [-24, -35, 7.2], [22, -34, 7.8]
       ];
-      bergs.forEach(([x, z, h], i) => placeModel('iceberg.glb', x, z, h, i * 0.9));
+      bergs.forEach(([x, z, h], i) => placeModel(i % 2 ? 'iceberg.glb' : 'frontier-ice.glb', x, z, h, i * 0.9, 0, i % 2 ? Infinity : 10));
 
       // --- SUNSCORCH DESERT (South) ---
       placeModel('great-pyramid.glb', 4, 44, 11.5, 0.25);
       placeModel('sphinx-statue.glb', -9, 36, 5.8, 0.65);
+      // Leave a passage from the nomad's post between the oasis and the obelisks.
+      placeModel('frontier-wall.glb', -8.6, 31.6, 2.1, 1.0, -0.15, 2.6);
+      placeModel('frontier-wall.glb', -4.7, 34.5, 1.7, 4.1, -0.15, 2.4);
       const palms = [
         [-14, 29, 5.2], [-11, 31, 4.8], [-16, 33, 5.0],
         [15, 34, 5.4], [18, 37, 4.9], [12, 31, 4.6], [-3, 30, 4.8]
       ];
-      palms.forEach(([x, z, h], i) => placeModel('date-palm.glb', x, z, h, i * 1.3));
+      palms.forEach(([x, z, h], i) => placeModel(i % 2 ? 'frontier-palm.glb' : 'date-palm.glb', x, z, h, i * 1.3));
 
       // --- RADIOACTIVE WASTELAND (East) ---
       placeModel('crater.glb', 42, -2, 3.2, 0, -0.2);
       placeModel('collapsed-office-ruin.glb', 33, -10, 7.6, -0.5);
-      placeModel('collapsed-office-ruin.glb', 47, 8, 6.8, 0.9);
+      placeModel('salvage-ruin.glb', 47, 8, 6.8, 0.9, -0.15, 7);
       placeModel('bunker.glb', 35, 11, 4.8, -0.7);
+      // Wrecks on opposite shoulders keep the east bridge sightline open.
+      placeModel('salvage-sedan.glb', 25.4, -3.7, 1.25, 1.35, -0.1, 3.4);
+      placeModel('salvage-truck.glb', 28.5, 4.5, 1.8, 1.9, -0.12, 4.1);
+      placeModel('salvage-crate.glb', 26.6, 6.5, 0.95, -0.4, -0.04, 1.2);
+      placeModel('salvage-rock.glb', 38.9, 8.6, 1.6, 0.7, -0.18, 2.6);
+      placeModel('salvage-crate.glb', 37.8, 7.1, 1.1, -0.7, -0.04, 1.3);
+      placeModel('salvage-crate.glb', 39.2, 6.8, 0.8, 0.2, -0.04, 1);
       placeModel('radioactive-puddle.glb', 38, 3, 0.5, 0.2, 0.08);
       placeModel('radioactive-puddle.glb', 45, -7, 0.5, 1.1, 0.08);
       const deadTrees = [
@@ -1414,12 +1444,25 @@
     const wastelandBiome = buildWastelandBiome(THREE, scene, terrainHeight);
     const waterBridges = buildWaterAndBridges(THREE, scene, terrainHeight);
     const vfxEngine = createVfxEngine(THREE, scene);
+    const audioEngine = createAudioEngine();
+    const musicEngine = createMusicEngine();
+    const lootSystem = createLootSystem(THREE, scene, terrainHeight);
+    const throwablesSystem = createThrowablesSystem(THREE, scene, terrainHeight, vfxEngine, audioEngine);
+    const pveCombat = createPveCombatSystem(THREE, scene, terrainHeight, vfxEngine, audioEngine);
+    const fluidAnimator = createFluidAnimator(THREE);
+
     const playableCtrl = createPlayableController(
-      THREE, scene, camera, controls, terrainHeight, vfxEngine, SPAWN_POINTS
+      THREE, scene, camera, controls, terrainHeight, vfxEngine, lootSystem.spawns
     );
     playableCtrl.setCharacter(CHAR_FACTORIES['loop-runner'], '#38bdf8');
 
-    // Place all 5 stylized 3D origin characters standing live in their home zones
+    // Attach bright RED Human Player Aura to the active playable character
+    const playerRootObj = scene.getObjectByName('PlayableCharacterRoot');
+    if (playerRootObj) {
+      pveCombat.attachHumanAura(playerRootObj);
+    }
+
+    // Place all 5 stylized 3D origin characters standing live in their home zones (with Red Human Aura)
     const worldCharacters = [];
     [
       { id: 'loop-runner', x: 6.5, z: 7.5, rot: -0.6 },
@@ -1432,8 +1475,90 @@
       inst.group.scale.setScalar(1.35);
       inst.group.position.set(cfg.x, terrainHeight(cfg.x, cfg.z), cfg.z);
       inst.group.rotation.y = cfg.rot;
+      pveCombat.attachHumanAura(inst.group);
       scene.add(inst.group);
       worldCharacters.push(inst);
+    });
+
+    // Esports Mode & Shared Team Code Lobby
+    const esportsLobby = createEsportsLobby(document.body, (cfg) => {
+      if (cfg.esportsMode) {
+        setTacticalOverlay(true);
+      }
+    });
+
+    // Audio, Adaptive Music & Throwable UI Controls
+    const audioBtn = document.getElementById('toggle-audio');
+    const musicBtn = document.getElementById('toggle-music');
+    const throwableBtn = document.getElementById('cycle-throwable');
+
+    function unlockAllAudio() {
+      audioEngine.unlock();
+      musicEngine.unlock();
+    }
+    window.addEventListener('pointerdown', unlockAllAudio, { once: true });
+    window.addEventListener('keydown', unlockAllAudio, { once: true });
+
+    function refreshThrowableChip() {
+      const activeT = throwablesSystem.getActiveType();
+      if (throwableBtn && activeT) {
+        throwableBtn.textContent = `${activeT.shortName} (${activeT.ammo})`;
+        throwableBtn.style.borderColor = activeT.color;
+      }
+    }
+    refreshThrowableChip();
+
+    audioBtn.addEventListener('click', () => {
+      unlockAllAudio();
+      audioEngine.setMuted(!audioEngine.isMuted());
+      const on = !audioEngine.isMuted();
+      audioBtn.textContent = on ? 'SFX: ON' : 'SFX: OFF';
+      audioBtn.classList.toggle('active', on);
+    });
+
+    musicBtn.addEventListener('click', () => {
+      unlockAllAudio();
+      musicEngine.setMuted(!musicEngine.isMuted());
+      const on = !musicEngine.isMuted();
+      musicBtn.classList.toggle('active', on);
+      if (!on) musicBtn.textContent = '♫ MUTED';
+    });
+
+    throwableBtn.addEventListener('click', () => {
+      unlockAllAudio();
+      throwablesSystem.cycleType();
+      refreshThrowableChip();
+    });
+
+    let isSprinting = false;
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Shift') isSprinting = true;
+      if (!playableCtrl.isEnabled()) return;
+      const st = playableCtrl.getState();
+      if (e.code === 'KeyQ') {
+        throwablesSystem.cycleType();
+        refreshThrowableChip();
+      } else if (e.code === 'KeyG') {
+        const dir = new THREE.Vector3(Math.sin(st.yaw || 0), 0, Math.cos(st.yaw || 0));
+        const origin = new THREE.Vector3(st.x, terrainHeight(st.x, st.z) + 1.1, st.z);
+        if (throwablesSystem.throwGrenade(origin, dir)) {
+          fluidAnimator.triggerThrow();
+          musicEngine.triggerBattle(7.0);
+          refreshThrowableChip();
+        }
+      } else if (e.code === 'KeyE') {
+        const origin = new THREE.Vector3(st.x, terrainHeight(st.x, st.z) + 0.5, st.z);
+        const hits = pveCombat.applyPulseAttack(origin, 7.0, 40);
+        if (hits > 0) {
+          musicEngine.triggerBattle(7.5);
+        }
+      } else if (e.code === 'Space') {
+        fluidAnimator.triggerDash();
+        audioEngine.playDash();
+      }
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'Shift') isSprinting = false;
     });
 
     const playableHud = createPlayableHud(
@@ -1721,6 +1846,7 @@
     // ---------------------------------------------------------
     const projV = new THREE.Vector3();
     let lastNow = performance.now();
+    let prevPx = 0, prevPz = 0, prevYaw = 0, stepDistAccum = 0, prevPveKills = 0;
     function animate(now) {
       requestAnimationFrame(animate);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
@@ -1767,7 +1893,82 @@
       worldCharacters.forEach(wc => wc.update(t));
       vfxEngine.update(dt);
       playableCtrl.update(dt, t);
-      playableHud.update(playableCtrl.getState(), SPAWN_POINTS);
+
+      const pState = playableCtrl.getState();
+      const playerVec = playableCtrl.isEnabled()
+        ? new THREE.Vector3(pState.x, terrainHeight(pState.x, pState.z), pState.z)
+        : null;
+
+      // Diverse outer-biome loot pads + pickup audio & ammo refill
+      lootSystem.update(dt, t, playerVec, (spawn) => {
+        audioEngine.playPickup(spawn.rarity);
+        if (spawn.category === 'throwable' || /flashbang/i.test(spawn.name)) {
+          if (/molotov/i.test(spawn.name)) throwablesSystem.addAmmo('molotov', 3);
+          else if (/flashbang/i.test(spawn.name)) throwablesSystem.addAmmo('flashbang', 3);
+          else throwablesSystem.addAmmo('frag', 3);
+          refreshThrowableChip();
+        }
+      });
+
+      // Throwables (Frag / Flashbang / directional-fire-trail Molotov) + PvE explosion damage
+      throwablesSystem.update(dt, t, (exp) => {
+        const hitCount = pveCombat.applyExplosion(exp);
+        if (hitCount > 0) {
+          musicEngine.triggerBattle(7.5);
+        }
+      });
+
+      // Active PvE zone mobs + combat-driven adaptive music
+      pveCombat.update(dt, t, playerVec);
+      const pveStats = pveCombat.getStats();
+      if (pveStats.kills > prevPveKills) {
+        prevPveKills = pveStats.kills;
+        musicEngine.onCombatantEliminated();
+      }
+      if (playableCtrl.isEnabled()) {
+        musicEngine.setBiome(pState.zone || 'loop');
+        if (pveStats.aggroCount > 0) {
+          musicEngine.triggerBattle(5.5);
+        }
+        // Soft non-clunky biome footsteps + fluid procedural animation
+        const dx = pState.x - prevPx;
+        const dz = pState.z - prevPz;
+        const frameDist = Math.hypot(dx, dz);
+        const speedRatio = Math.min(1, frameDist / Math.max(0.001, dt * 11));
+        const turnRate = ((pState.yaw || 0) - prevYaw) / Math.max(0.001, dt);
+        prevPx = pState.x;
+        prevPz = pState.z;
+        prevYaw = pState.yaw || 0;
+
+        if (playerRootObj && playerRootObj.children[0]) {
+          fluidAnimator.update(playerRootObj.children[0], dt, t, speedRatio, turnRate, isSprinting);
+        }
+        if (frameDist > 0.005) {
+          stepDistAccum += frameDist;
+          const stride = isSprinting ? 2.45 : 2.15;
+          if (stepDistAccum >= stride) {
+            stepDistAccum = 0;
+            audioEngine.playFootstep(pState.zone || 'loop', isSprinting);
+          }
+        }
+      }
+
+      // Adaptive copyright-free music update + live status pill
+      musicEngine.update(dt);
+      const mState = musicEngine.getState();
+      if (!mState.muted && musicBtn) {
+        musicBtn.textContent = mState.mode === 'BATTLE'
+          ? '♫ BATTLE'
+          : (mState.mode === 'FADING' ? '♫ FADING' : '♫ CALM');
+      }
+
+      esportsLobby.updateScoreboard({
+        kills: pveStats.kills,
+        zone: pState.zone || activeZone,
+        weapon: pState.weapon || 'Sidearm'
+      });
+
+      playableHud.update(pState, lootSystem.spawns);
 
       // Tactical spawn pad hover & spin
       if (tacticalVisible) {
