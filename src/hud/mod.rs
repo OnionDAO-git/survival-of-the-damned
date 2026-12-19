@@ -228,7 +228,7 @@ fn gather_ctx(
                 && squad.is_some_and(|squad| Some(squad.0) == c.squad)
                 && state.is_some_and(|state| *state == PlayerState::Downed)
                 && downed.is_some()
-                && transform.is_some_and(|t| t.translation.distance(c.pos) <= PICKUP_RANGE)
+                && transform.is_some_and(|t| t.translation.distance(c.pos) <= PICKUP_RANGE + 0.5)
         });
     }
     if let Some(info) = match_info.iter().next() {

@@ -250,7 +250,8 @@ struct Sim {
     last_damage_at: f32,
     interact_held: bool,
     sprint_held: bool,
-    channel_started_damage_at: f32,
+    damage_serial: u32,
+    channel_started_damage_serial: u32,
     channel_started_shot_at: f32,
 }
 
@@ -335,7 +336,7 @@ fn connect_clients(
                 client_entity, joined: false, join_index: None, in_match: false, last_shot: -10.0,
                 reload_end: None, medkit_ready_at: 0.0, last_damage_at: -1000.0,
                 interact_held: false, sprint_held: false,
-                channel_started_damage_at: -1000.0, channel_started_shot_at: -1000.0,
+                damage_serial: 0, channel_started_damage_serial: 0, channel_started_shot_at: -1000.0,
             },
         ));
     }
@@ -415,7 +416,7 @@ fn apply_inputs(world: &mut World) {
             if let Some(input) = latest {
                 let mut input = input;
                 sim.interact_held = input.interact;
-                sim.sprint_held = input.sprint;
+                sim.sprint_held = input.sprint && input.move_dir.y > 0.1;
                 if esports_mode && carrying.is_some() {
                     input.move_dir *= 1.0 - esports::RELAY_CARRIER_SLOW;
                 }
@@ -564,6 +565,7 @@ fn tick_zone(world: &mut World) {
                 health.0 -= dps * TICK_DT;
                 if let Some(mut sim) = sim {
                     sim.last_damage_at = damage_now;
+                    sim.damage_serial = sim.damage_serial.wrapping_add(1);
                 }
                 if health.0 <= 0.0 {
                     dead.push(e);
@@ -1411,9 +1413,9 @@ struct ActionPlayer {
     squad: Option<u8>,
     interact_held: bool,
     sprint_held: bool,
-    last_damage_at: f32,
     last_shot: f32,
-    channel_damage_at: f32,
+    damage_serial: u32,
+    channel_damage_serial: u32,
     channel_shot_at: f32,
     channel: Option<PlayerChannel>,
     revives_used: u8,
@@ -1794,9 +1796,9 @@ fn update_player_channels(world: &mut World) {
             squad: squad.map(|squad| squad.0),
             interact_held: sim.interact_held,
             sprint_held: sim.sprint_held,
-            last_damage_at: sim.last_damage_at,
             last_shot: sim.last_shot,
-            channel_damage_at: sim.channel_started_damage_at,
+            damage_serial: sim.damage_serial,
+            channel_damage_serial: sim.channel_started_damage_serial,
             channel_shot_at: sim.channel_started_shot_at,
             channel: channel.copied(),
             revives_used: revives.map(|revives| revives.0).unwrap_or(0),
@@ -1869,7 +1871,7 @@ fn update_player_channels(world: &mut World) {
             }
         } else {
             let cancelled = sotd_shared::downed::heal_channel_cancelled(
-                player.last_damage_at > player.channel_damage_at + 0.001,
+                player.damage_serial != player.channel_damage_serial,
                 player.last_shot > player.channel_shot_at + 0.001,
                 player.sprint_held,
             );
@@ -2244,8 +2246,11 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
                         }
                     }
                 }
-                if let Some(mut sim) = ent.get_mut::<Sim>() {
+                if effective_damage > 0.0
+                    && let Some(mut sim) = ent.get_mut::<Sim>()
+                {
                     sim.last_damage_at = now;
+                    sim.damage_serial = sim.damage_serial.wrapping_add(1);
                 }
             } else if let Some(mut health) = ent.get_mut::<Health>() {
                 health.0 -= damage_amount;
@@ -2483,7 +2488,7 @@ fn on_use_medkit(
                 }
                 loadout.medkits -= 1;
                 sim.medkit_ready_at = clock.now + MEDKIT_COOLDOWN;
-                sim.channel_started_damage_at = sim.last_damage_at;
+                sim.channel_started_damage_serial = sim.damage_serial;
                 sim.channel_started_shot_at = sim.last_shot;
                 commands.entity(entity).insert(PlayerChannel {
                     kind: PlayerChannelKind::Medkit,
