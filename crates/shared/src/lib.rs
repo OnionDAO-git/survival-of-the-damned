@@ -3,6 +3,7 @@
 
 pub mod combat;
 pub mod consts;
+pub mod draft_series;
 pub mod esports;
 pub mod map;
 pub mod movement;
