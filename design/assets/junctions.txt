@@ -1,0 +1,8 @@
+Licensed threejsassets.com models via MCP (alias -> pack slug / archive path)
+north-junction.glb -> arctic-station / glb/individual/road_arctic_4way.glb
+south-junction.glb -> desert-kingdom / glb/individual/road_sand_4way.glb
+
+Both sources contain one triangle primitive, Draco-compressed for repository
+storage. In each file, 24 COLOR_0 channel values above 1 were clamped to 1 for
+glTF compliance.
+Geometry, normals, transforms and all other source data are unchanged.

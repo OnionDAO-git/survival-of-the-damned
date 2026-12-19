@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use sotd_shared::{
-    esports::{BEACON_CONTROL_TARGET, FinalArena, SQUAD_COUNT},
+    esports::{BEACON_CONTROL_TARGET, FinalArena, RELAY_COUNT, SQUAD_COUNT},
     protocol::ZoneInfo,
     zone::ZoneState,
 };
@@ -79,7 +79,6 @@ pub struct RelayChannel {
 
 #[derive(Clone, Copy, Debug)]
 pub struct DamageRecord {
-    pub attacker: Entity,
     pub attacker_client_id: u64,
     pub attacker_squad: u8,
     pub amount: f32,
@@ -134,9 +133,8 @@ pub struct EsportsRuntime {
     pub beacon_progress: [f32; SQUAD_COUNT],
     pub beacon_claimed: Option<u8>,
     pub beacon_announced: bool,
-    pub beacon_pos: Option<Vec3>,
     pub relays_unlocked: bool,
-    pub dropped_at: [Option<f32>; 4],
+    pub dropped_at: [Option<f32>; RELAY_COUNT],
     pub channels: Vec<RelayChannel>,
 }
 
@@ -153,9 +151,8 @@ impl Default for EsportsRuntime {
             beacon_progress: [0.0; SQUAD_COUNT],
             beacon_claimed: None,
             beacon_announced: false,
-            beacon_pos: None,
             relays_unlocked: false,
-            dropped_at: [None; 4],
+            dropped_at: [None; RELAY_COUNT],
             channels: Vec::new(),
         }
     }

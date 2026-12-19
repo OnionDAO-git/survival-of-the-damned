@@ -117,6 +117,7 @@ fn run_bot(server_url: &str, idx: usize, cfg: BotCfg) {
         obj_role: 0,
         squad_logged: false,
         obj_progress_log: 0.0,
+        esports_snap_log: 0.0,
     })
     .insert_resource(BotNetSetup { server_url: server_url.to_string(), client_id, runtime })
     .insert_resource(cfg)
@@ -187,6 +188,8 @@ struct BotState {
     squad_logged: bool,
     /// Debug aid: clock time of the last periodic objective progress line.
     obj_progress_log: f32,
+    /// Debug aid: clock time of the last periodic esports snapshot heartbeat line.
+    esports_snap_log: f32,
 }
 
 fn connect(mut commands: Commands, setup: Res<BotNetSetup>, channels: Res<RepliconChannels>) {
@@ -313,6 +316,32 @@ fn bot_tick(world: &mut World) {
     } else {
         Vec::new()
     };
+
+    // Debug aid (SOTD_BOT_DEBUG=1): periodic esports heartbeat independent of player state,
+    // so e2e diagnosis can distinguish "relays never unlocked" / "cores never replicated"
+    // / "bot dead or in lobby" without any server-side logging.
+    if squads_enabled && world.resource::<BotCfg>().debug {
+        let mut bs = world.resource_mut::<BotState>();
+        if bs.clock - bs.esports_snap_log >= 10.0 {
+            bs.esports_snap_log = bs.clock;
+            let core_states: String = cores
+                .iter()
+                .map(|c| format!("{}:{:?}", c.id, c.state))
+                .collect::<Vec<_>>()
+                .join(",");
+            println!(
+                "[bot {:02} t={:.0}s] esports snap: unlocked={} state={:?} squad={:?} others={} ports={} cores=[{}]",
+                bs.idx + 1,
+                bs.clock,
+                relays_unlocked,
+                state,
+                my_squad,
+                others.len(),
+                ports.len(),
+                core_states,
+            );
+        }
+    }
 
     let now = world.resource::<BotState>().clock;
     let map_ptr = world.resource::<WorldMap>() as *const WorldMap;
@@ -497,7 +526,8 @@ fn bot_tick(world: &mut World) {
                     }
                 }
                 let (target_xz, goal_sprint, hold) = goal.unwrap_or((zone_center, true, 0.0));
-                new_yaw = yaw_toward(xz, target_xz);
+                let nav_xz = river_navigate(xz, target_xz);
+                new_yaw = yaw_toward(xz, nav_xz);
                 new_pitch = 0.0;
                 if hold > 0.0 && xz.distance(target_xz) <= hold {
                     move_dir = Vec2::ZERO;
@@ -575,6 +605,44 @@ fn bot_tick(world: &mut World) {
         world.commands().client_trigger(SwitchWeapon(0));
     }
     let _ = WeaponKind::Pistol; // silence unused in some cfgs
+}
+
+
+/// True when the straight segment from->to crosses the river annulus anywhere outside the
+/// cardinal bridge strips. Sampled densely; endpoints inside the annulus on a bridge are legal.
+fn river_blocked(from: Vec2, to: Vec2) -> bool {
+    const SAMPLES: usize = 48;
+    let margin = BRIDGE_HALF_WIDTH - 1.0;
+    for i in 1..SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        let p = from.lerp(to, t);
+        let r = p.length();
+        if r > RIVER_INNER && r < RIVER_OUTER && p.x.abs() > margin && p.y.abs() > margin {
+            return true;
+        }
+    }
+    false
+}
+
+/// Steer toward `to`, routing through the cheapest cardinal bridge when the straight line is
+/// blocked by the river. Re-evaluated every tick: once the bot is mid-crossing on a bridge
+/// strip the direct segment tests clear again and it resumes straight-line movement.
+fn river_navigate(from: Vec2, to: Vec2) -> Vec2 {
+    if !river_blocked(from, to) {
+        return to;
+    }
+    let mid = (RIVER_INNER + RIVER_OUTER) * 0.5;
+    let bridges = [Vec2::new(mid, 0.0), Vec2::new(-mid, 0.0), Vec2::new(0.0, mid), Vec2::new(0.0, -mid)];
+    let mut best = bridges[0];
+    let mut best_cost = f32::MAX;
+    for b in bridges {
+        let cost = from.distance(b) + b.distance(to);
+        if cost < best_cost {
+            best_cost = cost;
+            best = b;
+        }
+    }
+    best
 }
 
 fn yaw_toward(from: Vec2, to: Vec2) -> f32 {

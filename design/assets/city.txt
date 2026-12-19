@@ -1,0 +1,31 @@
+Licensed ThreeJSAssets Modular Metropolis - Downtown High-Rise Kit (pack: metropolis).
+Source GLBs decoded from Draco, world transforms baked, geometry joined without
+simplification. One mesh/primitive each, Draco-compressed for repository storage; source normals,
+vertex colors, origins and Y-up axes retained. Dimensions are X x Y x Z in metres, rounded.
+
+Alias              Original path                                        X x Y x Z
+city-1.glb         glb/prebuilds/retail_podium_row.glb                  20.3005 x 11.1501 x 21.1500
+city-2.glb         glb/prebuilds/media_crossing.glb                     31.3500 x 24.3808 x 31.2008
+city-3.glb         glb/prebuilds/corporate_plaza.glb                    12.6453 x 34.2841 x 20.1633
+city-4.glb         glb/prebuilds/skybridge_towers.glb                   20.7992 x 34.2841 x 21.4001
+city-road.glb      glb/individual/metropolis_road_straight_01.glb         4.0000 x  0.4400 x  4.0000
+city-junction.glb  glb/individual/road_4way_01.glb                       4.0000 x  0.4400 x  4.0000
+city-lamp.glb      glb/individual/led_streetlight_01.glb                 1.8500 x  5.1200 x  0.4000
+city-barrier.glb   glb/individual/security_bollard_01.glb                3.7000 x  1.0808 x  0.7081
+city-vehicle.glb   glb/individual/metropolis_taxi_01.glb                 1.3000 x  1.1793 x  2.7365
+
+Four of six decorated prebuilds, not isolated building shells. All four include
+the complete joined base and all 10 decor meshes each, including parked vehicles.
+Empty slot anchors omitted. Base part counts from pack README, in alias order:
+10, 13, 10, 12. The remaining two prebuilds are included as city-5/city-6;
+see extra-scenes.txt.
+
+Source coordinates (before any downstream footprint normalization):
+1: +Z storefront side; embedded X street at Z=8, X=-6 to +6.
+2: Central four-way crossing; arms end at X=+/-6 and Z=+/-6 inside the block.
+3: Plaza and parked SUV on +Z side, no connecting street tile.
+4: +Z drop-off, three parallel Z road tiles at X=-4,0,4 from Z=8 to 12.
+Road and junction snap on 4 m centers; straight connects -Z/+Z, quarter-turn
+for -X/+X. Junction connects all four, not a T. Asphalt width 3.10 m, top
+Y=0.20 m before markings; tallest curb geometry Y=0.44 m.
+Lamp head extends +X from pole at origin. Bollards run along X. Taxi faces +Z.

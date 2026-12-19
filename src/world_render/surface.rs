@@ -11,7 +11,7 @@ use sotd_shared::rng::SplitMix64;
 
 use super::geo::Geo;
 use super::kit::make_image;
-use super::palette::{hash2, hash_u32, srgb};
+use super::palette::{hash2, srgb};
 
 /// Seamless tiling grayscale grain (asphalt/stone micro-texture), tiles every 9 m on the ground.
 pub(super) fn grain() -> Image {
@@ -50,8 +50,8 @@ fn paint(g: &mut Geo, c: Vec3) {
     g.color = [c.x, c.y, c.z, 1.0];
 }
 
-/// Brass/ivory compass rose on the plaza plus worn lane paint on the four cardinal avenues
-/// (continuing over the bridge decks). One merged opaque mesh, y-staggered to avoid z-fighting.
+/// Brass/ivory compass rose on the plaza and lane paint on the four bridge decks.
+/// The city-road prefabs supply their own markings between the plaza and bridges.
 pub(super) fn streets() -> Geo {
     let mut g = Geo::with_colors();
     let brass = srgb(0.66, 0.50, 0.22);
@@ -108,48 +108,8 @@ pub(super) fn streets() -> Geo {
         g.tri(ia, ib, ic, Vec3::Y);
     }
 
-    // ---- cardinal avenues ----
+    // ---- bridges ----
     for (dir, side) in [(Vec3::X, Vec3::Z), (Vec3::NEG_X, Vec3::Z), (Vec3::Z, Vec3::X), (Vec3::NEG_Z, Vec3::X)] {
-        let dir2 = dir.xz();
-        // Worn ochre center dashes, r 21..64 every 5 m.
-        let mut r = 21.0f32;
-        while r < 64.0 {
-            let h = hash_u32((r * 7.0) as u32 ^ (dir2.x as u32) << 4 ^ (dir2.y as u32) << 9);
-            if h % 5 != 0 {
-                // Some dashes worn away entirely; survivors vary in brightness.
-                let fade = 0.55 + 0.45 * ((h >> 8) & 0xff) as f32 / 255.0;
-                paint(&mut g, ochre * fade);
-                let half = dir.abs() * 1.35 + side * 0.08 + Vec3::Y * 0.012;
-                g.add_box(dir * r + Vec3::Y * 0.024, half);
-            }
-            r += 5.0;
-        }
-        // Offwhite edge paint at +/- 4.3 m, r 21..64, broken into segments with worn gaps.
-        for s in [-1.0f32, 1.0] {
-            let mut r0 = 21.0f32;
-            while r0 < 64.0 {
-                let h = hash_u32((r0 * 13.0) as u32 ^ (s * 31.0) as u32 ^ (dir2.x as u32) << 3);
-                let seg = 6.0 + ((h >> 4) & 0xf) as f32 * 0.4;
-                let fade = 0.5 + 0.5 * ((h >> 12) & 0xff) as f32 / 255.0;
-                paint(&mut g, offwhite * fade);
-                let mid = r0 + seg * 0.5;
-                if mid < 64.0 {
-                    let half = dir.abs() * (seg * 0.5) + side * 0.07 + Vec3::Y * 0.012;
-                    g.add_box(dir * mid + side * (4.3 * s) + Vec3::Y * 0.022, half);
-                }
-                r0 += seg + 2.5 + (h % 3) as f32;
-            }
-        }
-        // Zebra crossings at r 18 and r 64: bars across the road width.
-        for zr in [18.0f32, 64.0] {
-            let mut w = -4.0f32;
-            while w <= 4.0 {
-                paint(&mut g, offwhite * 0.85);
-                let half = dir.abs() * 0.9 + side * 0.26 + Vec3::Y * 0.012;
-                g.add_box(dir * zr + side * w + Vec3::Y * 0.026, half);
-                w += 1.0;
-            }
-        }
         // On the bridge deck (top at y = 0.1): continue center dashes + edge paint at y .11,
         // hazard stripes at both ends, rail post caps along the edges.
         for r in [73.5f32, 78.5] {
@@ -242,6 +202,12 @@ pub(super) fn canal() -> Geo {
 }
 
 // ---------- biome ground clutter ----------
+
+/// Keep decorative ground meshes clear of the towns beyond each bridge.
+pub(super) fn near_town(p: Vec2) -> bool {
+    let axes = p.abs();
+    (82.0..158.0).contains(&axes.max_element()) && axes.min_element() < 39.0
+}
 
 fn vert(g: &mut Geo, p: Vec3, n: Vec3, c: Vec3) -> u32 {
     g.color = [c.x, c.y, c.z, 1.0];
@@ -356,7 +322,7 @@ pub(super) fn scatter(map: &WorldMap) -> Vec<Geo> {
                 continue;
             }
             let b = biome_at(p);
-            if b == Biome::Loop || !map.is_open_spot(p, 0.25) {
+            if b == Biome::Loop || near_town(p) || !map.is_open_spot(p, 0.25) {
                 continue;
             }
             sites += 1;

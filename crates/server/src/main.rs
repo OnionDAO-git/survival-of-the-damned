@@ -867,6 +867,13 @@ fn ended_tick(world: &mut World, winner: Option<String>, restart_in: f32) {
         for entity in reset_entities {
             if let Ok(mut ent) = world.get_entity_mut(entity) {
                 ent.remove::<CarryingCore>();
+                if let Some(mut sim) = ent.get_mut::<Sim>() {
+                    sim.in_match = false;
+                    sim.last_shot = -10.0;
+                    sim.reload_end = None;
+                    sim.medkit_ready_at = 0.0;
+                    sim.last_damage_at = -1000.0;
+                }
                 if let Some(mut shield) = ent.get_mut::<Shield>() {
                     shield.0 = ESPORTS_START_SHIELD;
                 } else {
@@ -945,6 +952,104 @@ fn relay_port_spot(map: &WorldMap, index: usize) -> Vec2 {
     let angle = index as f32 * std::f32::consts::FRAC_PI_2;
     let desired = Vec2::new(angle.cos(), angle.sin()) * 21.0;
     open_spot_near(map, desired, 3.5, |p| (18.0..=24.0).contains(&p.length()))
+}
+
+#[cfg(test)]
+mod esports_helper_tests {
+    use super::*;
+
+    #[test]
+    fn esports_weapon_stats_come_only_from_competitive_table() {
+        for weapon in WeaponKind::ALL {
+            let competitive = GameMode::Esports.weapon_stats(weapon);
+            let expected = weapon.esports_stats();
+            assert_eq!(competitive.damage, expected.damage);
+            assert_eq!(competitive.fire_interval, expected.fire_interval);
+            assert_eq!(competitive.mag, expected.mag);
+            assert_eq!(competitive.reload, expected.reload);
+
+            let classic = GameMode::Classic.weapon_stats(weapon);
+            let standard = weapon.stats();
+            assert_eq!(classic.damage, standard.damage);
+            assert_eq!(classic.fire_interval, standard.fire_interval);
+            assert_eq!(classic.mag, standard.mag);
+            assert_eq!(classic.reload, standard.reload);
+        }
+    }
+
+    #[test]
+    fn objective_spots_are_collision_free_deterministic_and_in_bounds() {
+        let homes = [
+            (esports::FinalArena::Forest, "Sunken Doric Temple"),
+            (esports::FinalArena::Snow, "Arctic Radome Array"),
+            (esports::FinalArena::Desert, "Great Pyramid"),
+            (esports::FinalArena::Wasteland, "Sector-4 Fallout Bunker"),
+        ];
+        for seed in [0, 1, 42, 0x5EED] {
+            let map = WorldMap::generate(seed);
+            for (arena, landmark) in homes {
+                let anchor = landmark_or_anchor(&map, landmark, arena);
+                let spot = relay_vault_spot(&map, anchor, arena);
+                assert_eq!(spot, relay_vault_spot(&map, anchor, arena), "vault scan not deterministic");
+                assert!(spot.distance(anchor) <= 30.0, "seed {seed}: {landmark} vault too far from anchor");
+                assert!(is_position_free(&map, spot, 0.0), "seed {seed}: {landmark} vault blocked at {spot:?}");
+            }
+            for id in 0..esports::RELAY_COUNT {
+                let spot = relay_port_spot(&map, id);
+                assert_eq!(spot, relay_port_spot(&map, id), "port scan not deterministic");
+                assert!((18.0..=24.0).contains(&spot.length()), "seed {seed}: port {id} radius {} out of range", spot.length());
+                assert!(is_position_free(&map, spot, 0.0), "seed {seed}: port {id} blocked at {spot:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tribute_gate_repairs_are_close_collision_free_and_deterministic() {
+        for seed in [0, 1, 42, 0x5EED] {
+            let map = WorldMap::generate(seed);
+            for squad in 0..esports::ESPORTS_SQUADS {
+                for member in 0..esports::ESPORTS_SQUAD_SIZE {
+                    let gate = esports::gate_position(squad, member);
+                    let spot = open_spot_near(&map, gate, 5.0, |_| true);
+                    assert_eq!(spot, open_spot_near(&map, gate, 5.0, |_| true), "gate scan not deterministic");
+                    assert!(spot.distance(gate) <= 5.001, "seed {seed}: gate {squad}/{member} moved {}", spot.distance(gate));
+                    assert!(is_position_free(&map, spot, 0.0), "seed {seed}: gate {squad}/{member} blocked at {spot:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn damage_ledger_applies_windows_and_latest_attacker_deterministically() {
+        let mut world = World::new();
+        let victim = world.spawn_empty().id();
+        let mut ledger = DamageLedger::default();
+        ledger.record(
+            victim,
+            DamageRecord { attacker_client_id: 7, attacker_squad: 2, amount: 30.0, at: 10.0 },
+            esports::DAMAGE_CREDIT_WINDOW,
+        );
+        ledger.record(
+            victim,
+            DamageRecord { attacker_client_id: 9, attacker_squad: 3, amount: 20.0, at: 15.0 },
+            esports::DAMAGE_CREDIT_WINDOW,
+        );
+
+        let recent = ledger.recent(victim, 22.0, esports::DAMAGE_CREDIT_WINDOW);
+        assert_eq!(recent.len(), 2, "inclusive 12s window keeps both entries");
+        assert_eq!(ledger.latest_attacker(victim, 22.0, esports::DAMAGE_CREDIT_WINDOW).unwrap().attacker_client_id, 9);
+        let recent = ledger.recent(victim, 22.001, esports::DAMAGE_CREDIT_WINDOW);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].attacker_client_id, 9);
+
+        ledger.record(
+            victim,
+            DamageRecord { attacker_client_id: 11, attacker_squad: 4, amount: 5.0, at: 30.0 },
+            esports::DAMAGE_CREDIT_WINDOW,
+        );
+        let recent = ledger.recent(victim, 30.0, esports::DAMAGE_CREDIT_WINDOW);
+        assert_eq!(recent.iter().map(|r| r.attacker_client_id).collect::<Vec<_>>(), vec![11], "recording also prunes entries older than the window");
+    }
 }
 
 fn spawn_esports_entities(world: &mut World, arena: esports::FinalArena, center: Vec2) {
@@ -1225,7 +1330,6 @@ fn spawn_loot(world: &mut World) {
 #[derive(Clone, Copy)]
 struct PlayerSnap {
     entity: Entity,
-    client_entity: Entity,
     client_id: u64,
     squad: Option<u8>,
     pos: Vec3,
@@ -1240,7 +1344,6 @@ fn player_snapshots(world: &mut World) -> Vec<PlayerSnap> {
         .iter(world)
         .map(|(entity, sim, player, net, state, squad)| PlayerSnap {
             entity,
-            client_entity: sim.client_entity,
             client_id: player.client_id,
             squad: squad.map(|s| s.0),
             pos: net.pos,
@@ -1410,6 +1513,10 @@ fn update_carried_and_dropped_cores(world: &mut World) {
                 resets.push(core.id);
                 core.state = RelayCoreState::Vault;
                 core.pos = core.home_pos;
+                // A timed reset starts a fresh scoring cycle at the vault. Ownership is only
+                // retained while the dropped core is still in play, which is what makes a
+                // different squad's deposit a steal.
+                core.extractor_squad = None;
                 core.channel = 0.0;
                 core.channel_total = 0.0;
                 core.channel_squad = None;
@@ -1574,9 +1681,9 @@ fn complete_relay_channel(
             add_squad_points(world, channel.squad, points);
             add_player_objective_points(world, player.entity, points);
             // Deposit reward: instant shield recharge for nearby squadmates.
-            let mut q: QueryState<(&Squad, &NetTransform, &mut Shield)> = world.query();
-            for (sq, net, mut shield) in q.iter_mut(world) {
-                if sq.0 == channel.squad && net.pos.distance(port_pos) <= 20.0 {
+            let mut q: QueryState<(&Squad, &NetTransform, &PlayerState, &mut Shield)> = world.query();
+            for (sq, net, state, mut shield) in q.iter_mut(world) {
+                if sq.0 == channel.squad && *state == PlayerState::Alive && net.pos.distance(port_pos) <= 20.0 {
                     shield.0 = ESPORTS_MAX_SHIELD;
                 }
             }
@@ -1901,7 +2008,6 @@ fn process_fire(world: &mut World, client_id: ClientId, fire: Fire) {
             world.resource_mut::<DamageLedger>().record(
                 *e,
                 DamageRecord {
-                    attacker: shooter,
                     attacker_client_id: shooter_net_id,
                     attacker_squad: shooter_squad.unwrap_or(0),
                     amount: effective_damage,
